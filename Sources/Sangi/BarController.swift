@@ -11,9 +11,6 @@ final class BarController {
 
     private lazy var panel: BarPanel = {
         let panel = BarPanel()
-        let host = NSHostingController(rootView: BarView(model: model, close: { [weak self] in self?.hide() }))
-        host.sizingOptions = [.preferredContentSize]
-        panel.contentViewController = host
         panel.copyAnswer = { [weak self] in self?.model.copyAnswer() ?? false }
         return panel
     }()
@@ -22,9 +19,14 @@ final class BarController {
 
     func show() {
         guard let frame = NSScreen.main?.visibleFrame else { return }
+        // A fresh view on every show, so its `.task` runs again and takes keyboard focus (as Maccy and Ice do).
+        let host = NSHostingController(rootView: BarView(model: model, close: { [weak self] in self?.hide() }))
+        host.sizingOptions = [.preferredContentSize]
+        panel.contentViewController = host
+        panel.setContentSize(host.view.fittingSize)   // a real size before it becomes key
         panel.setFrameTopLeftPoint(NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2))
-        panel.makeKeyAndOrderFront(nil)
-        model.focusRequest += 1
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     func hide() { panel.orderOut(nil) }

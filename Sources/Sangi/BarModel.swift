@@ -7,8 +7,8 @@ final class BarModel {
     var input = ""
     private(set) var answer = ""
     private(set) var approximate = false
+    private(set) var tree: MathNode?
     private(set) var copied = false
-    var focusRequest = 0
 
     private let engine = Engine()
     private var evaluation: Task<Void, Never>?
@@ -24,6 +24,7 @@ final class BarModel {
         let expression = input
         guard !expression.trimmingCharacters(in: .whitespaces).isEmpty else {
             answer = ""
+            tree = nil
             return
         }
         evaluation = Task {
@@ -31,6 +32,7 @@ final class BarModel {
             guard !Task.isCancelled else { return }
             answer = result.text
             approximate = result.approximate
+            tree = result.tree
         }
     }
 
@@ -46,7 +48,7 @@ final class BarModel {
         NSPasteboard.general.setString(answer, forType: .string)
         copied = true
         Task {
-            try? await Task.sleep(for: .seconds(1.5))
+            try? await Task.sleep(for: .seconds(1))
             copied = false
         }
         return true
