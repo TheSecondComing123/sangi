@@ -1,7 +1,7 @@
 import Foundation
 
 /// An answer's display structure, decoded from the engine's JSON.
-indirect enum MathNode: Sendable {
+indirect enum MathNode: Codable, Sendable {
     case number(String)
     case variable(String)
     case unit(String)

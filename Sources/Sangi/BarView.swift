@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The bar: gutter at 18 pt, text at 52 pt, answer and copy on the right edge, the forms line under them.
+/// The bar: gutter at 18 pt, text at 52 pt, answer and copy on the right edge; the status and forms lines under them.
 struct BarView: View {
     @Bindable var model: BarModel
-    let close: () -> Void
     @FocusState private var focused: Bool
+    @State private var answerSize = CGSize.zero
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -12,67 +12,285 @@ struct BarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             inputRow
+            if isLong && !model.answer.isEmpty { longRow }
+            if let status = model.status { statusLine(status) }
             if !model.forms.isEmpty { formsLine }
+            if model.input.isEmpty { recentList }
         }
         .frame(width: BarController.width)
+        .background {
+            answerView.hidden().accessibilityHidden(true)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
+        }
         .background { paper }
-        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.edge, lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.input, initial: true) { model.evaluate() }
-        .task { focused = true }   // runs on every show: the controller installs a fresh view each time
+        .onChange(of: model.status) {
+            if let status = model.status {
+                AccessibilityNotification.Announcement(String(statusText(status).characters)).post()
+            }
+        }
+        .task {   // runs on every show: the controller installs a fresh view each time
+            #if DEBUG
+            if E2E.enabled { return }   // SwiftUI focus makes the window key; e2e drives the field without taking the keyboard
+            #endif
+            focused = true
+        }
+        .task(id: model.input.isEmpty && model.recent.isEmpty) {
+            if model.input.isEmpty { await model.loadExamples() }
+        }
+    }
+
+    /// Wide or tall answers take their own lines under the input.
+    private var isLong: Bool { answerSize.width > 380 || answerSize.height > Theme.longAnswerHeight }
+
+    private var answerLabel: String {
+        let value = model.tree?.spoken ?? model.answer
+        return (model.approximate ? "Approximately " : "Equals ") + value
+    }
+
+    private var answerFont: Font { model.shownForm.isCode ? Theme.mono(Theme.inputSize) : Theme.math(Theme.answerSize) }
+
+    private var answerView: some View {
+        Group {
+            if let tree = model.tree { MathView(node: tree) }
+            else { Text(model.answer).font(answerFont) }
+        }
+        .foregroundStyle(Theme.ink)
+        .fixedSize()
+    }
+
+    /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
+    private var longRow: some View {
+        HStack(alignment: .top, spacing: Theme.rowGap) {
+            Text(model.approximate ? "≈" : "=")
+                .font(Theme.math(Theme.relationSize))
+                .foregroundStyle(Theme.fnc)
+                .frame(width: Theme.gutterWidth, height: Theme.longAnswerLine)
+                .accessibilityHidden(true)
+            Group {
+                if let text = model.longText ?? (model.tree == nil ? model.answer : nil) {
+                    ScrollView {
+                        Text(text)
+                            .font(answerFont)
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: Theme.longAnswerHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView([.horizontal, .vertical]) { answerView }
+                        .defaultScrollAnchor(.topLeading)
+                        .frame(height: min(max(answerSize.height, Theme.longAnswerLine), Theme.longAnswerHeight))
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(answerLabel)
+            copyButton.frame(height: Theme.longAnswerLine)
+        }
+        .padding(.horizontal, Theme.barInset)
+        .padding(.bottom, 10)
     }
 
     private var inputRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.rowGap) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
-                .frame(width: 22, height: 22)
-                .frame(width: 22, height: 28)
-            TextField("", text: $model.input, prompt: Text("Type math").font(.system(size: 22)).foregroundStyle(Theme.ink3))
+                .frame(width: Theme.gutterWidth, height: Theme.gutterWidth)
+                .frame(height: Theme.hit)
+                .accessibilityHidden(true)
+            TextField("", text: $model.input)
+                .accessibilityLabel("Expression")
                 .textFieldStyle(.plain)
-                .font(Theme.math(22))      // what you type is in the math face; only the placeholder is UI text
+                .font(Theme.math(Theme.inputSize))
                 .foregroundStyle(Theme.ink)
                 .tint(Theme.accent)
                 .focused($focused)
-                .onExitCommand { model.escape(close: close) }
-            if !model.answer.isEmpty {
+                .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {   // a prompt takes the field's math face; the placeholder is UI text
+                    if model.input.isEmpty {
+                        Text("Type math").font(.system(size: Theme.inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                    }
+                }
+            if !model.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
                     Text(model.approximate ? "≈" : "=")
-                        .font(Theme.math(24))
+                        .font(Theme.math(Theme.relationSize))
                         .foregroundStyle(Theme.fnc)
-                        .padding(.horizontal, 24 * 0.2778)   // --mu-rel
-                    Group {
-                        if let tree = model.tree { MathView(node: tree, size: 30) }
-                        else if model.shownForm.isCode { Text(model.answer).font(Theme.mono(22)) }
-                        else { Text(model.answer).font(Theme.math(30)) }
-                    }
-                    .foregroundStyle(Theme.ink)
+                        .padding(.horizontal, Theme.relationSize * Theme.relationSpace)
+                    answerView
                 }
                 .fixedSize()   // the answer never gives way to the text field: = included
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(answerLabel)
                 copyButton
             }
         }
         .frame(minHeight: 46)
-        .padding(.vertical, 14)
-        .padding(.horizontal, 18)
+        .padding(.vertical, Theme.rowInset)
+        .padding(.horizontal, Theme.barInset)
+    }
+
+    private var recentList: some View {
+        let rows = model.recentRows
+        let chosen = model.chosenRecent?.id
+        let isHistory = !model.recent.isEmpty
+        let separatorHeight = 4 + Theme.hairline
+        return Group {
+            if let first = rows.first {
+                VStack(alignment: .leading, spacing: 0) {
+                    Rectangle().fill(Theme.line).frame(height: Theme.hairline)
+                    if isHistory {
+                        Text("Recent")
+                            .font(.system(size: Theme.hintSize, weight: .semibold))
+                            .foregroundStyle(Theme.ink3)
+                            .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
+                            .accessibilityHidden(true)
+                    } else {
+                        Spacer().frame(height: 8)
+                    }
+                    ScrollViewReader { scroll in
+                        List(rows) { row in
+                            VStack(spacing: 0) {
+                                if row.id != first.id {
+                                    Rectangle().fill(Theme.line)
+                                        .frame(height: Theme.hairline)
+                                        .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                                        .padding(.trailing, 8)
+                                        .frame(height: separatorHeight)
+                                        .accessibilityHidden(true)
+                                }
+                                recentOption(row, selected: row.id == chosen)
+                            }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
+                        .listStyle(.plain)
+                        .environment(\.defaultMinListRowHeight, 0)
+                        .contentMargins(0, for: .scrollContent)
+                        .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .padding(.horizontal, -8)   // cancel the table view's own row inset, so rows sit on the 52 pt line
+                        .frame(height: CGFloat(min(rows.count, 6)) * (Theme.recentRowHeight + separatorHeight) - separatorHeight)
+                        .accessibilityLabel(isHistory ? "Recent" : "Examples")
+                        .onChange(of: chosen) {
+                            if let chosen { scroll.scrollTo(chosen) }
+                        }
+                    }
+                    Text(chosen == nil ? "↑↓ choose · ↩ use" : isHistory ? "↩ use · ⌘⌫ remove · esc dismiss" : "↩ use · esc dismiss")
+                        .font(.system(size: Theme.hintSize))
+                        .foregroundStyle(Theme.ink3)
+                        .frame(minHeight: Theme.hit)
+                        .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                        .padding(.top, 8)
+                        .padding(.bottom, Theme.rowInset)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, Theme.recentListInset)
+            }
+        }
+    }
+
+    private func recentOption(_ row: RecentEntry, selected: Bool) -> some View {
+        Button {
+            model.reuse(row)
+            focused = true
+        } label: {
+            HStack(spacing: 16) {
+                Text(row.input)
+                    .foregroundStyle(selected ? Theme.ink : Theme.ink3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: Theme.bodySize * Theme.relationSpace) {
+                    if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
+                    ViewThatFits {
+                        if let tree = row.tree { MathView(node: tree, size: Theme.bodySize).fixedSize() }
+                        Text(row.text)
+                    }
+                }
+                .foregroundStyle(Theme.ink)
+                .frame(width: BarController.width / 2, height: Theme.recentRowHeight, alignment: .trailing)
+            }
+            .font(Theme.math(Theme.bodySize))
+            .lineLimit(1)
+            .padding(.leading, Theme.textColumn - Theme.recentListInset)
+            .padding(.trailing, 8)
+            .frame(height: Theme.recentRowHeight)
+            .background {
+                if selected { RoundedRectangle(cornerRadius: Theme.recentRowRadius).fill(Theme.pick) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(row.input), \(row.approximate ? "approximately" : "equals") \(row.tree?.spoken ?? row.text)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Errors, warnings and slow work, inline: the gutter glyph on the 18 pt line, the words on the 52 pt line.
+    private func statusLine(_ status: Status) -> some View {
+        HStack(spacing: Theme.rowGap) {
+            Group {
+                switch status {
+                case .error: Glyph.error.stroke(Theme.red, style: Glyph.stroke(1.4))
+                case .warning: Glyph.warning.stroke(Theme.warn, style: Glyph.stroke(1.4))
+                case .working: Enso()
+                case .stopped: Glyph.stopped.stroke(Theme.ink3, style: Glyph.stroke(1.4))
+                }
+            }
+            .frame(width: 18, height: 18)
+            .frame(width: Theme.gutterWidth, height: Theme.hit)
+            .accessibilityHidden(true)
+            Text(statusText(status))
+                .font(.system(size: Theme.bodySize))
+                .foregroundStyle(status.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if status == .working {
+                Button { _ = model.stop() } label: {
+                    HStack(spacing: 6) {
+                        Text("Stop").font(.system(size: Theme.buttonSize)).foregroundStyle(Theme.ink2)
+                        Text("⌘.").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: Theme.hit, minHeight: Theme.hit)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, -8)
+                .help("Stop (⌘.)")
+                .accessibilityLabel("Stop calculation")
+                .accessibilityHint("Command period")
+            }
+        }
+        .padding(.horizontal, Theme.barInset)
+        .padding(.bottom, Theme.rowInset)
+    }
+
+    private func statusText(_ status: Status) -> AttributedString {
+        status == .working && model.isFactoring ? AttributedString("Factoring…") : status.text
     }
 
     /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
     private var formsLine: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.rowGap) {
             HStack(spacing: 0) {
                 ForEach(model.forms, id: \.self) { form in
                     let on = form == model.shownForm
-                    Button(form.title) { model.select(form) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: on ? .medium : .regular))
-                        .foregroundStyle(on ? Theme.ink : Theme.ink3)
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 10)
-                        .background {
-                            if on { RoundedRectangle(cornerRadius: 6).fill(Theme.seg).shadow(color: Theme.segShadow, radius: 1, y: 1) }
-                        }
-                        .contentShape(.rect)
-                        .accessibilityAddTraits(on ? .isSelected : [])
+                    Button { model.select(form) } label: {
+                        Text(form.title)
+                            .font(.system(size: Theme.formSize, weight: on ? .medium : .regular))
+                            .foregroundStyle(on ? Theme.ink : Theme.ink3)
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 10)
+                            .background {
+                                if on { RoundedRectangle(cornerRadius: 6).fill(Theme.seg).shadow(color: Theme.segShadow, radius: 1, y: 1) }
+                            }
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(2)
@@ -80,20 +298,21 @@ struct BarView: View {
             .padding(.leading, -12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Answer form")
-            Text("⇥ next").font(.system(size: 11)).foregroundStyle(Theme.ink3)
+            Text("⇥ next").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if let note = model.note { Text(note).font(.system(size: 11)).foregroundStyle(Theme.ink3) }
+            if let note = model.note { Text(note).font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3) }
         }
-        .frame(minHeight: 28)
-        .padding(.leading, 52)
-        .padding(.trailing, 18)
-        .padding(.bottom, 14)
+        .frame(minHeight: Theme.hit)
+        .padding(.leading, Theme.textColumn)
+        .padding(.trailing, Theme.barInset)
+        .padding(.bottom, Theme.rowInset)
     }
 
     /// Washi: paper over a blur, grain behind the content. Reduce Transparency makes it solid; Increase Contrast drops the grain.
     private var paper: some View {
         ZStack {
-            if reduceTransparency {
+            if solidPaper {
                 Theme.paperSolid
             } else {
                 Rectangle().fill(.regularMaterial)
@@ -101,10 +320,18 @@ struct BarView: View {
             }
             if contrast != .increased {
                 Paper.grain.renderingMode(.template).resizable(resizingMode: .tile)
-                    .foregroundStyle(Theme.grainInk).opacity(0.3)
+                    .foregroundStyle(Theme.grainInk)
             }
         }
-        .clipShape(.rect(cornerRadius: 24))
+        .clipShape(.rect(cornerRadius: Theme.panelRadius))
+        .accessibilityHidden(true)
+    }
+
+    private var solidPaper: Bool {
+        #if DEBUG
+        if E2E.enabled { return true }
+        #endif
+        return reduceTransparency
     }
 
     /// The one copy button: just the icon; ⌘C lives in its tooltip. Copied: the icon snaps into a check.
@@ -120,17 +347,19 @@ struct BarView: View {
                 }
             }
             .frame(width: 16, height: 16)
-            .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.12), value: model.copied)
-            .frame(width: 28, height: 28)
+            .animation(.easeOut(duration: Theme.copyDuration), value: model.copied)
+            .frame(width: Theme.hit, height: Theme.hit)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .padding(.trailing, -6)   // pulled right by its inset so the icon's edge meets the right line
         .help("Copy (⌘C)")
-        .accessibilityLabel(model.copied ? "Copied" : "Copy answer")
+        .accessibilityLabel("Copy answer")
         .accessibilityHint("Command C")
+        .accessibilitySortPriority(-1)
     }
 }
+
 
 /// Sangi's own glyphs, drawn on the design's 24-point grid.
 enum Glyph {
@@ -151,6 +380,32 @@ enum Glyph {
         p.move(to: CGPoint(x: 5, y: 12.5)); p.addLine(to: CGPoint(x: 9.5, y: 17)); p.addLine(to: CGPoint(x: 19, y: 7.5))
     }
 
+    static let error = Grid24 { p in
+        p.addEllipse(in: CGRect(x: 3, y: 3, width: 18, height: 18))
+        p.move(to: CGPoint(x: 12, y: 7)); p.addLine(to: CGPoint(x: 12, y: 13))
+        p.move(to: CGPoint(x: 12, y: 16.5)); p.addLine(to: CGPoint(x: 12, y: 17))
+    }
+    static let warning = Grid24 { p in
+        p.move(to: CGPoint(x: 12, y: 3)); p.addLine(to: CGPoint(x: 22, y: 21)); p.addLine(to: CGPoint(x: 2, y: 21)); p.closeSubpath()
+        p.move(to: CGPoint(x: 12, y: 10)); p.addLine(to: CGPoint(x: 12, y: 15))
+        p.move(to: CGPoint(x: 12, y: 18)); p.addLine(to: CGPoint(x: 12, y: 18.2))
+    }
+    static let stopped = Grid24 { p in
+        p.addEllipse(in: CGRect(x: 3, y: 3, width: 18, height: 18))
+        p.addEllipse(in: CGRect(x: 10.5, y: 10.5, width: 3, height: 3))
+    }
+    /// One brush stroke round a circle, thinning as it closes (filled, not stroked).
+    static let enso = Grid24 { p in
+        var outer: [CGPoint] = [], inner: [CGPoint] = []
+        for i in 0...48 {
+            let f = Double(i) / 48, a = (-60 + 300 * f) * .pi / 180, w = 2.9 + (0.5 - 2.9) * pow(f, 0.8)
+            outer.append(CGPoint(x: 12 + (8.4 + w / 2) * cos(a), y: 12 + (8.4 + w / 2) * sin(a)))
+            inner.append(CGPoint(x: 12 + (8.4 - w / 2) * cos(a), y: 12 + (8.4 - w / 2) * sin(a)))
+        }
+        p.addLines(outer + inner.reversed())
+        p.closeSubpath()
+    }
+
     /// A path drawn in a 24 × 24 box, scaled to whatever frame it is given.
     struct Grid24: Shape {
         let draw: @Sendable (inout Path) -> Void
@@ -159,6 +414,44 @@ enum Glyph {
             var p = Path()
             draw(&p)
             return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24).translatedBy(x: rect.minX, y: rect.minY))
+        }
+    }
+}
+
+/// Progress: an ensō, the brush circle, turning once every 1.4 s; still with Reduce Motion.
+private struct Enso: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turning = false
+
+    private var still: Bool {
+        #if DEBUG
+        if E2E.enabled { return true }
+        #endif
+        return reduceMotion
+    }
+
+    var body: some View {
+        Glyph.enso.fill(Theme.ink2)
+            .rotationEffect(.degrees(turning && !still ? 360 : 0))
+            .animation(still ? nil : .linear(duration: Theme.spinDuration).repeatForever(autoreverses: false), value: turning)
+            .onAppear { turning = true }
+    }
+}
+
+extension Status {
+    var text: AttributedString {
+        switch self {
+        case .error(let s), .warning(let s): s
+        case .working: AttributedString("Calculating…")
+        case .stopped(let s): AttributedString(s)
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .error: Theme.redText
+        case .warning: Theme.warn
+        case .working, .stopped: Theme.ink3
         }
     }
 }

@@ -2,14 +2,21 @@
 extern "C" {
 #endif
 
-/// Evaluates an expression and returns the answer as plain text (caller frees), or NULL for no answer.
-/// Sets *approximate to 1 when the answer is not exact. If tree is not NULL, sets *tree to the answer's
-/// display structure as JSON (caller frees), e.g. ["+",["*",["n","2"],["f","√",["n","2"]]],["/",["n","1"],["n","3"]]].
-/// form: 0 exact, 1 decimal, 2 hex, 3 binary, 4 prime factors. flags: 1 approximate, 2 the exact answer is an integer.
-char *qalc_eval(const char *expression, int form, int *flags, char **tree);
+typedef struct QalcRequest QalcRequest;
+QalcRequest *qalc_request_create(void);
+void qalc_request_destroy(QalcRequest *request);
+/// Cancels only this request, including if it has not started yet.
+void qalc_cancel(QalcRequest *request);
 
-/// Stops the evaluation in progress, if any.
-void qalc_abort(void);
+/// Evaluates an expression and returns the answer as plain text, or NULL for no answer.
+/// The caller frees the answer and any non-NULL tree (JSON) and message strings.
+/// form: 0 exact, 1 decimal, 2 hex, 3 binary, 4 prime factors, 5 scientific; plus 16 to factor the result, 32 to expand it.
+/// flags: 1 approximate, 2 the exact answer is an integer, 4 message is an error, 8 stopped (aborted or 30 s passed).
+/// decimal_digits: the base-10 digit count for an exact integer in form 0.
+char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
+                char **tree, char **message);
+
+int qalc_is_function(const char *name);
 
 #ifdef __cplusplus
 }

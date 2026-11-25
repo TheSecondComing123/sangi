@@ -1,22 +1,60 @@
 #include "qalc.h"
 #include <libqalculate/qalculate.h>
+#include <algorithm>
 #include <cstring>
+#include <mutex>
+#include <set>
 
 static Calculator *shared() {
     static Calculator *c = [] {
         auto c = new Calculator();
         c->loadGlobalDefinitions();
         c->loadLocalDefinitions();
+        // The bar evaluates pasted expressions immediately. Keep file I/O and external processes out of it.
+        for (int id : {FUNCTION_ID_COMMAND, FUNCTION_ID_LOAD, FUNCTION_ID_EXPORT, FUNCTION_ID_PLOT}) {
+            if (MathFunction *f = c->getFunctionById(id)) f->setActive(false);
+        }
+        // Names people type that libqalculate knows by others.
+        for (auto [name, alias] : {std::pair{"mean", "avg"}, {"mean", "average"}, {"factorial", "fact"}, {"binomial", "nCr"},
+                                   {"binomial", "choose"}, {"perm", "nPr"}}) {
+            if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
+        }
         return c;
     }();
     return c;
 }
 
+struct QalcRequest {
+    std::mutex mutex;
+    bool cancelled = false;
+    Calculator *active = nullptr;
+};
+
+QalcRequest *qalc_request_create(void) { return new QalcRequest; }
+
+void qalc_request_destroy(QalcRequest *request) { delete request; }
+
+void qalc_cancel(QalcRequest *request) {
+    std::lock_guard lock(request->mutex);
+    request->cancelled = true;
+    // abort() is the library's cross-thread signal. Synchronous calculate() avoids its worker wait.
+    if (request->active) request->active->abort();
+}
+
+int qalc_is_function(const char *name) { return shared()->getActiveFunction(name) != nullptr; }
+
 static void quote(std::string &out, const std::string &s) {
     out += '"';
-    for (char ch : s) {
-        if (ch == '"' || ch == '\\') out += '\\';
-        out += ch;
+    for (unsigned char ch : s) {
+        if (ch < 0x20) {
+            const char *hex = "0123456789abcdef";
+            out += "\\u00";
+            out += hex[ch >> 4];
+            out += hex[ch & 15];
+        } else {
+            if (ch == '"' || ch == '\\') out += '\\';
+            out += static_cast<char>(ch);
+        }
     }
     out += '"';
 }
@@ -33,7 +71,7 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         out += ']';
     };
     switch (m.type()) {
-        case STRUCT_NUMBER: leaf("n", m.number().print(po)); break;
+        case STRUCT_NUMBER: leaf(po.base == BASE_DECIMAL ? "n" : "x", m.number().print(po)); break;
         case STRUCT_VARIABLE: leaf("v", m.variable()->preferredDisplayName(true, true).name); break;
         case STRUCT_SYMBOLIC: leaf("v", m.symbol()); break;
         case STRUCT_UNIT: leaf("u", m.print(po)); break;
@@ -53,54 +91,210 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
     }
 }
 
-char *qalc_eval(const char *expression, int form, int *flags, char **tree) {
-    Calculator *c = shared();
+// The first whole word the strict parser leaves unknown.
+static const MathStructure *symbolic(const MathStructure &m) {
+    if (m.isSymbolic()) return &m;
+    for (size_t i = 0; i < m.size(); i++) if (const MathStructure *s = symbolic(m[i])) return s;
+    return nullptr;
+}
+
+// Unit names written as one word that libqalculate only knows as products: 1 kWh, 5 Nm, 2000 mAh.
+static bool compoundUnit(const std::string &word) {
+    static const std::set<std::string> names{"Wh", "kWh", "MWh", "GWh", "TWh", "mWh", "Ah", "mAh", "Nm", "VA", "kVA", "MVA"};
+    return names.count(word) != 0;
+}
+
+static const MathStructure *splitUnitWord(Calculator *c, const MathStructure &strict,
+                                         const MathStructure &parsed, const ParseOptions &po) {
+    if (strict.isSymbolic() && !compoundUnit(strict.symbol()) && !parsed.contains(strict)) {
+        MathStructure parts;
+        c->parse(&parts, strict.symbol(), po);
+        if (parts.containsType(STRUCT_UNIT) && !parts.containsType(STRUCT_FUNCTION)) return &strict;
+    }
+    for (size_t i = 0; i < strict.size(); i++) {
+        if (const MathStructure *word = splitUnitWord(c, strict[i], parsed, po)) return word;
+    }
+    return nullptr;
+}
+
+// Same dimension exactly when the ratio has no units left; unknowns may carry their own.
+static bool incompatibleUnits(const MathStructure &a, const MathStructure &b, EvaluationOptions eo) {
+    if (!a.representsNumber(true) || !b.representsNumber(true) || a.containsUnknowns() || b.containsUnknowns()) return false;
+    eo.approximation = APPROXIMATION_TRY_EXACT;   // exchange rates are approximate
+    MathStructure ratio(a);
+    ratio.divide(b);
+    ratio.eval(eo);
+    return ratio.containsType(STRUCT_UNIT);
+}
+
+static char *evaluate(Calculator *c, const char *expression, int form, int *flags, int *decimal_digits,
+                      char **tree, char **message) {
     c->clearMessages();
     std::string input = c->unlocalizeExpression(expression);
+    bool factor = form & 16, expand = form & 32;
+    form &= 15;
 
-    // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
     EvaluationOptions eo;
     eo.approximation = APPROXIMATION_EXACT;
-    MathStructure result;
-    if (!c->calculate(&result, input, 2000, eo)) return nullptr;
-    if (result.containsType(STRUCT_FUNCTION)) {
-        eo.approximation = APPROXIMATION_TRY_EXACT;
-        if (!c->calculate(&result, input, 2000, eo)) return nullptr;
-    }
-    *flags = result.isInteger() ? 2 : 0;
-
     PrintOptions po;
     po.use_unicode_signs = true;
     po.number_fraction_format = FRACTION_FRACTIONAL;
     po.interval_display = INTERVAL_DISPLAY_SIGNIFICANT_DIGITS;
+
+    // "… to oct", "… to roman", "… to base 36", "… to mixed": libqalculate's own print targets become print options;
+    // unit targets ("to cm") stay in the expression for calculate(). Sangi's forms (hex, decimal…) arrive as `form`.
+    std::string to, units, from = input;
+    if (c->separateToExpression(input, to, eo, true)) {
+        from = input;
+        Number base;
+        bool to_factors = false;
+        units = c->parseToExpression(to, eo, po, &base, nullptr, nullptr, &to_factors);
+        if (po.base == BASE_CUSTOM) c->setCustomOutputBase(base);
+        if (!units.empty()) input += " to " + units;
+        factor = factor || to_factors;
+    }
+
+    // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
+    MathStructure parsed, target;
+    target.setUndefined();
+    MathStructure result = c->calculate(input, eo, &parsed, &target);
+    if (c->aborted()) return nullptr;
+    if (result.containsType(STRUCT_FUNCTION)) {
+        c->clearMessages();
+        eo.approximation = APPROXIMATION_TRY_EXACT;
+        target.setUndefined();
+        result = c->calculate(input, eo, &parsed, &target);
+        if (c->aborted()) return nullptr;
+    }
+    if (factor) {   // the factorisation, where libqalculate's factor() would list the prime factors
+        if (result.isInteger()) result.integerFactorize(); else result.factorize(eo);
+    }
+    if (expand) result.expand(eo, false);
+    if (c->aborted()) return nullptr;
+    int result_flags = result.isInteger() && !result.isApproximate() ? 2 : 0;
+
+    std::string unit_error;
+    c->beginTemporaryStopMessages();
+    ParseOptions strict = eo.parse_options;
+    strict.limit_implicit_multiplication = true;
+    MathStructure whole_words;
+    // Compare the source forms, even when the units cancel out of the answer.
+    if (parsed.containsType(STRUCT_UNIT)) {
+        c->parse(&whole_words, from, strict);
+        if (const MathStructure *word = splitUnitWord(c, whole_words, parsed, eo.parse_options)) {
+            unit_error = "Unknown name \"" + word->symbol() + "\"";
+        }
+    }
+    if (unit_error.empty() && !units.empty()) {
+        bool chain = false;
+        for (std::string segment = units, rest; unit_error.empty() && !segment.empty(); segment = rest) {
+            chain |= c->separateToExpression(segment, rest, eo, false);
+            c->parse(&whole_words, segment, strict);
+            if (const MathStructure *word = symbolic(whole_words)) unit_error = "Unknown name \"" + word->symbol() + "\"";
+        }
+        // A partial conversion is fine (60 km/h to m = 60000 m/h); nothing of the target in the answer is not (5 kg to m).
+        if (unit_error.empty() && !chain && target.containsType(STRUCT_UNIT) && !result.contains(target)
+            && incompatibleUnits(result, target, eo)) {
+            unit_error = "Can't convert to incompatible units";
+        }
+    }
+    if (unit_error.empty() && result.isAddition() && result.containsType(STRUCT_UNIT)) {
+        for (size_t i = 1; i < result.size(); i++) {
+            if (incompatibleUnits(result[0], result[i], eo)) {
+                unit_error = "Can't add quantities with different units";
+                break;
+            }
+        }
+    }
+    c->endTemporaryStopMessages(false);
+    if (c->aborted()) return nullptr;
+    if (result.isInteger()) po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
     if (form == 1) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
         if (!result.isNumber()) {
             eo.approximation = APPROXIMATION_APPROXIMATE;
-            if (!c->calculate(&result, input, 2000, eo)) return nullptr;
+            eo.keep_prefixes = true;
+            result.eval(eo);
         }
+        po.base = BASE_DECIMAL;
         po.number_fraction_format = FRACTION_DECIMAL;
         po.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
     } else if (form == 2 || form == 3) {
         po.base = form == 2 ? BASE_HEXADECIMAL : BASE_BINARY;
         po.base_display = BASE_DISPLAY_NORMAL;   // 0x168, 1 0110 1000
+        if (form == 3 && result.isInteger()) {
+            po.twos_complement = false;
+            po.binary_bits = result.number().integerLength();
+        }
     } else if (form == 4) {
+        po.base = BASE_DECIMAL;
         result.integerFactorize();
+    } else if (form == 5) {
+        if (result.isNumber()) {   // libqalculate keeps integers exact even when approximating
+            Number n(result.number());
+            n.setToFloatingPoint();
+            n.setApproximate();
+            result.set(n);
+        }
+        po.base = BASE_DECIMAL;
+        po.min_exp = EXP_SCIENTIFIC;
+        po.show_ending_zeroes = false;
     }
     bool approx = false;
     po.is_approximate = &approx;
-    std::string answer = c->print(result, 2000, po);
-    if (approx) *flags |= 1;
-    if (answer.empty()) return nullptr;
-
-    if (tree) {
-        MathStructure display(result);
-        display.format(po);
-        std::string json;
-        write(json, display, po);
-        *tree = strdup(json.c_str());
+    MathStructure display(result);
+    display.format(po);
+    std::string answer = display.print(po);
+    if (c->aborted()) return nullptr;
+    std::string error, warning;
+    for (CalculatorMessage *m = c->message(); m; m = c->nextMessage()) {
+        if (m->type() == MESSAGE_ERROR && error.empty()) error = m->message();
+        if (m->type() == MESSAGE_WARNING && warning.empty()) warning = m->message();
     }
-    return strdup(answer.c_str());
+    if (error.empty()) error = unit_error;
+    if (approx || result.isApproximate()) result_flags |= 1;
+    std::string json;
+    if (tree) {
+        write(json, display, po);
+    }
+    if (decimal_digits && (result_flags & 2) && form == 0) {
+        std::string decimal = answer;
+        if (po.base != BASE_DECIMAL) {
+            PrintOptions plain;
+            plain.min_exp = EXP_NONE;
+            decimal = result.number().print(plain);
+        }
+        *decimal_digits = static_cast<int>(std::count_if(decimal.begin(), decimal.end(), [](char ch) {
+            return ch >= '0' && ch <= '9';
+        }));
+    }
+    if (c->aborted()) return nullptr;
+    if (!error.empty()) result_flags |= 4;
+    *flags = result_flags;
+    if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
+    if (tree && !json.empty()) *tree = strdup(json.c_str());
+    return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
-void qalc_abort(void) { shared()->abort(); }
+char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
+                char **tree, char **message) {
+    *flags = 8;
+    if (tree) *tree = nullptr;
+    if (message) *message = nullptr;
+    if (decimal_digits) *decimal_digits = 0;
+
+    Calculator *c = shared();
+    {
+        std::lock_guard lock(request->mutex);
+        if (request->cancelled) return nullptr;
+        c->startControl(30000);
+        request->active = c;
+    }
+    char *answer = evaluate(c, expression, form, flags, decimal_digits, tree, message);
+    {
+        std::lock_guard lock(request->mutex);
+        request->active = nullptr;
+        c->stopControl();
+    }
+    return answer;
+}

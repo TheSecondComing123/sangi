@@ -4,40 +4,49 @@ import SwiftUI
 /// Spacing follows TeX: medium space around binary operators, none for implicit multiplication.
 struct MathView: View {
     let node: MathNode
-    var size: CGFloat = 30
+    var size: CGFloat = Theme.answerSize
+
+    fileprivate static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
+    fileprivate static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
+    fileprivate static let repeatingNumber = /([−-]?[0-9]*\.[0-9]*)¯([0-9]+)/
 
     var body: some View { render(node, size) }
 
     private func render(_ node: MathNode, _ s: CGFloat) -> AnyView {
         switch node {
         case .number(let v):
-            if let slash = v.firstIndex(of: "/") {
-                return fraction(.number(String(v[..<slash])), .number(String(v[v.index(after: slash)...])), s)
+            if let m = v.wholeMatch(of: Self.fractionNumber) {
+                let value = fraction(.number(String(m.2)), .number(String(m.3)), s)
+                return m.1.isEmpty ? value : AnyView(row([glyph("−", s), value]))
             }
-            if let bar = v.firstIndex(of: "¯") { return repeating(String(v[..<bar]), String(v[v.index(after: bar)...]), s) }
+            if let m = v.wholeMatch(of: Self.scientificNumber) {
+                return AnyView(row([glyph(String(m.1), s), binary("×", s), render(.power(.number("10"), .number(String(m.2))), s)]))
+            }
+            if let m = v.wholeMatch(of: Self.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
-        case .unit(let v): return AnyView(glyph(v, s).padding(.leading, s * 0.1667))
+        case .unit(let v): return AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .text(let v): return glyph(v, s)
         case .parens(let inner): return AnyView(row([glyph("(", s), render(inner, s), glyph(")", s)]))
         case .negate(let inner): return AnyView(row([glyph("−", s), render(inner.isSum ? .parens(inner) : inner, s)]))
+        case .divide(.unit(let a), .unit(let b)):
+            return render(.unit("\(a)/\(b)"), s)
         case .divide(let a, let b): return fraction(a, b, s)
         case .power(let base, let exponent):
             return AnyView(row([render(base.isAtom ? base : .parens(base), s),
-                                AnyView(render(exponent, s * 0.7).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
+                                AnyView(render(exponent, s * Theme.scriptScale).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
         case .add(let terms):
             return AnyView(row(terms.enumerated().map { i, term in
                 guard i > 0 else { return render(term, s) }
-                switch term {
-                case .negate(let inner): return AnyView(row([binary("−", s), render(inner.isSum ? .parens(inner) : inner, s)]))
-                case .number(let v) where v.hasPrefix("−"): return AnyView(row([binary("−", s), render(.number(String(v.dropFirst())), s)]))
-                default: return AnyView(row([binary("+", s), render(term, s)]))
+                if let positive = term.unsignedTerm {
+                    return AnyView(row([binary("−", s), render(positive.isSum ? .parens(positive) : positive, s)]))
                 }
+                return AnyView(row([binary("+", s), render(term, s)]))
             }))
         case .multiply(let factors):
             var views: [AnyView] = []
             for (i, factor) in factors.enumerated() {
-                if i > 0, factors[i - 1].isNumeral, factor.isNumeral { views.append(binary("·", s)) }
+                if i > 0, Self.needsTimes(between: factors[i - 1], and: factor) { views.append(binary("·", s)) }
                 views.append(render(factor.isSum ? .parens(factor) : factor, s))
             }
             return AnyView(row(views))
@@ -46,7 +55,7 @@ struct MathView: View {
             if name == "abs", args.count == 1 { return AnyView(row([glyph("|", s), render(args[0], s), glyph("|", s)])) }
             var views = [AnyView(glyph(name, s).foregroundStyle(Theme.fnc)), glyph("(", s)]
             for (i, arg) in args.enumerated() {
-                if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * 0.1667))) }
+                if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
                 views.append(render(arg, s))
             }
             views.append(glyph(")", s))
@@ -66,14 +75,23 @@ struct MathView: View {
     }
 
     private func binary(_ op: String, _ s: CGFloat) -> AnyView {
-        AnyView(glyph(op, s).padding(.horizontal, s * 0.2222))
+        AnyView(glyph(op, s).padding(.horizontal, s * Theme.binarySpace))
+    }
+
+    private static func needsTimes(between left: MathNode, and right: MathNode) -> Bool {
+        if right.isNumeral {
+            if case .power = left { return true }
+            return left.isNumeral
+        }
+        if case .variable(let a) = left, case .variable(let b) = right { return a.count > 1 || b.count > 1 }
+        return false
     }
 
     private func fraction(_ a: MathNode, _ b: MathNode, _ s: CGFloat) -> AnyView {
-        let inner = max(s * 0.62, 11)
+        let inner = max(s * Theme.fractionScale, Theme.hintSize)
         return AnyView(VStack(spacing: s * 0.08) {
             render(a, inner)
-            Rectangle().frame(height: max(1, s * 0.045))
+            Rectangle().frame(height: max(Theme.mathRule, s * 0.045))
             render(b, inner)
         }
         .fixedSize()
@@ -87,7 +105,7 @@ struct MathView: View {
             .padding(.leading, hook + s * 0.06)
             .padding(.trailing, s * 0.08)
             .padding(.top, s * 0.1)
-            .overlay { RadicalSign(hook: hook).stroke(style: StrokeStyle(lineWidth: max(1, s * 0.053), lineCap: .round, lineJoin: .round)) }
+            .overlay { RadicalSign(hook: hook).stroke(style: StrokeStyle(lineWidth: max(Theme.mathRule, s * 0.053), lineCap: .round, lineJoin: .round)) }
             .fixedSize())
     }
 
@@ -95,7 +113,7 @@ struct MathView: View {
     private func repeating(_ head: String, _ period: String, _ s: CGFloat) -> AnyView {
         AnyView(row([glyph(head, s), AnyView(Text(period).font(Theme.math(s)).fixedSize()
             .overlay(alignment: Alignment(horizontal: .center, vertical: .firstTextBaseline)) {
-                Rectangle().frame(height: max(1, s * 0.045)).alignmentGuide(.firstTextBaseline) { $0[.bottom] + s * 0.76 }
+                Rectangle().frame(height: max(Theme.mathRule, s * 0.045)).alignmentGuide(.firstTextBaseline) { $0[.bottom] + s * 0.76 }
             })]))
     }
 
@@ -108,7 +126,7 @@ struct MathView: View {
         }
         .padding(.horizontal, s * 0.3)
         .padding(.vertical, s * 0.1)
-        .overlay { Brackets(weight: max(1, s * 0.045)) }
+        .overlay { Brackets(weight: max(Theme.mathRule, s * 0.045)) }
         .fixedSize())
     }
 
@@ -132,6 +150,56 @@ struct MathView: View {
         if scalar == "h" { return "ℎ" }
         let base: UInt32 = scalar.value >= 97 ? 0x1D44E - 97 : 0x1D434 - 65
         return Unicode.Scalar(base + scalar.value).map { String($0) } ?? name
+    }
+}
+
+extension MathNode {
+    fileprivate var unsignedTerm: MathNode? {
+        switch self {
+        case .negate(let x): return x
+        case .number(let v) where v.hasPrefix("−") || v.hasPrefix("-"):
+            return .number(String(v.dropFirst()))
+        case .multiply(let terms):
+            guard let first = terms.first?.unsignedTerm else { return nil }
+            return .multiply([first] + terms.dropFirst())
+        default: return nil
+        }
+    }
+
+    @MainActor var spoken: String {
+        switch self {
+        case .number(let v):
+            if let positive = unsignedTerm { return "minus " + positive.spoken }
+            if let m = v.wholeMatch(of: MathView.fractionNumber) { return "\(m.2) over \(m.3)" }
+            if let m = v.wholeMatch(of: MathView.scientificNumber) {
+                return "\(m.1) times ten to the power of \(MathNode.number(String(m.2)).spoken)"
+            }
+            if let m = v.wholeMatch(of: MathView.repeatingNumber) { return "\(m.1) \(m.2) repeating" }
+            return v
+        case .variable(let v), .unit(let v), .text(let v): return v
+        case .divide(.unit(let a), .unit(let b)): return "\(a) per \(b)"
+        case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
+        case .power(let a, let b): return "\(a.spoken) to the power of \(b.spoken)"
+        case .negate(let x): return "minus \(x.spoken)"
+        case .parens(let x): return "open parenthesis, \(x.spoken), close parenthesis"
+        case .multiply(let terms): return terms.map(\.spoken).joined(separator: " times ")
+        case .add(let terms):
+            return terms.enumerated().map { i, term in
+                if i == 0 { return term.spoken }
+                if let positive = term.unsignedTerm { return " minus " + positive.spoken }
+                return " plus " + term.spoken
+            }.joined()
+        case .function(let name, let args):
+            if (name == "√" || name == "sqrt"), let x = args.first, args.count == 1 {
+                return "square root of \(x.spoken), end root"
+            }
+            return "\(name) of " + args.map(\.spoken).joined(separator: ", ")
+        case .vector(let items):
+            return "matrix " + items.map { item in
+                if case .vector(let cells) = item { return cells.map(\.spoken).joined(separator: ", ") }
+                return item.spoken
+            }.joined(separator: ", next row, ") + ", end matrix"
+        }
     }
 }
 

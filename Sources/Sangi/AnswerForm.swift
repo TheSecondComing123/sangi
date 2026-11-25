@@ -1,13 +1,13 @@
 import Foundation
 
-/// The forms an answer can be shown and copied in. Raw values 0–4 are the engine's; LaTeX and Code are written here from the exact tree.
-enum AnswerForm: Int {
-    case exact, decimal, hex, binary, factors, latex, code
+/// The forms an answer can be shown and copied in. Raw values 0–5 are the engine's; LaTeX and Code are written here from the exact tree.
+enum AnswerForm: Int, CaseIterable {
+    case exact, decimal, hex, binary, factors, scientific, latex, code
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
-    static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]
+    static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
-    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "LaTeX", "Code"][rawValue] }
+    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code"][rawValue] }
     var isCode: Bool { self == .latex || self == .code }
 }
 
@@ -54,27 +54,48 @@ extension MathNode {
     }
 
     /// Python source: 2*math.sqrt(2) + 1/3.
-    var python: String {
+    var python: String? {
         switch self {
-        case .number(let v): return Self.plain(v)
-        case .variable(let v): return ["π": "math.pi", "e": "math.e", "i": "1j", "∞": "math.inf"][v] ?? v
-        case .unit(let v), .text(let v): return Self.plain(v)
-        case .add(let terms): return Self.signed(terms.map(\.python))
-        case .multiply(let factors): return factors.map(\.pyFactor).joined(separator: "*")
-        case .divide(let a, let b): return a.pyFactor + "/" + b.pyOperand
-        case .power(let base, let exponent): return base.pyOperand + "**" + exponent.pyOperand
-        case .negate(let x): return "-" + x.pyFactor
+        case .number(let v):
+            let n = Self.plain(v).replacingOccurrences(of: " ∕ ", with: "/")
+            if let constant = ["∞": "math.inf", "-∞": "-math.inf", "i": "1j", "-i": "-1j"][n] { return constant }
+            return n.wholeMatch(of: /-?[0-9]+(?:\.[0-9]+|\/[0-9]+|(?:\.[0-9]+)?[Ee][+-]?[0-9]+)?/) == nil ? nil : n
+        case .variable(let v):
+            if let constant = ["π": "math.pi", "e": "math.e", "i": "1j", "∞": "math.inf"][v] { return constant }
+            return v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
+        case .unit, .text: return nil
+        case .add(let terms): return Self.pythonList(terms).map(Self.signed)
+        case .multiply(let factors): return Self.pythonList(factors, asFactors: true)?.joined(separator: "*")
+        case .divide(let a, let b):
+            guard let numerator = a.pyFactor, let denominator = b.pyOperand else { return nil }
+            return numerator + "/" + denominator
+        case .power(let base, let exponent):
+            guard let a = base.pyOperand, let b = exponent.pyOperand else { return nil }
+            return a + "**" + b
+        case .negate(let x): return x.pyOperand.map { "-" + $0 }
         case .function(let name, let args):
-            let call = ["√": "math.sqrt", "sqrt": "math.sqrt", "abs": "abs", "ln": "math.log", "round": "round",
-                        "min": "min", "max": "max"][name] ?? "math.\(name)"
-            return call + "(" + args.map(\.python).joined(separator: ", ") + ")"
-        case .vector(let items): return "[" + items.map(\.python).joined(separator: ", ") + "]"
-        case .parens(let x): return "(" + x.python + ")"
+            let call: String
+            switch name {
+            case "√", "sqrt": call = "math.sqrt"
+            case "ln": call = "math.log"
+            case "abs", "round", "min", "max": call = name
+            case "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "log", "log2", "log10",
+                 "exp", "floor", "ceil", "gamma", "erf", "factorial", "gcd", "lcm": call = "math.\(name)"
+            default: return nil
+            }
+            return Self.pythonList(args).map { call + "(" + $0.joined(separator: ", ") + ")" }
+        case .vector(let items): return Self.pythonList(items).map { "[" + $0.joined(separator: ", ") + "]" }
+        case .parens(let x): return x.python.map { "(" + $0 + ")" }
         }
     }
 
-    private var pyFactor: String { isSum ? "(\(python))" : python }
-    private var pyOperand: String { isAtom ? python : "(\(python))" }
+    private static func pythonList(_ nodes: [MathNode], asFactors: Bool = false) -> [String]? {
+        let parts = nodes.compactMap { asFactors ? $0.pyFactor : $0.python }
+        return parts.count == nodes.count ? parts : nil
+    }
+
+    private var pyFactor: String? { python.map { isSum ? "(\($0))" : $0 } }
+    private var pyOperand: String? { python.map { isAtom ? $0 : "(\($0))" } }
 
     /// Terms joined with + and −, a leading minus turned into the operator.
     private static func signed(_ terms: [String]) -> String {

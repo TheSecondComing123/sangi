@@ -1,0 +1,272 @@
+#if DEBUG
+import AppKit
+import Carbon
+import CryptoKit
+
+/// Runs before SwiftUI's app entry point, so there is no status item or global shortcut.
+@MainActor
+final class E2E {
+    nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
+
+    private let clipboard = Clipboard()
+    private let model: BarModel
+    private let panel: BarPanel
+
+    private init(recentFile: URL) {
+        model = BarModel(recentFile: recentFile)
+        panel = BarPanel(model: model)
+        model.e2eClipboard = clipboard
+    }
+
+    static func main() -> Never {
+        let args = Array(CommandLine.arguments.dropFirst())
+        guard (args.count == 4 || args.count == 6), args[2] == "--out",
+              args.count == 4 || (args[4] == "--appearance" && ["light", "dark"].contains(args[5])) else {
+            fail("usage: Sangi --e2e <scenario.json> --out <dir> [--appearance light|dark]")
+        }
+        let scenario = URL(fileURLWithPath: args[1])
+        let output = URL(fileURLWithPath: args[3], isDirectory: true)
+        let appearance: NSAppearance.Name = args.last == "dark" && args.count == 6 ? .darkAqua : .aqua
+        let app = NSApplication.shared
+        _ = app.setActivationPolicy(.prohibited)
+        Task {
+            do {
+                let steps = try JSONSerialization.jsonObject(with: Data(contentsOf: scenario))
+                guard let steps = steps as? [[String: Any]], !steps.isEmpty else {
+                    throw Failure("expected a nonempty JSON list of steps")
+                }
+                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                let scratch = output.appending(path: ".scratch-\(UUID())")
+                defer { try? FileManager.default.removeItem(at: scratch) }
+                let test = E2E(recentFile: scratch.appending(path: "recent.json"))
+                try await test.run(steps, output: output, appearance: appearance)
+            } catch {
+                fail("\(scenario.lastPathComponent): \(error)")
+            }
+            exit(EXIT_SUCCESS)
+        }
+        app.run()
+        fail("application event loop ended early")
+    }
+
+    private func run(_ steps: [[String: Any]], output: URL, appearance: NSAppearance.Name) async throws {
+        NSApp.appearance = NSAppearance(named: appearance)
+        panel.appearance = NSApp.appearance
+        panel.alphaValue = 0
+        BarPanel.keepOpen = true   // the panel can still become key and lose it while Alan works; keep it up
+        panel.installBar()
+        panel.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        panel.orderFrontRegardless()
+        guard !NSApp.isActive, !panel.isKeyWindow else { throw Failure("test panel took system focus") }
+        guard let content = panel.contentView else { throw Failure("bar has no hosting view") }
+        try await eventually {
+            content.layoutSubtreeIfNeeded()
+            if (self.panel.firstResponder as? NSTextView)?.isFieldEditor == true { return true }
+            guard let field = Self.inputField(in: content) else { return false }
+            _ = self.panel.makeFirstResponder(field)
+            return (self.panel.firstResponder as? NSTextView)?.isFieldEditor == true
+        } otherwise: { "could not install the input field editor" }
+        (panel.firstResponder as? NSTextView)?.insertionPointColor = .clear
+
+        var snapshots = Set<String>()
+        for (index, step) in steps.enumerated() {
+            do {
+                guard step.count == 1, let (operation, value) = step.first else {
+                    throw Failure("each step needs exactly one operation")
+                }
+                switch (operation, value) {
+                case ("type", let string as String):
+                    try type(string)
+                case ("key", let key as String):
+                    if key.contains("cmd"), key != "cmd-." {   // a shortcut acts on the settled answer (not Stop), as a person's would
+                        _ = content.fittingSize
+                        await model.waitForEvaluation()
+                    }
+                    try press(key)
+                    try await Task.sleep(for: .milliseconds(10))
+                case ("wait", let value as String) where value == "idle":
+                    try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
+                    _ = content.fittingSize
+                    await model.waitForEvaluation()
+                case ("expect", let expected as [String: Any]) where !expected.isEmpty:
+                    try await eventually {
+                        _ = content.fittingSize
+                        return self.mismatches(expected).isEmpty
+                    } otherwise: { self.mismatches(expected).joined(separator: "; ") }
+                case ("snap", let name as String):
+                    guard name.wholeMatch(of: #/(review\/)?[a-z0-9][a-z0-9-]*/#) != nil, snapshots.insert(name).inserted else {
+                        throw Failure("invalid or duplicate snapshot name \(name)")
+                    }
+                    try await Task.sleep(for: .milliseconds(175)) // settle layout and the 120 ms copy transition
+                    try snapshot(content, to: output.appending(path: "\(name).png"))
+                default:
+                    throw Failure("invalid \(operation) step")
+                }
+            } catch {
+                throw Failure("step \(index + 1) \(Self.json(step)): \(error)")
+            }
+        }
+    }
+
+    private static func inputField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { inputField(in: $0) }.first
+    }
+
+    @MainActor
+    /// A process-local clipboard: never Alan's, and the same with or without a pasteboard service.
+    final class Clipboard {
+        private(set) var text: String?
+
+        func write(_ text: String) -> Bool {
+            self.text = text
+            return true
+        }
+
+        /// Keep the real editor and target actions within this non-key window.
+        func edit(_ key: String, action: Selector, editor: NSTextView) {
+            let selection = editor.selectedRange()
+            switch key {
+            case "c", "x":
+                guard selection.length > 0 else { return }
+                if write((editor.string as NSString).substring(with: selection)), key == "x" { editor.delete(nil) }
+            case "v":
+                if let text {
+                    editor.breakUndoCoalescing()
+                    editor.insertText(text, replacementRange: selection)
+                    editor.breakUndoCoalescing()
+                }
+            case "z", "⇧z":
+                // The editor has its own undo manager. The non-key window's manager has no edits.
+                let before = editor.string
+                if key == "z" { editor.undoManager?.undo() }
+                else { editor.undoManager?.redo() }
+                if editor.string != before { editor.didChangeText() }
+            default:
+                _ = editor.tryToPerform(action, with: nil)
+            }
+        }
+    }
+
+    private static let unshifted = "abcdefghijklmnopqrstuvwxyz0123456789 =-[]\\;',./`"
+    private static let codes: [Int] = [
+        kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G, kVK_ANSI_H,
+        kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P,
+        kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X,
+        kVK_ANSI_Y, kVK_ANSI_Z, kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+        kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9, kVK_Space, kVK_ANSI_Equal, kVK_ANSI_Minus,
+        kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, kVK_ANSI_Backslash, kVK_ANSI_Semicolon,
+        kVK_ANSI_Quote, kVK_ANSI_Comma, kVK_ANSI_Period, kVK_ANSI_Slash, kVK_ANSI_Grave,
+    ]
+    private static let shifted = "ABCDEFGHIJKLMNOPQRSTUVWXYZ)!@#$%^&*( +_{}|:\"<>?~"
+
+    private func type(_ string: String) throws {
+        for character in string {
+            let offset = Self.unshifted.firstIndex(of: character) ?? Self.shifted.firstIndex(of: character)
+            let code = offset.map { Self.codes[Self.unshifted.distance(from: Self.unshifted.startIndex, to: $0)] }
+            try send(String(character), code: code ?? 0,
+                     flags: !Self.unshifted.contains(character) && code != nil ? .shift : [])
+        }
+    }
+
+    private func press(_ key: String) throws {
+        let special: [String: (String, Int, NSEvent.ModifierFlags)] = [
+            "esc": ("\u{1B}", kVK_Escape, []), "tab": ("\t", kVK_Tab, []),
+            "shift-tab": ("\u{19}", kVK_Tab, .shift), "return": ("\r", kVK_Return, []),
+            "delete": ("\u{7F}", kVK_Delete, []), "cmd-delete": ("\u{7F}", kVK_Delete, .command),
+            "up": ("\u{F700}", kVK_UpArrow, .numericPad), "down": ("\u{F701}", kVK_DownArrow, .numericPad),
+            "cmd-.": (".", kVK_ANSI_Period, .command), "cmd-shift-z": ("Z", kVK_ANSI_Z, [.command, .shift]),
+            "caps-cmd-c": ("C", kVK_ANSI_C, [.command, .capsLock]),
+        ]
+        if let (chars, code, flags) = special[key] {
+            try send(chars, code: code, flags: flags)
+        } else if key.hasPrefix("cmd-"), key.count == 5, let char = key.last, "cxvaz".contains(char),
+                  let index = Self.unshifted.firstIndex(of: char) {
+            try send(String(char), code: Self.codes[Self.unshifted.distance(from: Self.unshifted.startIndex, to: index)],
+                     flags: .command)
+        } else {
+            throw Failure("unknown key \(key)")
+        }
+    }
+
+    private func send(_ characters: String, code: Int, flags: NSEvent.ModifierFlags) throws {
+        if panel.isKeyWindow || NSApp.isActive { throw Failure("test panel took keyboard focus (key \(panel.isKeyWindow), active \(NSApp.isActive), keyWindow \(String(describing: NSApp.keyWindow)))") }
+        guard panel.isVisible, (panel.firstResponder as? NSTextView)?.isFieldEditor == true else {
+            throw Failure("input field editor is unavailable")
+        }
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                           context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                           isARepeat: false, keyCode: UInt16(code)) else {
+            throw Failure("could not create key event")
+        }
+        // NSApplication normally asks the window about command equivalents before dispatching the event.
+        if !flags.contains(.command) || !panel.performKeyEquivalent(with: event) {
+            panel.sendEvent(event)
+        }
+    }
+
+    private func snapshot(_ view: NSView, to url: URL) throws {
+        guard panel.isVisible else { throw Failure("cannot capture a closed panel") }
+        view.layoutSubtreeIfNeeded()
+        let bounds = view.bounds
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                            pixelsWide: Int(ceil(bounds.width * 2)), pixelsHigh: Int(ceil(bounds.height * 2)),
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+            throw Failure("could not allocate snapshot")
+        }
+        bitmap.size = bounds.size
+        view.cacheDisplay(in: bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw Failure("could not encode snapshot")
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: url)
+    }
+
+    private func mismatches(_ expected: [String: Any]) -> [String] {
+        let copied = clipboard.text
+        let state: [String: Any] = [
+            "input": model.input, "answer": model.answer, "form": model.shownForm.title,
+            "status": model.status.map { String($0.text.characters) as Any } ?? NSNull(),
+            "recent": model.recent.count, "rows": model.recentRows.map(\.input),
+            "selected": model.recentSelection.map { $0 as Any } ?? NSNull(),
+            "clipboard": copied.map { $0 as Any } ?? NSNull(),
+            "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
+            "visible": panel.isVisible, "copied": model.copied,
+            "note": model.note.map { $0 as Any } ?? NSNull(), "approximate": model.approximate,
+            "digits": model.answer.count,
+        ]
+        return expected.keys.sorted().compactMap { key in
+            guard let actual = state[key] else { return "unknown expectation \(key)" }
+            let wanted = Self.json(expected[key]!)
+            let got = Self.json(actual)
+            return wanted == got ? nil : "\(key) expected \(wanted), got \(got)"
+        }
+    }
+
+    private func eventually(_ condition: () -> Bool, otherwise message: () -> String) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw Failure(message()) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func json(_ value: Any) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private struct Failure: Error, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
+    }
+
+    private static func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("e2e: \(message)\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+}
+#endif
