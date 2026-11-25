@@ -1,20 +1,19 @@
 // swift-tools-version: 6.3
-// The swift-tools-version declares the minimum version of Swift required to build this package.
-
 import PackageDescription
 
 let package = Package(
     name: "Sangi",
+    platforms: [.macOS(.v26)],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
-        .executableTarget(
-            name: "Sangi"
+        .executableTarget(name: "Sangi", dependencies: ["CQalc"]),
+        // libqalculate is C++; this target exposes the two calls Sangi needs as plain C.
+        .target(
+            name: "CQalc",
+            cxxSettings: [.unsafeFlags(["-I/opt/homebrew/include"])],
+            linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate")]
         ),
-        .testTarget(
-            name: "SangiTests",
-            dependencies: ["Sangi"]
-        ),
+        .testTarget(name: "SangiTests", dependencies: ["Sangi"]),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx17
 )
