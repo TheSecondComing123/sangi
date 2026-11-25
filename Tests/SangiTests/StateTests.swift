@@ -1,0 +1,260 @@
+import Foundation
+import Testing
+@testable import Sangi
+
+@MainActor
+private func waitUntil(_ condition: () -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(3)
+    while !condition() {
+        guard clock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
+@Test @MainActor func rapidFormChangesKeepCopyInSync() async throws {
+    let model = BarModel()
+    model.input = "255"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "255" })
+    #expect(model.cycleForm(by: 1))
+    #expect(model.shownForm == .exact && model.copyText == "255")
+    #expect(model.cycleForm(by: 1))
+    try #require(await waitUntil { model.shownForm == .binary })
+    #expect(model.copyText == model.answer)
+    model.input = "2+2 to exact"
+    #expect(model.copyText == nil)
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "4" && model.shownForm == .exact })
+}
+
+@Test @MainActor func switchingFormsPreservesSampledValues() async throws {
+    let model = BarModel()
+    model.input = "rand(10^12)"
+    model.evaluate()
+    try #require(await waitUntil { model.forms.contains(.hex) })
+    let integer = try #require(Int(model.answer))
+    model.select(.hex)
+    try #require(await waitUntil { model.shownForm == .hex })
+    #expect(model.copyText == "0x" + String(integer, radix: 16, uppercase: true))
+
+    model.input = "rand()"
+    model.evaluate()
+    try #require(await waitUntil { model.forms.contains(.decimal) })
+    let sampled = model.answer
+    model.select(.decimal)
+    try #require(await waitUntil { model.shownForm == .decimal })
+    #expect(model.copyText == sampled)
+}
+
+@Test @MainActor func typedFormsAndScientificEligibility() async throws {
+    let model = BarModel()
+    model.input = "255 to hex"
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .hex })
+
+    model.input = "255"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "255" })
+    #expect(model.shownForm == .exact)
+    #expect(model.forms == AnswerForm.integer)
+
+    model.input = "255 as python"
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .code })
+    #expect(model.copyText == "255")
+
+    model.input = "5 to scientific"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "5" })
+    #expect(!model.forms.contains(.scientific))
+
+    model.input = "10^15 to scientific"
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .scientific })
+    #expect(model.approximate)
+}
+
+@Test @MainActor func stopWhileChangingToFactors() async throws {
+    let model = BarModel()
+    model.input = "(2^127-1)*(2^107-1)"
+    model.evaluate()
+    try #require(await waitUntil { !model.answer.isEmpty })
+    model.select(.factors)
+    try #require(await waitUntil { model.status == .working })
+    #expect(model.stop())
+    #expect(model.status == .stopped("Stopped") && model.copyText == nil)
+
+    model.input = "3"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "3" })
+    #expect(model.status == nil)
+}
+
+@Test @MainActor func copyRepeatingDecimal() async throws {
+    let model = BarModel()
+    model.input = "1/3 to decimal"
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .decimal })
+    #expect(model.copyText == "0.(3)")
+
+    model.input = "(1/3) cm to decimal"
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .decimal })
+    #expect(model.copyText == "3.(3) mm")
+
+    model.input = "\"x¯3\""
+    model.evaluate()
+    try #require(await waitUntil { model.shownForm == .exact && model.answer.contains("¯") })
+    #expect(model.copyText == model.answer)
+}
+
+@Test func pythonExportRejectsUnsupportedDisplayNodes() {
+    #expect(MathNode.text("x = 2 || x = −2").python == nil)
+    #expect(MathNode.multiply([.number("5"), .unit("cm")]).python == nil)
+    #expect(MathNode.function("sec", [.variable("x")]).python == nil)
+    #expect(MathNode.divide(.number("1"), .number("2")).python == "1/2")
+}
+
+@Test(arguments: [("-360", "24 divisors"), ("-13", "2 divisors"), ("1", "1 divisor")])
+@MainActor func factorNotes(_ input: String, _ note: String) async throws {
+    let model = BarModel()
+    model.input = input
+    model.select(.factors)
+    try #require(await waitUntil { model.shownForm == .factors })
+    #expect(model.note == note)
+}
+
+@Test @MainActor func recentRoundTripStoresShownAnswerAndRemovals() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "recent.json")
+    let model = BarModel(recentFile: file)
+    #expect(model.keepRecent)
+    model.input = "sqrt(8) + 1/3"
+    model.select(.decimal)
+    try #require(await waitUntil { model.shownForm == .decimal })
+    #expect(model.approximate)
+    model.submit()
+    #expect(model.input.isEmpty && model.answer.isEmpty)
+
+    let reopened = BarModel(recentFile: file)
+    let entry = try #require(reopened.recent.first)
+    #expect(entry.id == model.recent.first?.id)
+    #expect(entry.input == "sqrt(8) + 1/3")
+    #expect(entry.text == model.recent.first?.text)
+    #expect(entry.approximate)   // Recent keeps what was shown: the Decimal form
+    #expect(entry.text == "3.1617605")
+
+    reopened.keepRecent = false
+    let off = BarModel(recentFile: file)
+    #expect(!off.keepRecent && off.recent.count == 1)
+    off.input = "6*7"
+    off.evaluate()
+    off.submit()
+    try #require(await waitUntil { off.input.isEmpty })
+    #expect(off.recent.count == 1)
+
+    #expect(off.moveRecent(by: 1))
+    #expect(off.removeChosenRecent())
+    #expect(off.chosenRecent == nil)
+    #expect(BarModel(recentFile: file).recent.isEmpty)
+}
+
+@Test @MainActor func recentCapsEntriesAndDeduplicatesOnlyTheNewestLine() async throws {
+    let model = BarModel()
+    for number in 0...BarModel.recentLimit {
+        model.input = "\(number)"
+        model.evaluate()
+        model.submit()
+        try #require(await waitUntil { model.input.isEmpty })
+    }
+    #expect(model.recent.count == BarModel.recentLimit)
+    #expect(model.recent.last?.input == "1")
+    let newest = try #require(model.recent.first)
+    model.reuse(newest)
+    model.evaluate()
+    model.submit()
+    try #require(await waitUntil { model.input.isEmpty })
+    #expect(model.recent.first?.id == newest.id)
+    #expect(model.recent.last?.input == "1")
+
+    model.input = "499"
+    model.evaluate()
+    model.submit()
+    try #require(await waitUntil { model.input.isEmpty })
+    #expect(model.recent.prefix(3).map(\.input) == ["499", "500", "499"])
+}
+
+@Test @MainActor func recentRejectsErrorsAndUsesOnlyTheCurrentEvaluation() async throws {
+    let model = BarModel()
+    model.input = "6*7"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "42" })
+
+    model.input = "1/0"
+    model.submit()  // Return can arrive before the view delivers its edit callback.
+    model.evaluate()
+    try #require(await waitUntil { model.status?.isError == true })
+    #expect(model.input == "1/0" && model.recent.isEmpty)
+
+    model.input = "1/3"
+    model.submit()
+    model.evaluate()
+    try #require(await waitUntil { model.input.isEmpty })
+    #expect(model.recent.first?.tree?.latex == "\\frac{1}{3}")
+
+    model.input = "2+2"
+    model.evaluate()
+    model.submit()
+    model.input = "3+3"
+    model.evaluate()
+    try #require(await waitUntil { model.answer == "6" })
+    #expect(model.input == "3+3" && model.recent.map(\.input) == ["1/3"])
+}
+
+@Test @MainActor func recentSelectionAndEscape() async throws {
+    let model = BarModel()
+    await model.loadExamples()
+    #expect(model.recent.isEmpty && model.recentRows.count == 5)
+    #expect(model.recentRows.allSatisfy { !$0.text.isEmpty && $0.tree != nil })
+    #expect(model.recentRows[1].approximate)
+    #expect(model.chosenRecent == nil)
+    model.submit()
+    #expect(model.input.isEmpty)
+
+    var closed = false
+    #expect(model.moveRecent(by: -1))
+    #expect(model.chosenRecent?.input == "isprime(10^9 + 7)")
+    #expect(!model.removeChosenRecent())
+    #expect(model.moveRecent(by: 1))
+    #expect(model.recentSelection == 4)
+    model.escape { closed = true }
+    #expect(model.chosenRecent == nil && !closed)
+    #expect(model.moveRecent(by: 1))
+    #expect(model.recentSelection == 0)
+    model.submit()
+    #expect(model.input == "sqrt(8) + 1/3" && model.chosenRecent == nil)
+    #expect(!model.moveRecent(by: 1))
+    model.escape { closed = true }
+    #expect(model.input.isEmpty && !closed)
+    model.escape { closed = true }
+    #expect(closed)
+
+    for input in ["2+2", "3+3", "4+4"] {
+        model.input = input
+        model.evaluate()
+        model.submit()
+        try #require(await waitUntil { model.input.isEmpty })
+    }
+    #expect(model.moveRecent(by: 1))
+    #expect(model.moveRecent(by: 1))
+    #expect(model.chosenRecent?.input == "3+3")
+    #expect(model.removeChosenRecent())
+    #expect(model.chosenRecent?.input == "2+2")
+    #expect(model.recent.map(\.input) == ["4+4", "2+2"])
+    model.clearRecent()
+    #expect(model.recent.isEmpty && model.chosenRecent == nil)
+    #expect(model.recentRows.count == 5)
+}

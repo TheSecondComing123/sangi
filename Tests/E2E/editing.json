@@ -1,0 +1,22 @@
+[
+  {"type":"6*7"},
+  {"expect":{"input":"6*7","answer":"42"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"42"}},
+  {"key":"cmd-a"},
+  {"key":"cmd-c"},
+  {"expect":{"input":"6*7","clipboard":"6*7"}},
+  {"key":"cmd-x"},
+  {"wait":"idle"},
+  {"expect":{"input":"","answer":"","clipboard":"6*7"}},
+  {"key":"cmd-v"},
+  {"wait":"idle"},
+  {"expect":{"input":"6*7","answer":"42"}},
+  {"key":"cmd-z"},
+  {"wait":"idle"},
+  {"expect":{"input":"","answer":""}},
+  {"key":"cmd-shift-z"},
+  {"expect":{"input":"6*7","answer":"42"}},
+  {"key":"caps-cmd-c"},
+  {"expect":{"clipboard":"42","copied":true}}
+]
