@@ -53,7 +53,7 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
     }
 }
 
-char *qalc_eval(const char *expression, int *approximate, char **tree) {
+char *qalc_eval(const char *expression, int form, int *flags, char **tree) {
     Calculator *c = shared();
     c->clearMessages();
     std::string input = c->unlocalizeExpression(expression);
@@ -67,15 +67,30 @@ char *qalc_eval(const char *expression, int *approximate, char **tree) {
         eo.approximation = APPROXIMATION_TRY_EXACT;
         if (!c->calculate(&result, input, 2000, eo)) return nullptr;
     }
+    *flags = result.isInteger() ? 2 : 0;
 
     PrintOptions po;
     po.use_unicode_signs = true;
     po.number_fraction_format = FRACTION_FRACTIONAL;
     po.interval_display = INTERVAL_DISPLAY_SIGNIFICANT_DIGITS;
+    if (form == 1) {
+        // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
+        if (!result.isNumber()) {
+            eo.approximation = APPROXIMATION_APPROXIMATE;
+            if (!c->calculate(&result, input, 2000, eo)) return nullptr;
+        }
+        po.number_fraction_format = FRACTION_DECIMAL;
+        po.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
+    } else if (form == 2 || form == 3) {
+        po.base = form == 2 ? BASE_HEXADECIMAL : BASE_BINARY;
+        po.base_display = BASE_DISPLAY_NORMAL;   // 0x168, 1 0110 1000
+    } else if (form == 4) {
+        result.integerFactorize();
+    }
     bool approx = false;
     po.is_approximate = &approx;
     std::string answer = c->print(result, 2000, po);
-    *approximate = approx ? 1 : 0;
+    if (approx) *flags |= 1;
     if (answer.empty()) return nullptr;
 
     if (tree) {

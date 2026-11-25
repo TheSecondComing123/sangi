@@ -42,6 +42,13 @@ indirect enum MathNode: Sendable {
     }
 
     var isSum: Bool { if case .add = self { true } else { false } }
+    /// Starts and ends with digits, so two side by side need a · between them (2³ · 3² · 5).
+    var isNumeral: Bool {
+        switch self {
+        case .number, .power(.number, _): true
+        default: false
+        }
+    }
     var isAtom: Bool {
         switch self {
         case .number(let v): !v.hasPrefix("−") && !v.contains("/")

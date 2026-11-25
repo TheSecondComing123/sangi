@@ -14,6 +14,7 @@ struct MathView: View {
             if let slash = v.firstIndex(of: "/") {
                 return fraction(.number(String(v[..<slash])), .number(String(v[v.index(after: slash)...])), s)
             }
+            if let bar = v.firstIndex(of: "¯") { return repeating(String(v[..<bar]), String(v[v.index(after: bar)...]), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
         case .unit(let v): return AnyView(glyph(v, s).padding(.leading, s * 0.1667))
@@ -36,7 +37,7 @@ struct MathView: View {
         case .multiply(let factors):
             var views: [AnyView] = []
             for (i, factor) in factors.enumerated() {
-                if i > 0, case .number = factors[i - 1], case .number = factor { views.append(binary("·", s)) }
+                if i > 0, factors[i - 1].isNumeral, factor.isNumeral { views.append(binary("·", s)) }
                 views.append(render(factor.isSum ? .parens(factor) : factor, s))
             }
             return AnyView(row(views))
@@ -88,6 +89,14 @@ struct MathView: View {
             .padding(.top, s * 0.1)
             .overlay { RadicalSign(hook: hook).stroke(style: StrokeStyle(lineWidth: max(1, s * 0.053), lineCap: .round, lineJoin: .round)) }
             .fixedSize())
+    }
+
+    /// A repeating decimal: the period under a bar just above the digits (0.476190 with 476190 barred).
+    private func repeating(_ head: String, _ period: String, _ s: CGFloat) -> AnyView {
+        AnyView(row([glyph(head, s), AnyView(Text(period).font(Theme.math(s)).fixedSize()
+            .overlay(alignment: Alignment(horizontal: .center, vertical: .firstTextBaseline)) {
+                Rectangle().frame(height: max(1, s * 0.045)).alignmentGuide(.firstTextBaseline) { $0[.bottom] + s * 0.76 }
+            })]))
     }
 
     private func matrix(_ rows: [[MathNode]], _ s: CGFloat) -> AnyView {

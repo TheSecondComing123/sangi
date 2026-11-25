@@ -12,6 +12,7 @@ final class BarController {
     private lazy var panel: BarPanel = {
         let panel = BarPanel()
         panel.copyAnswer = { [weak self] in self?.model.copyAnswer() ?? false }
+        panel.cycleForm = { [weak self] step in self?.model.cycleForm(by: step) ?? false }
         return panel
     }()
 
@@ -35,6 +36,7 @@ final class BarController {
 /// A floating panel that takes typing without activating Sangi, so the app you were in stays active.
 final class BarPanel: NSPanel {
     var copyAnswer: (() -> Bool)?
+    var cycleForm: ((Int) -> Bool)?
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -48,6 +50,21 @@ final class BarPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// Grows and shrinks from its top edge as lines appear under the input.
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        var rect = frameRect
+        if isVisible, rect.size != frame.size { rect.origin.y = frame.maxY - rect.height }
+        super.setFrame(rect, display: flag)
+    }
+
+    /// ⇥ and ⇧⇥ step through the answer forms before the text field can treat them as focus moves.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 48,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.shift).isEmpty,
+           cycleForm?(event.modifierFlags.contains(.shift) ? -1 : 1) == true { return }
+        super.sendEvent(event)
+    }
 
     /// Development: keeps the bar up when it loses focus (set by `--show`).
     nonisolated(unsafe) static var keepOpen = false

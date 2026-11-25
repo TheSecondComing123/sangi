@@ -32,9 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BarController.shared.model.warmUp()
 
         #if DEBUG
-        // Development: `Sangi --show [input]` opens the bar on launch, optionally with input.
+        // Development: `Sangi --show [input] [--form decimal]` opens the bar on launch, optionally with input and a form.
         if let i = CommandLine.arguments.firstIndex(of: "--show") {
             if i + 1 < CommandLine.arguments.count { BarController.shared.model.input = CommandLine.arguments[i + 1] }
+            if let f = CommandLine.arguments.firstIndex(of: "--form"), f + 1 < CommandLine.arguments.count,
+               let form = (0...6).compactMap(AnswerForm.init(rawValue:)).first(where: { $0.title.lowercased() == CommandLine.arguments[f + 1] }) {
+                BarController.shared.model.select(form)
+            }
             BarPanel.keepOpen = true
             BarController.shared.show()
         }

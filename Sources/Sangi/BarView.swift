@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The bar: gutter at 18 pt, text at 52 pt, answer and copy on the right edge.
+/// The bar: gutter at 18 pt, text at 52 pt, answer and copy on the right edge, the forms line under them.
 struct BarView: View {
     @Bindable var model: BarModel
     let close: () -> Void
@@ -10,12 +10,23 @@ struct BarView: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            inputRow
+            if !model.forms.isEmpty { formsLine }
+        }
+        .frame(width: BarController.width)
+        .background { paper }
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.edge, lineWidth: 0.5))
+        .onChange(of: model.input, initial: true) { model.evaluate() }
+        .task { focused = true }   // runs on every show: the controller installs a fresh view each time
+    }
+
+    private var inputRow: some View {
         HStack(spacing: 12) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
                 .frame(width: 22, height: 22)
                 .frame(width: 22, height: 28)
-
             TextField("", text: $model.input, prompt: Text("Type math").font(.system(size: 22)).foregroundStyle(Theme.ink3))
                 .textFieldStyle(.plain)
                 .font(Theme.math(22))      // what you type is in the math face; only the placeholder is UI text
@@ -23,7 +34,6 @@ struct BarView: View {
                 .tint(Theme.accent)
                 .focused($focused)
                 .onExitCommand { model.escape(close: close) }
-
             if !model.answer.isEmpty {
                 HStack(spacing: 0) {
                     Text(model.approximate ? "≈" : "=")
@@ -31,22 +41,53 @@ struct BarView: View {
                         .foregroundStyle(Theme.fnc)
                         .padding(.horizontal, 24 * 0.2778)   // --mu-rel
                     Group {
-                        if let tree = model.tree { MathView(node: tree, size: 30) } else { Text(model.answer).font(Theme.math(30)) }
+                        if let tree = model.tree { MathView(node: tree, size: 30) }
+                        else if model.shownForm.isCode { Text(model.answer).font(Theme.mono(22)) }
+                        else { Text(model.answer).font(Theme.math(30)) }
                     }
                     .foregroundStyle(Theme.ink)
-                    .fixedSize()
                 }
+                .fixedSize()   // the answer never gives way to the text field: = included
                 copyButton
             }
         }
         .frame(minHeight: 46)
         .padding(.vertical, 14)
         .padding(.horizontal, 18)
-        .frame(width: BarController.width)
-        .background { paper }
-        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.edge, lineWidth: 0.5))
-        .onChange(of: model.input, initial: true) { model.evaluate() }
-        .task { focused = true }   // runs on every show: the controller installs a fresh view each time
+    }
+
+    /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
+    private var formsLine: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                ForEach(model.forms, id: \.self) { form in
+                    let on = form == model.shownForm
+                    Button(form.title) { model.select(form) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: on ? .medium : .regular))
+                        .foregroundStyle(on ? Theme.ink : Theme.ink3)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 10)
+                        .background {
+                            if on { RoundedRectangle(cornerRadius: 6).fill(Theme.seg).shadow(color: Theme.segShadow, radius: 1, y: 1) }
+                        }
+                        .contentShape(.rect)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(Theme.wash, in: .rect(cornerRadius: 8))
+            .padding(.leading, -12)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Answer form")
+            Text("⇥ next").font(.system(size: 11)).foregroundStyle(Theme.ink3)
+            Spacer(minLength: 0)
+            if let note = model.note { Text(note).font(.system(size: 11)).foregroundStyle(Theme.ink3) }
+        }
+        .frame(minHeight: 28)
+        .padding(.leading, 52)
+        .padding(.trailing, 18)
+        .padding(.bottom, 14)
     }
 
     /// Washi: paper over a blur, grain behind the content. Reduce Transparency makes it solid; Increase Contrast drops the grain.
