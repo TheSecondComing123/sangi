@@ -10,6 +10,7 @@ struct RecentEntry: Codable, Identifiable {
     let text: String
     let approximate: Bool
     let tree: MathNode?
+    let logReading: String?
 
     init(_ input: String, _ answer: Answer) {
         id = UUID()
@@ -17,6 +18,7 @@ struct RecentEntry: Codable, Identifiable {
         text = answer.text
         approximate = answer.approximate
         tree = answer.tree
+        logReading = answer.logReading
     }
 }
 
@@ -38,10 +40,21 @@ final class BarModel {
     private(set) var tree: MathNode?    // nil for LaTeX and Code, which are shown as source
     private(set) var shownForm = AnswerForm.exact
     private(set) var forms: [AnswerForm] = []
-    var status: Status? { isUnfinished ? nil : evaluationStatus }
+    var status: Status? {
+        guard !isUnfinished else { return nil }
+        switch evaluationStatus {
+        case .error?, .warning?: return statusInput == input ? evaluationStatus : nil
+        default: return evaluationStatus
+        }
+    }
+    var diagnostic: InputDiagnostic? { statusInput == input && status != nil ? evaluationDiagnostic : nil }
+    var logReading: String? { exact?.logReading }
     private(set) var copied = false
 
     private var exact: Answer?
+    private var lastGood: (answer: Answer, form: AnswerForm)?
+    private var scope = SessionScope()
+    private var pendingDefinitions: [SessionScope.Definition]?
     private var presentedInput: String?
     private var requestedForm = AnswerForm.exact
     private let engine = Engine()
@@ -51,6 +64,11 @@ final class BarModel {
     private var typedForm: AnswerForm?
     private var submitWhenEvaluated = false
     private var evaluationStatus: Status?
+    private var evaluationDiagnostic: InputDiagnostic?
+    private var statusInput: String?
+    @ObservationIgnored var editField: ((NSRange?, String, (NSRange) -> Bool) -> Bool)?
+    var isComposing = false
+    var variables: [SessionScope.Definition] { scope.definitions }
     var inputSelection: TextSelection? {
         didSet {
             guard inputSelection != oldValue else { return }
@@ -117,6 +135,30 @@ final class BarModel {
         return input.endIndex..<input.endIndex
     }
 
+    var isAppending: Bool { selection.lowerBound == input.endIndex }
+
+    func discardPreviousAnswer() { lastGood = nil }
+
+    @discardableResult
+    private func replaceInput(_ range: Range<String.Index>? = nil, with replacement: String,
+                              beforeEdit: () -> Bool = { true }) -> Bool {
+        editField?(range.map { NSRange($0, in: input) }, replacement) { actualRange in
+            guard beforeEdit() else { return false }
+            if actualRange.length == input.utf16.count { discardPreviousAnswer() }
+            return true
+        } ?? false
+    }
+
+    func insertVariable(_ name: String) {
+        replaceInput(with: name)
+    }
+
+    @discardableResult
+    func applyFix() -> Bool {
+        guard let fix = diagnostic?.fix, let range = Range(fix.range, in: input) else { return false }
+        return replaceInput(range, with: fix.replacement)
+    }
+
     var argumentHint: ArgumentHint? {
         guard completionChoice != .dismissed else { return nil }
         return Completion.hint(in: input[..<selection.lowerBound])
@@ -139,7 +181,9 @@ final class BarModel {
 
     private var completionRows: [Suggestion] {
         switch completion {
-        case .word(let prefix)?: return Completion.word(prefix).words(in: input, recent: recent)
+        case .word(let prefix)?:
+            if scope.definitions.contains(where: { $0.name == prefix }) || prefix == "ans" && scope.ans != nil { return [] }
+            return Completion.word(prefix).words(in: input, recent: recent)
         case .unit(let prefix)?: return Completion.unit(prefix).unitMatches.prefix(5).map { .unit($0, nil) }
         case .target?:
             return unitTargets
@@ -186,6 +230,8 @@ final class BarModel {
         guard isUnfinished, let completion, let highlightedSuggestion else { return "" }
         return highlightedSuggestion.ghost(after: completion.prefix)
     }
+
+    var completionPrefix: String { completion?.prefix ?? "" }
 
     var exampleExpression: String? {
         if case .library(let entry)? = highlightedSuggestion { return entry.example }
@@ -234,10 +280,10 @@ final class BarModel {
 
     @discardableResult
     func acceptSuggestion(_ suggestion: Suggestion? = nil) -> Bool {
-        guard suggestion != nil || isUnfinished else { return false }
+        // A finished line such as `3 + 4 ` keeps ⇥ for forms until a row is picked with ↑↓.
+        guard suggestion != nil || isUnfinished || completionChoice != .automatic else { return false }
         guard let row = suggestion ?? highlightedSuggestion, let updated = suggestionEdit(row) else { return false }
-        input = updated
-        inputSelection = TextSelection(insertionPoint: updated.endIndex)
+        guard replaceInput(input.startIndex..<input.endIndex, with: updated) else { return false }
         if case .recent = row { dismissSuggestions() }
         return true
     }
@@ -272,7 +318,7 @@ final class BarModel {
 
     func dismissRecentSelection() { recentSelection = nil }
 
-    func reuse(_ row: RecentEntry) { input = row.input }
+    func reuse(_ row: RecentEntry) { replaceInput(input.startIndex..<input.endIndex, with: row.input) }
 
     func removeChosenRecent() -> Bool {
         guard input.isEmpty, let index = recentSelection, !recent.isEmpty else { return false }
@@ -307,8 +353,8 @@ final class BarModel {
     }
 
     func submit() {
-        if case .selected = completionChoice, case .recent(let row)? = highlightedSuggestion {
-            reuse(row)
+        if case .selected = completionChoice, let row = highlightedSuggestion {
+            if case .recent(let entry) = row { reuse(entry) } else { acceptSuggestion(row) }
         } else if let chosenRecent {
             reuse(chosenRecent)
         } else if pendingConversionSource == nil, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -318,16 +364,22 @@ final class BarModel {
     }
 
     /// Recent keeps what you saw: 255 to hex keeps 0xFF.
-    private var shownAnswer: Answer { Answer(text: answer, approximate: approximate, tree: tree) }
+    private var shownAnswer: Answer { Answer(text: answer, approximate: approximate, tree: tree, logReading: logReading) }
 
     private func keepAndClear(_ answer: Answer) {
-        if keepRecent, recent.first?.input != input {
-            var updated = history
-            updated.entries.insert(RecentEntry(input, answer), at: 0)
-            if updated.entries.count > Self.recentLimit { updated.entries.removeLast() }
-            guard saveHistory(updated) else { return }
+        let submitted = input
+        replaceInput(input.startIndex..<input.endIndex, with: "") {
+            guard input == submitted else { return false }
+            if keepRecent, recent.first?.input != input {
+                var updated = history
+                updated.entries.insert(RecentEntry(input, answer), at: 0)
+                if updated.entries.count > Self.recentLimit { updated.entries.removeLast() }
+                guard saveHistory(updated) else { return false }
+            }
+            if let pendingDefinitions { scope.definitions = pendingDefinitions }
+            scope.ans = exact?.value
+            return true
         }
-        input = ""
     }
 
     var isFactoring: Bool { requestedForm == .factors || Reading(input).factor }
@@ -380,10 +432,13 @@ final class BarModel {
         progress?.cancel()
         let typed = input
         let expression = pendingConversionSource ?? typed
-        let end = expression.last { !$0.isWhitespace }
+        let assignment = Reading.assignment(in: expression)
+        let source = assignment?.source ?? expression
+        let end = source.last { !$0.isWhitespace }
         if expression != presentedInput { clear() }
         guard let end else {
             clear()
+            if expression.allSatisfy(\.isWhitespace) { lastGood = nil }
             requestedForm = .exact
             typedForm = nil
             evaluationStatus = nil
@@ -415,16 +470,33 @@ final class BarModel {
             defer { progress.cancel() }
             guard !Task.isCancelled else { return }
             let exact: Answer
+            let bindings = scope.bindings
             if expression == presentedInput, let existing = self.exact { exact = existing }
-            else { exact = await engine.evaluate(expression) }
+            else if assignment?.name == "ans" {
+                exact = Answer(text: "", isError: true, message: "ans is reserved for the last result")
+            } else {
+                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name, diagnosticInput: typed)
+            }
             guard !Task.isCancelled, input == typed else { return }
             if exact.stopped { return halt() }
-            var next = exact.message.flatMap { Status.from($0, isError: exact.isError) }
+            var next = exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
+            var diagnostic = exact.diagnostic
             if next?.isError == true || exact.text.isEmpty {
                 submitWhenEvaluated = false
-                clear()
+                restoreLastGood()
                 progress.cancel()
-                return await say(next)
+                return await say(next, diagnostic)
+            }
+            if let assignment, expression == typed, expression != presentedInput {
+                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact, using: engine)
+                guard !Task.isCancelled, input == typed else { return }
+                guard let updated else {
+                    submitWhenEvaluated = false
+                    restoreLastGood()
+                    progress.cancel()
+                    return await say(.error(AttributedString("This definition cannot update its dependents")))
+                }
+                pendingDefinitions = updated
             }
             if exact.typed != typedForm {
                 if let typed = exact.typed { requestedForm = typed }
@@ -449,21 +521,24 @@ final class BarModel {
             case .latex: shown = Answer(text: exact.tree?.latex ?? exact.text, approximate: exact.approximate)
             case .code: shown = Answer(text: exact.tree?.python ?? exact.text, approximate: exact.approximate)
             case let other:
-                var source = expression
+                var formSource = source
                 // Keep the value the user saw, including a sample from rand().
                 if case .number(let numeral)? = exact.tree {
                     if other == .decimal && exact.approximate { break }
-                    if exact.isInteger { source = numeral }
+                    if exact.isInteger { formSource = numeral }
                 }
-                shown = await engine.evaluate(source, form: other)
+                shown = await engine.evaluate(formSource, form: other, bindings: bindings, diagnosticInput: typed)
                 guard !Task.isCancelled, input == typed else { return }
                 if shown.stopped { return halt() }
-                if let message = shown.message { next = Status.from(message, isError: shown.isError) ?? next }
+                if let message = shown.message, let status = Status.from(message, isError: shown.isError, input: typed) {
+                    next = status
+                    diagnostic = shown.diagnostic
+                }
                 if next?.isError == true || shown.text.isEmpty {
                     submitWhenEvaluated = false
-                    clear()
+                    restoreLastGood()
                     progress.cancel()
-                    return await say(next)
+                    return await say(next, diagnostic)
                 }
             }
             if shownForm != selected || answer != shown.text { copied = false }
@@ -474,13 +549,14 @@ final class BarModel {
             answer = shown.text
             approximate = shown.approximate
             tree = shown.tree
+            lastGood = (shown, selected)
             progress.cancel()
             if submitWhenEvaluated, typed == expression {
                 submitWhenEvaluated = false
                 keepAndClear(shownAnswer)
                 if input != typed { return }
             }
-            await say(next)
+            await say(next, diagnostic)
         }
     }
 
@@ -503,6 +579,7 @@ final class BarModel {
 
     private func clear() {
         exact = nil
+        pendingDefinitions = nil
         presentedInput = nil
         answer = ""
         shownForm = .exact
@@ -512,18 +589,34 @@ final class BarModel {
         copied = false
     }
 
+    private func restoreLastGood() {
+        clear()
+        if let lastGood {
+            answer = lastGood.answer.text
+            approximate = lastGood.answer.approximate
+            tree = lastGood.answer.tree
+            shownForm = lastGood.form
+        }
+    }
+
     /// A new message waits a quarter second, so half-typed input doesn't flash; one already showing updates at once.
-    private func say(_ next: Status?) async {
+    private func say(_ next: Status?, _ diagnostic: InputDiagnostic? = nil) async {
         guard !isUnfinished else { evaluationStatus = nil; return }
         switch evaluationStatus {
         case .error?, .warning?:
+            statusInput = input
+            evaluationDiagnostic = diagnostic
             evaluationStatus = next
         default:
             evaluationStatus = nil
             guard next != nil else { return }
             let expression = input
             try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled, input == expression, !isUnfinished { evaluationStatus = next }
+            if !Task.isCancelled, input == expression, !isUnfinished {
+                statusInput = expression
+                evaluationDiagnostic = diagnostic
+                evaluationStatus = next
+            }
         }
     }
 
@@ -548,7 +641,7 @@ final class BarModel {
         }
         else if recentSelection != nil { dismissRecentSelection() }
         else if input.isEmpty { close() }
-        else { input = "" }
+        else { replaceInput(input.startIndex..<input.endIndex, with: "") }
     }
 
     private func dismissSuggestions() {

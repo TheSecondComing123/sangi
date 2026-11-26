@@ -3,8 +3,12 @@ extern "C" {
 #endif
 
 typedef struct QalcRequest QalcRequest;
+typedef struct QalcValue QalcValue;
 QalcRequest *qalc_request_create(void);
 void qalc_request_destroy(QalcRequest *request);
+void qalc_value_destroy(QalcValue *value);
+/// The caller keeps the value alive through qalc_eval. Names must be unused calculator names.
+void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *value);
 /// Cancels only this request, including if it has not started yet.
 void qalc_cancel(QalcRequest *request);
 
@@ -15,9 +19,11 @@ void qalc_cancel(QalcRequest *request);
 /// flags: 1 approximate, 2 the exact answer is an integer, 4 message is an error, 8 stopped (aborted or 30 s passed).
 /// decimal_digits: the base-10 digit count for an exact integer in form 0.
 char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
-                char **tree, char **message);
+                char **tree, char **message, QalcValue **value);
 
 int qalc_is_function(const char *name);
+/// 1 for a unit (including prefixed names), 2 for a known constant, 0 otherwise.
+int qalc_value_kind(const char *name);
 
 #ifdef __cplusplus
 }

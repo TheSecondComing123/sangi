@@ -1,0 +1,216 @@
+import SwiftUI
+
+/// A presentation pass over the original spelling. Incomplete or unfamiliar syntax stays literal.
+struct InputMath: View {
+    let source: String
+    var size: CGFloat = Theme.inputSize
+    var logReading: String?
+    var variables: Set<String> = []
+    var wave: NSRange?
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let wave, let range = Range(wave, in: source) {
+                render(String(source[..<range.lowerBound]))
+                Text(source[range])
+                    .font(Theme.math(size))
+                    .foregroundStyle(Theme.ink)
+                    .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                        Wave().stroke(Theme.red, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .frame(height: 4)
+                            .alignmentGuide(.firstTextBaseline) { $0[.top] - 4 }
+                    }
+                render(String(source[range.upperBound...]))
+            } else {
+                render(source)
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel(source)
+    }
+
+    private func render(_ text: String) -> some View {
+        let syntax = InputSyntax(text, logReading: logReading, variables: variables)
+        return MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true)
+    }
+
+    private struct Wave: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: rect.midY))
+            for x in stride(from: CGFloat.zero, to: rect.width, by: 8) {
+                let width = min(8, rect.width - x)
+                path.addQuadCurve(to: CGPoint(x: x + width / 2, y: rect.midY),
+                                  control: CGPoint(x: x + width / 4, y: rect.midY - rect.height))
+                path.addQuadCurve(to: CGPoint(x: x + width, y: rect.midY),
+                                  control: CGPoint(x: x + 3 * width / 4, y: rect.midY + rect.height))
+            }
+            return path
+        }
+    }
+}
+
+@MainActor struct InputSyntax {
+    let nodes: [MathNode]
+    var hasFormatting: Bool { nodes.contains(where: Self.isFormatted) }
+
+    private static func isFormatted(_ node: MathNode) -> Bool {
+        switch node {
+        case .function, .divide, .power: true
+        case .number(let text): text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
+        case .variable(let name): MathView.mathItalic(name) != name
+        case .text(let text): binary.values.contains(text)
+        case .parens(.multiply(let items)): items.contains(where: isFormatted)
+        default: false
+        }
+    }
+
+    // Text nodes with these values use the renderer's binary-operator spacing.
+    private static let binary = [
+        "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "⋅": " · ", "mod": " mod ", "to": " to "
+    ]
+
+    init(_ source: String, logReading: String? = nil, variables: Set<String> = []) {
+        guard source.utf16.count <= 512 else { nodes = [.text(source)]; return }
+        let tokens = source.matches(of: Reading.token).map { String($0.0) }
+        nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+    }
+
+    @MainActor private struct Parser {
+        let tokens: [String]
+        let logReading: String?
+        let variables: Set<String>
+
+        private static let units = Set(UnitChoice.choices.map(\.symbol))
+        private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫"]
+
+        func sequence(_ range: Range<Int>, depth: Int = 0) -> [MathNode] {
+            guard depth < 24 else { return [.text(tokens[range].joined())] }
+            var index = range.lowerBound
+            var nodes: [MathNode] = []
+            while index < range.upperBound {
+                let start = index
+                if let op = InputSyntax.binary[tokens[start].lowercased()],
+                          let left = (range.lowerBound..<start).last(where: { !tokens[$0].allSatisfy(\.isWhitespace) }),
+                          let right = next(start + 1, range.upperBound),
+                          tokens[left].last.map({ $0.isLetter || $0.isNumber || ")]!%".contains($0) }) == true,
+                          tokens[right].first.map({ $0.isLetter || $0.isNumber || "([√.".contains($0) }) == true {
+                    if case .text(let spaces)? = nodes.last, spaces.allSatisfy(\.isWhitespace) { nodes.removeLast() }
+                    nodes.append(.text(op))
+                    index = right
+                } else if let node = operand(&index, end: range.upperBound, depth: depth) {
+                    nodes.append(node)
+                } else {
+                    nodes.append(.text(tokens[index]))
+                    index += 1
+                }
+            }
+            return nodes
+        }
+
+        private func operand(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
+            guard var node = power(&index, end: end, depth: depth) else { return nil }
+            while let slash = next(index, end), ["/", "∕"].contains(tokens[slash]),
+                  let start = next(slash + 1, end) {
+                var rhs = start
+                guard let denominator = power(&rhs, end: end, depth: depth),
+                      !hasOperators(after: rhs, end: end),
+                      !isAdjacentOperand(at: rhs, end: end) else { break }
+                if case .unit = node { break }
+                if case .unit = denominator { break }
+                node = .divide(node, denominator)
+                index = rhs
+            }
+            return node
+        }
+
+        private func power(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
+            guard depth < 24, let base = atom(&index, end: end, depth: depth) else { return nil }
+            guard let marker = next(index, end), ["^", "**"].contains(tokens[marker]),
+                  var rhs = next(marker + 1, end) else { return base }
+            let negative = ["-", "−"].contains(tokens[rhs])
+            if negative {
+                guard let start = next(rhs + 1, end) else { return base }
+                rhs = start
+            }
+            guard let exponent = power(&rhs, end: end, depth: depth + 1),
+                  !hasOperators(after: rhs, end: end) else { return base }
+            index = rhs
+            return .power(base, negative ? .negate(exponent) : exponent)
+        }
+
+        private func atom(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
+            let text = tokens[index], name = text.lowercased()
+            if text == "(", let close = closing(index, end) {
+                let content = sequence((index + 1)..<close, depth: depth + 1)
+                index = close + 1
+                return .parens(.multiply(content))
+            }
+            if text.first?.isNumber == true || text.first == "." && text.count > 1 {
+                index += 1
+                if text.lowercased().hasPrefix("0x") || text.lowercased().hasPrefix("0b") { return .text(text) }
+                return .number(text)
+            }
+            guard text.wholeMatch(of: Reading.name) != nil || Self.commands.contains(name) else { return nil }
+            index += 1
+            if index >= 2, let previous = tokens[..<(index - 1)].last(where: { !$0.allSatisfy(\.isWhitespace) }),
+               ["to", "in", "as", "into", "→", "->"].contains(previous.lowercased()) { return .unit(text) }
+            let entry = LibraryEntry.byName[name]
+            let isFunction = entry.map { !$0.arguments.isEmpty } == true || Self.commands.contains(name)
+            if isFunction, let open = next(index, end), tokens[open] == "(", let close = closing(open, end) {
+                let arguments = arguments(open + 1, close, depth + 1)
+                if !arguments.isEmpty {
+                    index = close + 1
+                    let displayName = name == "log" && arguments.count == 1 ? logReading ?? text : text
+                    return .function(name == "sqrt" ? "sqrt" : displayName, arguments)
+                }
+            }
+            if variables.contains(text) { return .variable(text) }
+            if isFunction { return .function(name == "log" ? logReading ?? text : text, []) }
+            if Self.units.contains(text) || ["to", "in", "as", "into"].contains(name) { return .unit(text) }
+            return .variable(text)
+        }
+
+        private func next(_ index: Int, _ end: Int) -> Int? {
+            (index..<end).first { !tokens[$0].allSatisfy(\.isWhitespace) }
+        }
+
+        // Preserve the source where a postfix operator or implicit product could change grouping.
+        private func hasOperators(after index: Int, end: Int) -> Bool {
+            next(index, end).map { ["!", "%", "°", "^", "**"].contains(tokens[$0]) } ?? false
+        }
+
+        private func isAdjacentOperand(at index: Int, end: Int) -> Bool {
+            guard index < end, let first = tokens[index].first else { return false }
+            return first.isLetter || first.isNumber || "([√".contains(first)
+        }
+
+        private func closing(_ start: Int, _ end: Int) -> Int? {
+            var depth = 0
+            for i in start..<end {
+                if ["(", "[", "{"].contains(tokens[i]) { depth += 1 }
+                if [")", "]", "}"].contains(tokens[i]) { depth -= 1 }
+                if depth == 0 { return tokens[i] == ")" ? i : nil }
+            }
+            return nil
+        }
+
+        private func arguments(_ start: Int, _ end: Int, _ depth: Int) -> [MathNode] {
+            guard next(start, end) != nil else { return [] }
+            var args: [MathNode] = [], head = start, nesting = 0
+            for i in start..<end {
+                switch tokens[i] {
+                case "(", "[", "{": nesting += 1
+                case ")", "]", "}": nesting -= 1
+                case "," where nesting == 0, ";" where nesting == 0:
+                    args.append(.multiply(sequence(head..<i, depth: depth)))
+                    head = i + 1
+                default: break
+                }
+            }
+            args.append(.multiply(sequence(head..<end, depth: depth)))
+            return args
+        }
+    }
+}

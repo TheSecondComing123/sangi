@@ -40,7 +40,7 @@
   {"expect":{"unfinished":true,"status":null}},
   {"snap":"units"},
   {"key":"down"},
-  {"key":"tab"},
+  {"key":"return"},
   {"expect":{"input":"5 kg","answer":"5 kg","suggestions":[]}},
   {"key":"tab"},
   {"expect":{"form":"Decimal"}},

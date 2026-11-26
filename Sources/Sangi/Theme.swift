@@ -54,7 +54,9 @@ enum Theme {
     static let copyDuration = 0.12
     static let spinDuration = 1.4
 
-    static func math(_ size: CGFloat) -> Font { .custom("STIX Two Math", size: size) }
+    private static let mathFace = "STIX Two Math"
+    static func math(_ size: CGFloat) -> Font { .custom(mathFace, size: size) }
+    static func appKitMath(_ size: CGFloat) -> NSFont { NSFont(name: mathFace, size: size) ?? .systemFont(ofSize: size) }
     static func mono(_ size: CGFloat) -> Font { .system(size: size, design: .monospaced) }
 
     private static func color(_ light: UInt32, _ dark: UInt32, contrast: (UInt32, UInt32)? = nil,

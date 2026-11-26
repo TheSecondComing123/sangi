@@ -2,6 +2,22 @@ import Foundation
 import Testing
 @testable import Sangi
 
+@Test(arguments: [("log 100", "2"), ("LOG(1000)", "3"), ("log(100", "2"), ("2 + log(100)", "4"),
+                  ("log(pow(10, 3))", "3")])
+func bareLogUsesBaseTen(_ input: String, _ expected: String) async {
+    let answer = await Engine().evaluate(input)
+    #expect(answer.text == expected)
+    #expect(answer.logReading == "log₁₀")
+    #expect(!answer.isError && answer.message == nil)
+}
+
+@Test(arguments: [("ln e", "1"), ("log(8, 2)", "3"), ("log(8;2)", "3"), ("log_2(8)", "3"), ("log 8 2", "3")])
+func explicitLogBasesStayIntact(_ input: String, _ expected: String) async {
+    let answer = await Engine().evaluate(input)
+    #expect(answer.text == expected)
+    #expect(answer.logReading == nil && !answer.isError && answer.message == nil)
+}
+
 /// Each way of writing the same thing gives the same answer.
 @Test(arguments: [
     ("sqrt(16)", "4"), ("sqrt 16", "4"), ("sqrt16", "4"), ("Sqrt(16)", "4"), ("SQRT 16", "4"), ("√16", "4"), ("√(16)", "4"),

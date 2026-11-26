@@ -6,7 +6,7 @@
   {"snap":"missing-argument"},
   {"key":"esc"},
   {"type":"5 kg + 3 m"},
-  {"expect":{"answer":"","status":"Can't add quantities with different units"}},
+  {"expect":{"answer":"","status":"Can’t add a mass and a length"}},
   {"snap":"different-units"},
   {"key":"esc"},
   {"type":"kmh"},

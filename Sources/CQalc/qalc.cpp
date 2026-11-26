@@ -4,6 +4,7 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <vector>
 
 static Calculator *shared() {
     static Calculator *c = [] {
@@ -32,15 +33,23 @@ static Calculator *shared() {
     return c;
 }
 
+struct QalcValue { MathStructure exact; };
+
 struct QalcRequest {
     std::mutex mutex;
     bool cancelled = false;
     Calculator *active = nullptr;
+    std::vector<std::pair<std::string, const QalcValue *>> bindings;
 };
 
 QalcRequest *qalc_request_create(void) { return new QalcRequest; }
 
 void qalc_request_destroy(QalcRequest *request) { delete request; }
+void qalc_value_destroy(QalcValue *value) { delete value; }
+
+void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *value) {
+    request->bindings.emplace_back(name, value);
+}
 
 void qalc_cancel(QalcRequest *request) {
     std::lock_guard lock(request->mutex);
@@ -50,6 +59,19 @@ void qalc_cancel(QalcRequest *request) {
 }
 
 int qalc_is_function(const char *name) { return shared()->getActiveFunction(name) != nullptr; }
+int qalc_value_kind(const char *name) {
+    Calculator *c = shared();
+    Variable *variable = c->getActiveVariable(name);
+    if (c->getActiveUnit(name)) return 1;
+    if (variable && variable->isKnown()) return 2;
+    // The name table contains metres, while the parser also recognizes centimetres.
+    ParseOptions strict;
+    strict.limit_implicit_multiplication = true;
+    c->beginTemporaryStopMessages();
+    const bool unit = c->parse(name, strict).isUnit();
+    c->endTemporaryStopMessages(false);
+    return unit;
+}
 
 static void quote(std::string &out, const std::string &s) {
     out += '"';
@@ -142,15 +164,43 @@ static bool incompatibleUnits(const MathStructure &a, const MathStructure &b, Ev
     return ratio.containsType(STRUCT_UNIT);
 }
 
+static const char *simpleDimension(Calculator *c, const MathStructure &quantity) {
+    const MathStructure *unit = &quantity;
+    if (quantity.isMultiplication() && quantity.size() == 2) {
+        if (quantity[0].isNumber()) unit = &quantity[1];
+        else if (quantity[1].isNumber()) unit = &quantity[0];
+    }
+    if (!unit->isUnit()) return nullptr;
+    Unit *base = unit->unit()->baseUnit();
+    if (Unit *g = c->getActiveUnit("g"); g && base == g->baseUnit()) return "mass";
+    if (Unit *m = c->getActiveUnit("m"); m && base == m->baseUnit()) return "length";
+    return nullptr;
+}
+
+static bool isCall(const MathStructure &expression, int id) {
+    return expression.isFunction() && expression.function()->id() == id;
+}
+
+// A composite modulus is fine for ordinary remainder. The combination board flags it for modular combinatorics.
+static bool compositeBinomialModulus(Calculator *c, const MathStructure &parsed, const EvaluationOptions &eo) {
+    if (!isCall(parsed, FUNCTION_ID_MOD) || parsed.size() != 2 || !isCall(parsed[0], FUNCTION_ID_BINOMIAL)) return false;
+    MathStructure modulus(parsed[1]);
+    modulus.eval(eo);
+    if (!modulus.isInteger() || !modulus.number().isGreaterThan(1)) return false;
+    MathStructure args;
+    args.addChild(modulus);
+    return c->getFunctionById(FUNCTION_ID_IS_PRIME)->calculate(args, eo).isZero();
+}
+
 static char *evaluate(Calculator *c, const char *expression, int form, int *flags, int *decimal_digits,
-                      char **tree, char **message) {
+                      char **tree, char **message, QalcValue **value, bool approximate_binding) {
     c->clearMessages();
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64;
     form &= 15;
 
     EvaluationOptions eo;
-    eo.approximation = APPROXIMATION_EXACT;
+    eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
     PrintOptions po;
     po.use_unicode_signs = true;
     po.number_fraction_format = FRACTION_FRACTIONAL;
@@ -239,12 +289,21 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         for (size_t i = 1; i < result.size(); i++) {
             if (incompatibleUnits(result[0], result[i], eo)) {
                 unit_error = "Can't add quantities with different units";
+                if (parsed.isAddition() && parsed.size() == 2) {
+                    const char *left = simpleDimension(c, parsed[0]);
+                    const char *right = simpleDimension(c, parsed[1]);
+                    if (left && right && strcmp(left, right) != 0) {
+                        unit_error = std::string("Can’t add a ") + left + " and a " + right;
+                    }
+                }
                 break;
             }
         }
     }
+    const bool composite_modulus = compositeBinomialModulus(c, parsed, eo);
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
+    const MathStructure exact = value ? result : MathStructure();
     if (result.isInteger()) po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
     if (form == 1) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
@@ -289,6 +348,7 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         if (m->type() == MESSAGE_WARNING && warning.empty()) warning = m->message();
     }
     if (error.empty()) error = unit_error;
+    if (warning.empty() && composite_modulus) warning = "Composite modulus";
     if (approx || result.isApproximate()) result_flags |= 1;
     std::string json;
     if (tree) {
@@ -310,14 +370,16 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     *flags = result_flags;
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
+    if (value && error.empty() && !answer.empty()) *value = new QalcValue{exact};
     return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
 char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
-                char **tree, char **message) {
+                char **tree, char **message, QalcValue **value) {
     *flags = 8;
     if (tree) *tree = nullptr;
     if (message) *message = nullptr;
+    if (value) *value = nullptr;
     if (decimal_digits) *decimal_digits = 0;
 
     Calculator *c = shared();
@@ -327,7 +389,16 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int *fla
         c->startControl(30000);
         request->active = c;
     }
-    char *answer = evaluate(c, expression, form, flags, decimal_digits, tree, message);
+    std::vector<Variable *> temporary;
+    bool approximate_binding = false;
+    for (const auto &[name, bound] : request->bindings) {
+        temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false));
+        approximate_binding |= bound->exact.isApproximate();
+    }
+    char *answer = evaluate(c, expression, form, flags, decimal_digits, tree, message, value, approximate_binding);
+    for (Variable *variable : temporary) {
+        if (variable) variable->destroy();
+    }
     {
         std::lock_guard lock(request->mutex);
         request->active = nullptr;

@@ -6,6 +6,7 @@ struct MathView: View {
     let node: MathNode
     var size: CGFloat = Theme.answerSize
     var inlineFractions = false
+    var inputLayout = false
 
     fileprivate static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
     fileprivate static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
@@ -21,20 +22,31 @@ struct MathView: View {
                 return m.1.isEmpty ? value : AnyView(row([glyph("−", s), value]))
             }
             if let m = v.wholeMatch(of: Self.scientificNumber) {
-                return AnyView(row([glyph(String(m.1), s), binary("×", s), render(.power(.number("10"), .number(String(m.2))), s)]))
+                return AnyView(row([glyph(String(m.1), s), binary(inputLayout ? "·" : "×", s),
+                                    render(.power(.number("10"), .number(String(m.2))), s)]))
             }
             if let m = v.wholeMatch(of: Self.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
-        case .unit(let v): return AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
-        case .text(let v): return glyph(v, s)
+        case .unit(let v): return inputLayout ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
+        case .text(let v):
+            if inputLayout, [" + ", " − ", " · "].contains(v) {
+                return binary(v.trimmingCharacters(in: .whitespaces), s)
+            }
+            if inputLayout, v == " mod " {
+                return AnyView(binary("mod", s).foregroundStyle(Theme.fnc))
+            }
+            if inputLayout, v == " to " {
+                return AnyView(glyph("to", s).padding(.horizontal, s * Theme.relationSpace))
+            }
+            return glyph(v, s)
         case .parens(let inner): return AnyView(row([glyph("(", s), render(inner, s), glyph(")", s)]))
         case .negate(let inner): return AnyView(row([glyph("−", s), render(inner.isSum ? .parens(inner) : inner, s)]))
         case .divide(.unit(let a), .unit(let b)):
             return render(.unit("\(a)/\(b)"), s)
         case .divide(let a, let b): return fraction(a, b, s)
         case .power(let base, let exponent):
-            return AnyView(row([render(base.isAtom ? base : .parens(base), s),
+            return AnyView(row([render(inputLayout || base.isAtom ? base : .parens(base), s),
                                 AnyView(render(exponent, s * Theme.scriptScale).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
         case .add(let terms):
             return AnyView(row(terms.enumerated().map { i, term in
@@ -45,16 +57,29 @@ struct MathView: View {
                 return AnyView(row([binary("+", s), render(term, s)]))
             }))
         case .multiply(let factors):
+            if !inputLayout, case .divide(let coefficient, let denominator)? = factors.first,
+               case .number = coefficient, case .number = denominator,
+               factors.dropFirst().allSatisfy({ if case .variable = $0 { true } else { false } }) {
+                return fraction(.multiply([coefficient] + factors.dropFirst()), denominator, s)
+            }
             var views: [AnyView] = []
             for (i, factor) in factors.enumerated() {
-                if i > 0, Self.needsTimes(between: factors[i - 1], and: factor) { views.append(binary("·", s)) }
+                if !inputLayout, i > 0, Self.needsTimes(between: factors[i - 1], and: factor) { views.append(binary("·", s)) }
                 views.append(render(factor.isSum ? .parens(factor) : factor, s))
             }
             return AnyView(row(views))
         case .function(let name, let args):
+            if inputLayout, args.isEmpty { return functionHead(name, s) }
+            if inputLayout, ["ncr", "binomial", "comb"].contains(name.lowercased()), args.count == 2 {
+                let inner = s * Theme.fractionScale
+                return AnyView(row([glyph("(", s), AnyView(VStack(spacing: 0) {
+                    render(args[0], inner)
+                    render(args[1], inner)
+                }.padding(.horizontal, s * 0.08)), glyph(")", s)]))
+            }
             if name == "√" || name == "sqrt", args.count == 1 { return radical(args[0], s) }
             if name == "abs", args.count == 1 { return AnyView(row([glyph("|", s), render(args[0], s), glyph("|", s)])) }
-            var views = [AnyView(glyph(name, s).foregroundStyle(Theme.fnc)), glyph("(", s)]
+            var views = [functionHead(name, s), glyph("(", s)]
             for (i, arg) in args.enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
                 views.append(render(arg, s))
@@ -65,6 +90,14 @@ struct MathView: View {
             let rows = items.map { item -> [MathNode] in if case .vector(let cells) = item { cells } else { [item] } }
             return matrix(rows, s)
         }
+    }
+
+    private func functionHead(_ name: String, _ size: CGFloat) -> AnyView {
+        guard inputLayout, name == "log₁₀" else { return AnyView(glyph(name, size).foregroundStyle(Theme.fnc)) }
+        return AnyView(HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("log").font(Theme.math(size)).foregroundStyle(Theme.fnc)
+            Text("10").font(Theme.math(size * Theme.scriptScale)).baselineOffset(-size * 0.2)
+        }.fixedSize())
     }
 
     private func row(_ views: [AnyView]) -> some View {

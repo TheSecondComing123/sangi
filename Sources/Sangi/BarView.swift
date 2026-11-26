@@ -5,6 +5,8 @@ struct BarView: View {
     @Bindable var model: BarModel
     @FocusState private var focused: Bool
     @State private var answerSize = CGSize.zero
+    @State private var fieldWidth: CGFloat = 0
+    @State private var previewWidth: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -20,6 +22,7 @@ struct BarView: View {
                 if let status = model.status { statusLine(status) }
                 if !model.forms.isEmpty { formsLine }
             }
+            if !model.variables.isEmpty { scopeLine }
             if let hint {
                 argumentHint(hint)
             } else if !suggestions.isEmpty {
@@ -105,7 +108,7 @@ struct BarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(answerLabel)
-            copyButton.frame(height: Theme.longAnswerLine)
+            if model.copyText != nil { copyButton.frame(height: Theme.longAnswerLine) }
         }
         .padding(.horizontal, Theme.barInset)
         .padding(.bottom, 10)
@@ -118,32 +121,7 @@ struct BarView: View {
                 .frame(width: Theme.gutterWidth, height: Theme.gutterWidth)
                 .frame(height: Theme.hit)
                 .accessibilityHidden(true)
-            TextField("", text: $model.input, selection: $model.inputSelection)
-                .accessibilityLabel("Expression")
-                .textFieldStyle(.plain)
-                .font(Theme.math(Theme.inputSize))
-                .foregroundStyle(Theme.ink)
-                .tint(Theme.accent)
-                .focused($focused)
-                .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {   // a prompt takes the field's math face; the placeholder is UI text
-                    if model.input.isEmpty {
-                        Text("Type math").font(.system(size: Theme.inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
-                    }
-                }
-                .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
-                    if !model.ghost.isEmpty {
-                        var ghost = AttributedString(model.input)
-                        let _ = ghost.foregroundColor = .clear
-                        Text(ghost + AttributedString(model.ghost))
-                            .font(Theme.math(Theme.inputSize))
-                            .foregroundStyle(Theme.ink3)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .clipped()
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
+            inputField
             if showResult && !model.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
                     Text(model.approximate ? "≈" : "=")
@@ -155,12 +133,59 @@ struct BarView: View {
                 .fixedSize()   // the answer never gives way to the text field: = included
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(answerLabel)
-                copyButton
+                if model.copyText != nil { copyButton }
             }
         }
         .frame(minHeight: 46)
         .padding(.vertical, Theme.rowInset)
         .padding(.horizontal, Theme.barInset)
+    }
+
+    private var inputField: some View {
+        let wave = model.diagnostic?.range
+        let ghost = model.ghost
+        let rawTail = ghost.isEmpty ? "" : model.completionPrefix
+        let source = model.input
+        let names = Set(model.variables.map(\.name))
+        let candidate = !source.isEmpty && model.isAppending && !model.isComposing
+            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names).hasFormatting)
+        let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(Theme.inputSize)]).width : 0
+        let visible = candidate && max(previewWidth, rawWidth) <= fieldWidth && previewWidth > 0
+        return TextField("", text: $model.input, selection: $model.inputSelection)
+            .accessibilityLabel(wave == nil ? "Expression" : "Expression, error")
+            .textFieldStyle(.plain)
+            .font(Theme.math(Theme.inputSize))
+            .foregroundStyle(visible ? Color.clear : Theme.ink)
+            .tint(visible ? .clear : Theme.accent)
+            .focused($focused)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
+            .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                if source.isEmpty {
+                    Text("Type math").font(.system(size: Theme.inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if candidate {
+                    HStack(spacing: 0) {
+                        InputMath(source: String(source.dropLast(rawTail.count)), logReading: model.logReading, variables: names, wave: wave)
+                            .foregroundStyle(Theme.ink2)
+                        if !rawTail.isEmpty {
+                            Text(rawTail).font(Theme.math(Theme.inputSize)).foregroundStyle(Theme.ink)
+                        }
+                        if focused {
+                            Rectangle().fill(Theme.accent).frame(width: 2, height: 24).padding(.leading, 2)
+                        }
+                        if !ghost.isEmpty {
+                            Text(ghost).font(Theme.math(Theme.inputSize)).foregroundStyle(Theme.ink3)
+                        }
+                    }
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { previewWidth = $0 }
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
     }
 
     private func suggestionList(_ rows: [Suggestion]) -> some View {
@@ -227,9 +252,7 @@ struct BarView: View {
                     }
                     if let source, let answer, !answer.isError, !answer.text.isEmpty {
                         HStack(spacing: Theme.buttonSize * Theme.relationSpace) {
-                            if case .library(let entry) = row, source.hasPrefix(entry.name + "(") {
-                                Text(signatureText(entry.name) + AttributedString(source.dropFirst(entry.name.count)))
-                            } else { Text(source) }
+                            InputMath(source: source, size: Theme.buttonSize, logReading: answer.logReading, compact: true)
                             Text(answer.approximate ? "≈" : "=")
                             previewValue(answer)
                         }
@@ -256,10 +279,10 @@ struct BarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func previewValue(_ answer: Answer) -> some View {
+    private func previewValue(_ answer: Answer, size: CGFloat = Theme.buttonSize) -> some View {
         ViewThatFits(in: .horizontal) {
-            if let tree = answer.tree { MathView(node: tree, size: Theme.buttonSize, inlineFractions: true) }
-            Text(answer.text).font(Theme.math(Theme.buttonSize))
+            if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: true) }
+            Text(answer.text).font(Theme.math(size))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(answer.tree?.spoken ?? answer.text)
@@ -373,7 +396,10 @@ struct BarView: View {
             focused = true
         } label: {
             HStack(spacing: 16) {
-                Text(row.input)
+                ViewThatFits(in: .horizontal) {
+                    InputMath(source: row.input, size: Theme.bodySize, logReading: row.logReading, compact: true)
+                    Text(row.input)
+                }
                     .foregroundStyle(selected ? Theme.ink : Theme.ink3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: Theme.bodySize * Theme.relationSpace) {
@@ -415,11 +441,43 @@ struct BarView: View {
             .frame(width: 18, height: 18)
             .frame(width: Theme.gutterWidth, height: Theme.hit)
             .accessibilityHidden(true)
-            Text(statusText(status))
+            Group {
+                if model.diagnostic?.fix?.label == "Change to", let mod = InputDiagnostic.modulus(in: model.input) {
+                    HStack(spacing: 4) {
+                        let operand = model.input[mod.operand].trimmingCharacters(in: .whitespaces)
+                        InputMath(source: operand, size: Theme.bodySize)
+                        Text("isn’t prime")
+                    }
+                } else {
+                    Text(statusText(status))
+                }
+            }
                 .font(.system(size: Theme.bodySize))
                 .foregroundStyle(status.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if status == .working {
+            if let fix = model.diagnostic?.fix {
+                Button {
+                    model.applyFix()
+                    focused = true
+                } label: {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Text(fix.label).font(.system(size: Theme.buttonSize))
+                            InputMath(source: fix.example, size: Theme.buttonSize, compact: true)
+                        }
+                        Text("⌘↩").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                    }
+                    .foregroundStyle(Theme.ink2)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: Theme.hit, minHeight: Theme.hit)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, -8)
+                .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
+                .accessibilityLabel("\(fix.label) \(fix.spokenExample)")
+                .accessibilityHint("Command Return")
+            } else if status == .working {
                 Button { _ = model.stop() } label: {
                     HStack(spacing: 6) {
                         Text("Stop").font(.system(size: Theme.buttonSize)).foregroundStyle(Theme.ink2)
@@ -438,6 +496,37 @@ struct BarView: View {
         }
         .padding(.horizontal, Theme.barInset)
         .padding(.bottom, Theme.rowInset)
+    }
+
+    private var scopeLine: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 20) {
+                ForEach(model.variables, id: \.name) { variable in
+                    Button {
+                        model.insertVariable(variable.name)
+                        focused = true
+                    } label: {
+                        HStack(spacing: Theme.bodySize * Theme.relationSpace) {
+                            Text(MathView.mathItalic(variable.name)).font(Theme.math(Theme.bodySize))
+                            Text("=").font(Theme.math(Theme.bodySize))
+                            previewValue(variable.answer, size: Theme.bodySize)
+                        }
+                        .foregroundStyle(Theme.ink3)
+                        .frame(minWidth: Theme.hit, minHeight: Theme.hit)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Insert \(variable.name)")
+                    .accessibilityValue(variable.answer.text)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .padding(.leading, Theme.textColumn)
+        .padding(.trailing, Theme.barInset)
+        .padding(.bottom, Theme.rowInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Variables")
     }
 
     private func statusText(_ status: Status) -> AttributedString {

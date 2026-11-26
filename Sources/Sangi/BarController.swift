@@ -50,6 +50,44 @@ final class BarPanel: NSPanel {
 
     func installBar() {
         model.dismissRecentSelection()
+        model.isComposing = false
+        model.editField = { [weak self] requestedRange, replacement, beforeEdit in
+            guard let self else { return false }
+            let wasEditing = (firstResponder as? NSTextView)?.isFieldEditor == true
+            guard let editor = focusInputEditor() else { return false }
+            let source = model.input
+            let wasComposing = editor.hasMarkedText()
+            if wasComposing { editor.unmarkText() }
+            if model.isComposing { model.isComposing = false }
+            let text = editor.string
+            if wasComposing, model.input != text { model.input = text }
+            let range: NSRange
+            if let requestedRange {
+                if text == source { range = requestedRange }
+                else if wasComposing, requestedRange == NSRange(location: 0, length: source.utf16.count) {
+                    range = NSRange(location: 0, length: text.utf16.count)
+                } else { return false } // A source-bound fix must still refer to the same text.
+            } else if wasEditing {
+                range = editor.selectedRange()
+            } else {
+                // AppKit can select all when the field regains focus.
+                range = NSRange(location: text.utf16.count, length: 0)
+            }
+            guard text == model.input, let bounds = Range(range, in: text),
+                  text[bounds] != replacement, beforeEdit(range) else { return false }
+            // A pending Return may finish after its key event's undo group has closed.
+            let undo = editor.undoManager
+            let needsGroup = undo?.groupingLevel == 0
+            if needsGroup { undo?.beginUndoGrouping() }
+            defer { if needsGroup { undo?.endUndoGrouping() } }
+            editor.breakUndoCoalescing()
+            editor.insertText(replacement, replacementRange: range)
+            editor.breakUndoCoalescing()
+            if model.input != editor.string { model.input = editor.string }
+            let offset = editor.selectedRange().location
+            model.inputSelection = TextSelection(insertionPoint: String.Index(utf16Offset: offset, in: editor.string))
+            return true
+        }
         model.evaluate()
         // A fresh view on every show, so its task runs again and takes keyboard focus.
         makeFirstResponder(nil)
@@ -57,6 +95,18 @@ final class BarPanel: NSPanel {
         host.sizingOptions = [.preferredContentSize]
         contentViewController = host
         setContentSize(host.view.fittingSize)
+    }
+
+    func focusInputEditor() -> NSTextView? {
+        if let editor = firstResponder as? NSTextView, editor.isFieldEditor { return editor }
+        guard isVisible, let contentView, let field = Self.inputField(in: contentView),
+              makeFirstResponder(field), let editor = firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
+        return editor
+    }
+
+    private static func inputField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { inputField(in: $0) }.first
     }
 
     /// Grows and shrinks from its top edge as lines appear under the input.
@@ -91,7 +141,11 @@ final class BarPanel: NSPanel {
                 }
             }
         }
+        let replaced = event.type == .keyDown ? whollySelectedText(in: editor) : nil
         super.sendEvent(event)
+        if let replaced, editor?.string != replaced { model.discardPreviousAnswer() }
+        let composing = (firstResponder as? NSTextView)?.hasMarkedText() == true
+        if model.isComposing != composing { model.isComposing = composing }
     }
 
     /// Development: keeps the bar up when it loses focus (set by `--show`).
@@ -107,11 +161,18 @@ final class BarPanel: NSPanel {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(Self.shortcutModifiers)
         let editor = firstResponder as? NSTextView
+        if modifiers == .command, [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
+            guard editor?.hasMarkedText() != true else { return super.performKeyEquivalent(with: event) }
+            model.applyFix()
+            return true
+        }
         if event.keyCode == kVK_Delete, modifiers == .command, editor?.hasMarkedText() != true,
            model.removeChosenRecent() { return true }
         guard modifiers.subtracting(.shift) == .command, let chars = event.charactersIgnoringModifiers?.lowercased()
         else { return super.performKeyEquivalent(with: event) }
         let key = modifiers.contains(.shift) ? "⇧" + chars : chars
+        let replaced = key == "x" || key == "v" ? whollySelectedText(in: editor) : nil
+        defer { if let replaced, editor?.string != replaced { model.discardPreviousAnswer() } }
         if key == "c", (editor?.selectedRange().length ?? 0) == 0, model.copyAnswer() { return true }
         if key == ".", model.stop() { return true }
         let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)),
@@ -124,5 +185,13 @@ final class BarPanel: NSPanel {
         #endif
         if let action = actions[key], NSApp.sendAction(action, to: nil, from: self) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    private func whollySelectedText(in editor: NSTextView?) -> String? {
+        guard let editor, editor.isFieldEditor, !editor.hasMarkedText() else { return nil }
+        let selection = editor.selectedRange()
+        guard selection.location == 0, selection.length > 0 else { return nil }
+        let text = editor.string
+        return selection.length == text.utf16.count ? text : nil
     }
 }

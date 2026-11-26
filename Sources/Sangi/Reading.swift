@@ -4,10 +4,39 @@ import Foundation
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
+    static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+|0[bB][01]+|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
+    static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
+
+    static func assignment(in input: String) -> (name: String, source: String)? {
+        guard let match = input.wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*=(?!=)([\s\S]*)/) else { return nil }
+        return (String(match.1), String(match.2))
+    }
+
+    static func isCall(_ input: String, after index: String.Index) -> Bool {
+        input[index...].first { !$0.isWhitespace } == "("
+    }
+
+    static func names(in input: String) -> Set<String> {
+        Set(input.matches(of: token).compactMap { match in
+            guard match.0.wholeMatch(of: name) != nil, !isCall(input, after: match.range.upperBound) else { return nil }
+            return String(match.0)
+        })
+    }
+
+    static func usesLeadingOperator(_ input: String) -> Bool {
+        input.firstMatch(of: #/^\s*(?:[*/×÷^]|[+−-]\s)/#) != nil
+    }
+
+    static func usesWholeModulus(_ left: Substring) -> Bool {
+        left.prefixMatch(of: /\s*(?:nCr|binomial|comb)\s*\(/.ignoresCase()) != nil
+    }
+
     var expression: String
     var factor = false            // factor the whole line: 2³ · 3² · 5
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
+    var missingModulus = false
+    var logReading: String?
 
     /// While a conversion target is missing, only the left-hand expression is ready to evaluate.
     static func pendingConversionSource(in input: String) -> String? {
@@ -20,8 +49,9 @@ struct Reading: Equatable {
         return String(match.1)
     }
 
-    init(_ typed: String, isFunction: (String) -> Bool = { _ in false }) {
+    init(_ typed: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false }) {
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasAns, Self.usesLeadingOperator(typed) { s = "ans " + s }
 
         // Targets: "… to/in/as/→ hex" picks an answer form, "… to factors" factors.
         if let m = s.wholeMatch(of: /(.+?)\s*(?:\s(?:to|in|as|into)\s|→|->)\s*([A-Za-z]+)\s*/.ignoresCase()) {
@@ -84,7 +114,25 @@ struct Reading: Equatable {
                 s = "\(m.1)(\(args.joined(separator: ", ")))"
             }
         }
-        expression = Self.rewriteCalls(s)
+        if let mod = InputDiagnostic.modulus(in: s) {
+            let operand = s[mod.operand].trimmingCharacters(in: .whitespaces)
+            missingModulus = operand.isEmpty
+            // Modular combinations take the modulus as a whole, including the sum in the suggested fix.
+            if !operand.isEmpty, Self.usesWholeModulus(s[..<mod.keyword.lowerBound]) {
+                s = String(s[..<mod.operand.lowerBound]) + " (\(operand))"
+            }
+        }
+        let source = Self.rewriteCalls(s)
+        var usesCommonLog = false
+        expression = source.replacing(Self.token) { match in
+            guard match.0.lowercased() == "log" else { return String(match.0) }
+            let tail = source[match.range.upperBound...].drop(while: \.isWhitespace)
+            guard let next = tail.first, !"₀₁₂₃₄₅₆₇₈₉".contains(next),
+                  next != "(" || Self.singleArgument(tail, separators: ",;") != nil else { return String(match.0) }
+            usesCommonLog = true
+            return "log10"
+        }
+        if usesCommonLog { logReading = "log₁₀" }
     }
 
     private static func rewriteCalls(_ s: String) -> String {
@@ -104,7 +152,7 @@ struct Reading: Equatable {
                 return "binomial(\(left), \(operand))"
             }
             if let name = match.overload?.lowercased() {
-                let commas = topLevelCommas(callArguments(s[match.range.upperBound...]))
+                let commas = topLevelSeparators(callArguments(s[match.range.upperBound...]))
                 if name == "inv", commas == 1 { return "modinv" }
                 if name == "pow", commas == 2 { return "powmod" }
             }
@@ -144,9 +192,9 @@ struct Reading: Equatable {
         return rest.isEmpty ? nil : rest
     }
 
-    private static func singleArgument(_ call: Substring) -> Substring? {
+    private static func singleArgument(_ call: Substring, separators: String = ",") -> Substring? {
         let inner = callArguments(call)
-        return inner.allSatisfy(\.isWhitespace) || topLevelCommas(inner) > 0 ? nil : inner
+        return inner.allSatisfy(\.isWhitespace) || topLevelSeparators(inner, separators: separators) > 0 ? nil : inner
     }
 
     private static func callArguments(_ call: Substring) -> Substring {
@@ -161,10 +209,10 @@ struct Reading: Equatable {
         return nil
     }
 
-    private static func topLevelCommas(_ s: Substring) -> Int {
+    private static func topLevelSeparators(_ s: Substring, separators: String = ",") -> Int {
         var depth = 0, count = 0
         for ch in s {
-            if "([".contains(ch) { depth += 1 } else if ")]".contains(ch) { depth -= 1 } else if ch == ",", depth == 0 { count += 1 }
+            if "([".contains(ch) { depth += 1 } else if ")]".contains(ch) { depth -= 1 } else if separators.contains(ch), depth == 0 { count += 1 }
         }
         return count
     }

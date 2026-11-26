@@ -52,7 +52,7 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
 }
 
 @Test @MainActor func acceptingTemplateStartsAnEmptyCall() throws {
-    let model = BarModel()
+    let model = barWithTestEditor()
     model.input = "2 + fa"
     #expect(model.ghost == "ctor(")
     #expect(model.moveSuggestion(by: 1))
@@ -147,7 +147,7 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
 
 @Test(arguments: [("3 + 4 ", "7"), ("5 ", "5"), ("x^2 + x", "x² + x"), ("i", "i")])
 @MainActor func returnKeepsAnAnswerRegardlessOfSuggestions(_ input: String, _ answer: String) async {
-    let model = BarModel()
+    let model = barWithTestEditor()
     model.input = input
     if input == "i" { await model.waitForEvaluation() }
     model.submit()

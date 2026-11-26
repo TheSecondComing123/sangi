@@ -1,6 +1,21 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Sangi
+
+@MainActor
+func barWithTestEditor(recentFile: URL? = nil) -> BarModel {
+    let model = BarModel(recentFile: recentFile)
+    model.editField = { [weak model] range, replacement, beforeEdit in
+        guard let model else { return false }
+        let range = range ?? NSRange(location: model.input.utf16.count, length: 0)
+        guard let bounds = Range(range, in: model.input), model.input[bounds] != replacement, beforeEdit(range) else { return false }
+        model.input.replaceSubrange(bounds, with: replacement)
+        model.inputSelection = TextSelection(insertionPoint: String.Index(utf16Offset: range.location + replacement.utf16.count, in: model.input))
+        return true
+    }
+    return model
+}
 
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async -> Bool {
@@ -130,7 +145,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let file = folder.appending(path: "recent.json")
-    let model = BarModel(recentFile: file)
+    let model = barWithTestEditor(recentFile: file)
     #expect(model.keepRecent)
     model.input = "sqrt(8) + 1/3"
     model.select(.decimal)
@@ -148,7 +163,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     #expect(entry.text == "3.1617605")
 
     reopened.keepRecent = false
-    let off = BarModel(recentFile: file)
+    let off = barWithTestEditor(recentFile: file)
     #expect(!off.keepRecent && off.recent.count == 1)
     off.input = "6*7"
     off.evaluate()
@@ -163,7 +178,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 }
 
 @Test @MainActor func recentCapsEntriesAndDeduplicatesOnlyTheNewestLine() async throws {
-    let model = BarModel()
+    let model = barWithTestEditor()
     for number in 0...BarModel.recentLimit {
         model.input = "\(number)"
         model.evaluate()
@@ -188,7 +203,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 }
 
 @Test @MainActor func recentRejectsErrorsAndUsesOnlyTheCurrentEvaluation() async throws {
-    let model = BarModel()
+    let model = barWithTestEditor()
     model.input = "6*7"
     model.evaluate()
     try #require(await waitUntil { model.answer == "42" })
@@ -215,7 +230,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 }
 
 @Test @MainActor func recentSelectionAndEscape() async throws {
-    let model = BarModel()
+    let model = barWithTestEditor()
     await model.loadExamples()
     #expect(model.recent.isEmpty && model.recentRows.count == 5)
     #expect(model.recentRows.allSatisfy { !$0.text.isEmpty && $0.tree != nil })

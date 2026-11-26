@@ -61,10 +61,7 @@ final class E2E {
         guard let content = panel.contentView else { throw Failure("bar has no hosting view") }
         try await eventually {
             content.layoutSubtreeIfNeeded()
-            if (self.panel.firstResponder as? NSTextView)?.isFieldEditor == true { return true }
-            guard let field = Self.inputField(in: content) else { return false }
-            _ = self.panel.makeFirstResponder(field)
-            return (self.panel.firstResponder as? NSTextView)?.isFieldEditor == true
+            return self.panel.focusInputEditor() != nil
         } otherwise: { "could not install the input field editor" }
         let editor = panel.firstResponder as? NSTextView
         editor?.insertionPointColor = .clear
@@ -86,8 +83,20 @@ final class E2E {
                         _ = content.fittingSize
                         await model.waitForEvaluation()
                     }
-                    try withUndoGroup(if: testsUndo && ["cmd-x", "cmd-v", "delete"].contains(key)) { try press(key) }
+                    let edits = ["cmd-x", "cmd-v", "delete", "return", "tab", "esc", "cmd-return", "cmd-enter"]
+                    try withUndoGroup(if: testsUndo && edits.contains(key)) { try press(key) }
                     try await Task.sleep(for: .milliseconds(10))
+                case ("insertVariable", let name as String) where model.variables.contains(where: { $0.name == name }):
+                    withUndoGroup(if: testsUndo) { model.insertVariable(name) }
+                case ("mark", let text as String):
+                    guard let editor = panel.firstResponder as? NSTextView else { throw Failure("no input editor to mark") }
+                    withUndoGroup(if: testsUndo) {
+                        editor.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0),
+                                             replacementRange: editor.selectedRange())
+                    }
+                    model.isComposing = editor.hasMarkedText()
+                case ("blurInput", let blur as Bool) where blur:
+                    guard panel.makeFirstResponder(nil) else { throw Failure("could not relinquish the input editor") }
                 case ("wait", let value as String) where value == "idle":
                     try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
                     _ = content.fittingSize
@@ -122,11 +131,6 @@ final class E2E {
             undo.endUndoGrouping()
         }
         try send()
-    }
-
-    private static func inputField(in view: NSView) -> NSTextField? {
-        if let field = view as? NSTextField, field.isEditable { return field }
-        return view.subviews.lazy.compactMap { inputField(in: $0) }.first
     }
 
     @MainActor
@@ -187,6 +191,9 @@ final class E2E {
             "shift-tab": ("\u{19}", kVK_Tab, .shift), "return": ("\r", kVK_Return, []),
             "delete": ("\u{7F}", kVK_Delete, []), "cmd-delete": ("\u{7F}", kVK_Delete, .command),
             "up": ("\u{F700}", kVK_UpArrow, .numericPad), "down": ("\u{F701}", kVK_DownArrow, .numericPad),
+            "left": ("\u{F702}", kVK_LeftArrow, .numericPad), "right": ("\u{F703}", kVK_RightArrow, .numericPad),
+            "shift-left": ("\u{F702}", kVK_LeftArrow, [.numericPad, .shift]),
+            "cmd-return": ("\r", kVK_Return, .command), "cmd-enter": ("\u{03}", kVK_ANSI_KeypadEnter, .command),
             "cmd-.": (".", kVK_ANSI_Period, .command), "cmd-shift-z": ("Z", kVK_ANSI_Z, [.command, .shift]),
             "caps-cmd-c": ("C", kVK_ANSI_C, [.command, .capsLock]),
         ]
@@ -260,6 +267,12 @@ final class E2E {
             "suggestionAnnouncement": model.e2eSuggestionAnnouncement as Any? ?? NSNull(),
             "editorText": editor?.string as Any? ?? NSNull(),
             "selectedText": selectedText as Any? ?? NSNull(),
+            "selectionOffset": editor?.selectedRange().location as Any? ?? NSNull(),
+            "hasMarkedText": editor?.hasMarkedText() as Any? ?? NSNull(),
+            "variables": model.variables.map { "\($0.name) = \($0.answer.text)" },
+            "logReading": model.logReading as Any? ?? NSNull(),
+            "wave": model.diagnostic?.range.map { (model.input as NSString).substring(with: $0) } as Any? ?? NSNull(),
+            "fix": model.diagnostic?.fix?.replacement as Any? ?? NSNull(),
         ]
         return expected.keys.sorted().compactMap { key in
             guard let actual = state[key] else { return "unknown expectation \(key)" }

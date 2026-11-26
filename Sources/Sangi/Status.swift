@@ -8,7 +8,12 @@ enum Status: Equatable {
     case stopped(String)
 
     /// libqalculate's message in Sangi's words; nil for notes not worth a line.
-    static func from(_ message: String, isError: Bool) -> Status? {
+    static func from(_ message: String, isError: Bool, input: String = "") -> Status? {
+        if message == "Composite modulus", let mod = InputDiagnostic.modulus(in: input) {
+            let operand = input[mod.operand].trimmingCharacters(in: .whitespaces)
+            return .warning(AttributedString("\(operand) isn’t prime"))
+        }
+        if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
         if !isError, message == "Integral assumed real" { return nil }
         if message.hasPrefix("Division by zero") { return .error(AttributedString("Division by zero")) }
         if let m = message.firstMatch(of: /You need at least \d+ arguments? \((.+)\) in function (.+?)\(\)/) {
