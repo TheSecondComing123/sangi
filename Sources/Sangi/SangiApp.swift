@@ -120,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
                 guard id.signature == delegate.hotKeySignature else { return OSStatus(eventNotHandledErr) }
                 if let finish = delegate.recordingShortcut { finish() }
-                else if let welcome = delegate.welcome { welcome.makeKeyAndOrderFront(nil) }
+                else if let welcome = delegate.welcome { delegate.bringUp(welcome) }
                 else { BarController.shared.toggle() }
                 return noErr
             }
@@ -193,13 +193,13 @@ extension AppDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let welcome { welcome.makeKeyAndOrderFront(nil) }
+        if let welcome { bringUp(welcome) }
         else { Self.openSettings() }
         return false
     }
 
     @objc private func openBar() {
-        if let welcome { welcome.makeKeyAndOrderFront(nil) }
+        if let welcome { bringUp(welcome) }
         else { BarController.shared.show() }
     }
 
@@ -284,7 +284,13 @@ extension AppDelegate {
         panel.setContentSize(host.view.fittingSize)
         panel.center()
         welcome = panel
+        bringUp(panel)
+    }
+
+    /// An agent app launched in the background isn't granted activation, so order the window up regardless.
+    func bringUp(_ window: NSWindow) {
         NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        window.makeKey()
     }
 }
