@@ -67,6 +67,7 @@ final class BarModel {
     private var evaluationDiagnostic: InputDiagnostic?
     private var statusInput: String?
     @ObservationIgnored var editField: ((NSRange?, String, (NSRange) -> Bool) -> Bool)?
+    @ObservationIgnored var hideCaret: ((Bool) -> Void)?
     var isComposing = false
     var variables: [SessionScope.Definition] { scope.definitions }
     var inputSelection: TextSelection? {

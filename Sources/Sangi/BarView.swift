@@ -156,8 +156,9 @@ struct BarView: View {
             .textFieldStyle(.plain)
             .font(Theme.math(Theme.inputSize))
             .foregroundStyle(visible ? Color.clear : Theme.ink)
-            .tint(visible ? .clear : Theme.accent)
+            .tint(Theme.accent)
             .focused($focused)
+            .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
             .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                 if source.isEmpty {

@@ -88,6 +88,12 @@ final class BarPanel: NSPanel {
             model.inputSelection = TextSelection(insertionPoint: String.Index(utf16Offset: offset, in: editor.string))
             return true
         }
+        // SwiftUI's tint never reaches the field editor's caret, so the typeset preview hides it here.
+        model.hideCaret = { [weak self] hidden in
+            DispatchQueue.main.async {
+                (self?.firstResponder as? NSTextView)?.insertionPointColor = hidden ? .clear : NSColor(Theme.accent)
+            }
+        }
         model.evaluate()
         // A fresh view on every show, so its task runs again and takes keyboard focus.
         makeFirstResponder(nil)
