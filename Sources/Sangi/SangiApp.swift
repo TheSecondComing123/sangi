@@ -278,6 +278,7 @@ extension AppDelegate {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false  // panels hide when the app is inactive, and a fresh launch may not be frontmost
         panel.isMovableByWindowBackground = true
         panel.title = "Welcome to Sangi"
         panel.setContentSize(host.view.fittingSize)
