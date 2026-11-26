@@ -9,6 +9,17 @@ struct Reading: Equatable {
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
 
+    /// While a conversion target is missing, only the left-hand expression is ready to evaluate.
+    static func pendingConversionSource(in input: String) -> String? {
+        guard let match = input.wholeMatch(of: /(.*\S)(?:\s+(?<word>to|in|as|into)|\s*(?:→|->))\s*/.ignoresCase()) else { return nil }
+        // A numeric term followed by "in" already has a unit: 5 in, or 2 ft + 3 in.
+        if match.word?.lowercased() == "in",
+           match.1.firstMatch(of: /(?:^|[\s+−\-*\/×÷])(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?$/) != nil {
+            return nil
+        }
+        return String(match.1)
+    }
+
     init(_ typed: String, isFunction: (String) -> Bool = { _ in false }) {
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -42,6 +53,10 @@ struct Reading: Equatable {
             func unit(_ u: Substring) -> String { u.uppercased() == "K" ? "K" : "°" + u.uppercased() }
             s = "\(m.1) \(unit(m.3)) to \(unit(m.5))"
         }
+        // kWh is a product in libqalculate, including when used as a target.
+        if let m = s.wholeMatch(of: /(.+(?:\s+to\s+|→|->)\s*)kWh/.ignoresCase()) {
+            s = "\(m.1)kW·h"
+        }
 
         // "hex 255", "binary 10": a form named before a plain number. hex(ff) still reads ff as hexadecimal.
         if let m = s.wholeMatch(of: /([A-Za-z]+)\s+((?:\d(?:[eE](?=[+\-−]?\d))?|[.\s+\-−*×·⋅\/÷^()!])+)/),
@@ -59,10 +74,12 @@ struct Reading: Equatable {
             s = if let b = rest.wholeMatch(of: /(\S+?)\s*\.\.\s*(\S+)\s+(.+)/) { "integrate(\(b.3), \(b.1), \(b.2))" } else { "integrate(\(rest))" }
         }
 
-        // "gcd 12 18", "mean 1 2 3": a name and numbers separated by spaces are its arguments.
+        // "gcd 12 18", "phi 12": a name and numbers separated by spaces are its arguments.
         if let m = s.wholeMatch(of: /([A-Za-z]\w*)\s+(.+)/) {
             let args = m.2.split(whereSeparator: \.isWhitespace)
-            if args.count > 1, args.allSatisfy({ $0.wholeMatch(of: /[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?/) != nil }),
+            let libraryFunction = LibraryEntry.byName[m.1.lowercased()].map { !$0.arguments.isEmpty } ?? false
+            if args.count > 1 || libraryFunction,
+               args.allSatisfy({ $0.wholeMatch(of: /[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?/) != nil }),
                isFunction(String(m.1)) {
                 s = "\(m.1)(\(args.joined(separator: ", ")))"
             }
@@ -76,12 +93,21 @@ struct Reading: Equatable {
             | (?<degrees>\d)\s*deg(?:rees?)?\b
             | (?<percent>%\s*of\b)
             | (?<left>\([^()]+\)|\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+choose\s+
-              (?<right>\([^()]+\)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
+              (?<right>\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
+            | (?<overload>\b(?:inv|pow))\s*(?=\()
             | (?<prefix>\b|\d)factor(?:s|ize|ise)?\s*\(
             /#.ignoresCase()) { match in
             if let degrees = match.degrees { return "\(degrees)°" }
             if match.percent != nil { return "% × " }
-            if let left = match.left, let right = match.right { return "binomial(\(left), \(right))" }
+            if let left = match.left, let right = match.right {
+                let operand = right.hasPrefix("(") && !right.hasSuffix(")") ? "\(right))" : String(right)
+                return "binomial(\(left), \(operand))"
+            }
+            if let name = match.overload?.lowercased() {
+                let commas = topLevelCommas(callArguments(s[match.range.upperBound...]))
+                if name == "inv", commas == 1 { return "modinv" }
+                if name == "pow", commas == 2 { return "powmod" }
+            }
             // A nested factor call keeps its value, but only if it has a single argument.
             if let prefix = match.prefix, singleArgument(s[s.index(before: match.range.upperBound)...]) != nil {
                 return "\(prefix)("
@@ -100,7 +126,7 @@ struct Reading: Equatable {
     ]
 
     /// The rest of the line after a verb at its front: "verb 360", "verb360", "Verb (360)", or "verb(360)" when that
-    /// parenthesis closes the line and holds one argument. Not a longer word: factorial, integer, expanded.
+    /// call occupies the rest of the line and holds one argument. The final parenthesis can be implicit.
     private static func verb(_ word: Regex<Substring>, in s: String, parens: Bool = true) -> String? {
         guard let m = s.prefixMatch(of: word.ignoresCase()) else { return nil }
         let tail = s[m.range.upperBound...]
@@ -110,16 +136,21 @@ struct Reading: Equatable {
         guard !rest.hasPrefix("(") else {
             guard parens else { return nil }   // int (…) is still the library's integer function.
             // "factor (2 + 3)*4" factors the line; "factor(360) + 1" is a call inside it.
-            guard let close = closing(rest[...]), close == rest.index(before: rest.endIndex) else { return next.isWhitespace ? rest : nil }
+            if let close = closing(rest[...]), close != rest.index(before: rest.endIndex) {
+                return next.isWhitespace ? rest : nil
+            }
             return singleArgument(rest[...]).map(String.init)
         }
         return rest.isEmpty ? nil : rest
     }
 
     private static func singleArgument(_ call: Substring) -> Substring? {
-        guard let close = closing(call) else { return nil }
-        let inner = call[call.index(after: call.startIndex)..<close]
-        return inner.allSatisfy(\.isWhitespace) || topLevelComma(inner) ? nil : inner
+        let inner = callArguments(call)
+        return inner.allSatisfy(\.isWhitespace) || topLevelCommas(inner) > 0 ? nil : inner
+    }
+
+    private static func callArguments(_ call: Substring) -> Substring {
+        call[call.index(after: call.startIndex)..<(closing(call) ?? call.endIndex)]
     }
 
     private static func closing(_ s: Substring) -> String.Index? {
@@ -130,11 +161,11 @@ struct Reading: Equatable {
         return nil
     }
 
-    private static func topLevelComma(_ s: Substring) -> Bool {
-        var depth = 0
+    private static func topLevelCommas(_ s: Substring) -> Int {
+        var depth = 0, count = 0
         for ch in s {
-            if "([".contains(ch) { depth += 1 } else if ")]".contains(ch) { depth -= 1 } else if ch == ",", depth == 0 { return true }
+            if "([".contains(ch) { depth += 1 } else if ")]".contains(ch) { depth -= 1 } else if ch == ",", depth == 0 { count += 1 }
         }
-        return false
+        return count
     }
 }

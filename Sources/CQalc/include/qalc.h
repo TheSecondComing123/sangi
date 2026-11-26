@@ -11,6 +11,7 @@ void qalc_cancel(QalcRequest *request);
 /// Evaluates an expression and returns the answer as plain text, or NULL for no answer.
 /// The caller frees the answer and any non-NULL tree (JSON) and message strings.
 /// form: 0 exact, 1 decimal, 2 hex, 3 binary, 4 prime factors, 5 scientific; plus 16 to factor the result, 32 to expand it.
+/// Add 64 to preview a conversion, requiring a unit-bearing quantity and a full dimensional match.
 /// flags: 1 approximate, 2 the exact answer is an integer, 4 message is an error, 8 stopped (aborted or 30 s passed).
 /// decimal_digits: the base-10 digit count for an exact integer in form 0.
 char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,

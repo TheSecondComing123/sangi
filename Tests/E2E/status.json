@@ -1,5 +1,7 @@
 [
   {"type":"sqrt("},
+  {"expect":{"argument":"Argument 1: x"}},
+  {"key":"esc"},
   {"expect":{"answer":"","status":"sqrt needs a value"}},
   {"snap":"missing-argument"},
   {"key":"esc"},

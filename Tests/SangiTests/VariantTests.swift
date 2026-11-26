@@ -26,7 +26,11 @@ import Testing
     ("int (2.5)", "2"), ("INT (2.5)", "2"), ("int2.5", "2"), ("int-2.5", "−2"), ("∫x^2", "x³ ∕ 3 + C"),
     ("gcd  12\t18", "6"), ("GCD 1.2e1 18", "6"), ("gcd +12 18", "6"), ("gcd 12, 18", "6"),
     ("1+(5 choose 2)", "11"), ("floor(5 choose 2)", "10"), ("1e1 choose +2", "45"),
-    ("(2+3) choose (3-1)", "10"), ("2factor(6)", "12"), ("2factor(factor(6))", "12"),
+    ("(2+3) choose (3-1)", "10"), ("(2+3) choose (3-1", "10"),
+    ("2factor(6)", "12"), ("2factor(6", "12"), ("2factor(factor(6))", "12"),
+    ("factor(360", "2³ ⋅ 3² ⋅ 5"), ("factor(gcd(360, 720", "2³ ⋅ 3² ⋅ 5"),
+    ("expand((x+1)^2", "x² + 2x + 1"), ("simplify(sin(x)^2+cos(x)^2", "1"),
+    ("integral(x^2", "x³ ∕ 3 + C"), ("inv(3, 7", "5"),
 ])
 func sameAnswer(_ input: String, _ expected: String) async {
     let answer = await Engine().evaluate(input)

@@ -10,12 +10,23 @@ struct BarView: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let suggestions = model.suggestions
+        let hint = model.argumentHint
+        let showResult = !model.isUnfinished
         VStack(alignment: .leading, spacing: 0) {
-            inputRow
-            if isLong && !model.answer.isEmpty { longRow }
-            if let status = model.status { statusLine(status) }
-            if !model.forms.isEmpty { formsLine }
-            if model.input.isEmpty { recentList }
+            inputRow(showResult: showResult)
+            if showResult {
+                if isLong && !model.answer.isEmpty { longRow }
+                if let status = model.status { statusLine(status) }
+                if !model.forms.isEmpty { formsLine }
+            }
+            if let hint {
+                argumentHint(hint)
+            } else if !suggestions.isEmpty {
+                suggestionList(suggestions)
+            } else if model.input.isEmpty {
+                recentList
+            }
         }
         .frame(width: BarController.width)
         .background {
@@ -24,11 +35,17 @@ struct BarView: View {
         }
         .background { paper }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
-        .onChange(of: model.input, initial: true) { model.evaluate() }
         .onChange(of: model.status) {
             if let status = model.status {
                 AccessibilityNotification.Announcement(String(statusText(status).characters)).post()
             }
+        }
+        .onChange(of: hint) {
+            if let hint { AccessibilityNotification.Announcement("\(hint.entry.name), \(hint.label)").post() }
+        }
+        .onChange(of: model.highlightedSuggestion?.id) { model.announceSuggestion() }
+        .task(id: model.exampleExpression) {
+            if let expression = model.exampleExpression { await model.loadExample(expression) }
         }
         .task {   // runs on every show: the controller installs a fresh view each time
             #if DEBUG
@@ -94,14 +111,14 @@ struct BarView: View {
         .padding(.bottom, 10)
     }
 
-    private var inputRow: some View {
+    private func inputRow(showResult: Bool) -> some View {
         HStack(spacing: Theme.rowGap) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
                 .frame(width: Theme.gutterWidth, height: Theme.gutterWidth)
                 .frame(height: Theme.hit)
                 .accessibilityHidden(true)
-            TextField("", text: $model.input)
+            TextField("", text: $model.input, selection: $model.inputSelection)
                 .accessibilityLabel("Expression")
                 .textFieldStyle(.plain)
                 .font(Theme.math(Theme.inputSize))
@@ -113,7 +130,21 @@ struct BarView: View {
                         Text("Type math").font(.system(size: Theme.inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
                     }
                 }
-            if !model.answer.isEmpty && !isLong {
+                .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                    if !model.ghost.isEmpty {
+                        var ghost = AttributedString(model.input)
+                        let _ = ghost.foregroundColor = .clear
+                        Text(ghost + AttributedString(model.ghost))
+                            .font(Theme.math(Theme.inputSize))
+                            .foregroundStyle(Theme.ink3)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .clipped()
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+            if showResult && !model.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
                     Text(model.approximate ? "≈" : "=")
                         .font(Theme.math(Theme.relationSize))
@@ -130,6 +161,147 @@ struct BarView: View {
         .frame(minHeight: 46)
         .padding(.vertical, Theme.rowInset)
         .padding(.horizontal, Theme.barInset)
+    }
+
+    private func suggestionList(_ rows: [Suggestion]) -> some View {
+        let selected = model.highlightedSuggestion?.id
+        let firstRecent = rows.first(where: \.isRecent)?.id
+        return VStack(alignment: .leading, spacing: 2) {
+            Rectangle().fill(Theme.line).frame(height: Theme.hairline)
+                .padding(.bottom, 6)
+                .accessibilityHidden(true)
+            ForEach(rows) { row in
+                if case .recent(let entry) = row {
+                    if row.id == firstRecent {
+                        Text("Recent")
+                            .font(.system(size: Theme.hintSize, weight: .semibold))
+                            .foregroundStyle(Theme.ink3)
+                            .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                            .padding(.top, 8)
+                            .padding(.bottom, 4)
+                            .accessibilityAddTraits(.isHeader)
+                    } else { suggestionRule }
+                    recentOption(entry, selected: row.id == selected) { model.acceptSuggestion(row) }
+                } else {
+                    if row.id != rows.first?.id { suggestionRule }
+                    suggestionOption(row, selected: row.id == selected)
+                }
+            }
+            Text(model.isUnfinished ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
+                .font(.system(size: Theme.hintSize))
+                .foregroundStyle(Theme.ink3)
+                .frame(minHeight: Theme.hit)
+                .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                .padding(.top, 6)
+                .padding(.bottom, Theme.rowInset)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Theme.recentListInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Suggestions")
+    }
+
+    private var suggestionRule: some View {
+        Rectangle().fill(Theme.line).frame(height: Theme.hairline)
+            .padding(.leading, Theme.textColumn - Theme.recentListInset)
+            .padding(.trailing, 8)
+            .accessibilityHidden(true)
+    }
+
+    private func suggestionOption(_ row: Suggestion, selected: Bool) -> some View {
+        let answer = selected ? model.exampleAnswer : nil
+        let source: String? = if case .target(let left, _)? = model.targetQuery { left } else { model.exampleExpression }
+        return Button {
+            model.acceptSuggestion(row)
+            focused = true
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    switch row {
+                    case .library(let entry):
+                        signature(entry)
+                    case .unit(let unit, _):
+                        Text(unit.symbol).font(Theme.math(Theme.bodySize))
+                    case .recent:
+                        EmptyView()
+                    }
+                    if let source, let answer, !answer.isError, !answer.text.isEmpty {
+                        HStack(spacing: Theme.buttonSize * Theme.relationSpace) {
+                            if case .library(let entry) = row, source.hasPrefix(entry.name + "(") {
+                                Text(signatureText(entry.name) + AttributedString(source.dropFirst(entry.name.count)))
+                            } else { Text(source) }
+                            Text(answer.approximate ? "≈" : "=")
+                            previewValue(answer)
+                        }
+                        .font(Theme.math(Theme.buttonSize))
+                        .foregroundStyle(Theme.ink2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(row.description)
+                    .font(.system(size: Theme.formSize))
+                    .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
+            }
+            .foregroundStyle(Theme.ink)
+            .lineLimit(1)
+            .padding(.leading, Theme.textColumn - Theme.recentListInset)
+            .padding(.trailing, 8)
+            .padding(.vertical, 8)
+            .frame(minHeight: answer == nil ? Theme.recentRowHeight : Theme.recentRowHeight + 18)
+            .background(Theme.pick.opacity(selected ? 1 : 0), in: .rect(cornerRadius: Theme.recentRowRadius))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func previewValue(_ answer: Answer) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if let tree = answer.tree { MathView(node: tree, size: Theme.buttonSize, inlineFractions: true) }
+            Text(answer.text).font(Theme.math(Theme.buttonSize))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(answer.tree?.spoken ?? answer.text)
+    }
+
+    private func signatureText(_ name: String) -> AttributedString {
+        var text = AttributedString(name)
+        text.foregroundColor = Theme.fnc
+        return text
+    }
+
+    private func signature(_ entry: LibraryEntry, active: Int? = nil) -> some View {
+        var text = entry.arguments.isEmpty ? AttributedString(MathView.mathItalic(entry.name)) : signatureText(entry.name)
+        if !entry.arguments.isEmpty {
+            text += AttributedString("(")
+            for (i, arg) in entry.arguments.enumerated() {
+                if i > 0 { text += AttributedString(", ") }
+                var argument = AttributedString(MathView.mathItalic(arg))
+                argument.foregroundColor = active == nil || active == i ? Theme.ink : Theme.ink3
+                text += argument
+            }
+            text += AttributedString(")")
+        }
+        return Text(text).font(Theme.math(Theme.bodySize))
+    }
+
+    private func argumentHint(_ hint: ArgumentHint) -> some View {
+        HStack {
+            signature(hint.entry, active: min(hint.index, hint.entry.arguments.count - 1))
+            Spacer()
+            if let note = hint.note {
+                let argument = Text(MathView.mathItalic(hint.argument)).font(Theme.math(Theme.formSize))
+                Text("\(argument) \(note)").font(.system(size: Theme.hintSize))
+            }
+        }
+        .foregroundStyle(Theme.ink3)
+        .frame(minHeight: Theme.hit)
+        .padding(.leading, Theme.textColumn)
+        .padding(.trailing, Theme.barInset)
+        .padding(.bottom, Theme.rowInset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(hint.entry.template), \(hint.label)")
     }
 
     private var recentList: some View {
@@ -195,9 +367,9 @@ struct BarView: View {
         }
     }
 
-    private func recentOption(_ row: RecentEntry, selected: Bool) -> some View {
+    private func recentOption(_ row: RecentEntry, selected: Bool, accept: (() -> Void)? = nil) -> some View {
         Button {
-            model.reuse(row)
+            if let accept { accept() } else { model.reuse(row) }
             focused = true
         } label: {
             HStack(spacing: 16) {
@@ -207,7 +379,7 @@ struct BarView: View {
                 HStack(spacing: Theme.bodySize * Theme.relationSpace) {
                     if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
                     ViewThatFits {
-                        if let tree = row.tree { MathView(node: tree, size: Theme.bodySize).fixedSize() }
+                        if let tree = row.tree { MathView(node: tree, size: Theme.bodySize, inlineFractions: true).fixedSize() }
                         Text(row.text)
                     }
                 }

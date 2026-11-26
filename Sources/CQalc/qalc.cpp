@@ -16,9 +16,17 @@ static Calculator *shared() {
         }
         // Names people type that libqalculate knows by others.
         for (auto [name, alias] : {std::pair{"mean", "avg"}, {"mean", "average"}, {"factorial", "fact"}, {"binomial", "nCr"},
-                                   {"binomial", "choose"}, {"perm", "nPr"}}) {
+                                   {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"}, {"stdevp", "pstdev"}}) {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
+        for (auto [name, formula] : {std::pair{"modinv", R"(powmod(\x,-1,\y))"},
+                                     {"normcdf", R"(normdist(\x,\y,\z,1))"},
+                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"},
+                                     {"dsum", R"(total(divisors(\x)))"},
+                                     {"dcount", R"(dimension(divisors(\x)))"}}) {
+            c->addFunction(new UserFunction("", name, formula, false));
+        }
+        if (Unit *knot = c->getActiveUnit("knot")) { knot->addName("kn"); c->nameChanged(knot); }
         return c;
     }();
     return c;
@@ -98,6 +106,13 @@ static const MathStructure *symbolic(const MathStructure &m) {
     return nullptr;
 }
 
+static const MathStructure *failedInverse(const MathStructure &m) {
+    if (m.isFunction() && m.function()->id() == FUNCTION_ID_POWER_MOD && m.size() == 3
+        && m[0].isInteger() && m[1].isMinusOne() && m[2].isInteger()) return &m;
+    for (size_t i = 0; i < m.size(); i++) if (const MathStructure *call = failedInverse(m[i])) return call;
+    return nullptr;
+}
+
 // Unit names written as one word that libqalculate only knows as products: 1 kWh, 5 Nm, 2000 mAh.
 static bool compoundUnit(const std::string &word) {
     static const std::set<std::string> names{"Wh", "kWh", "MWh", "GWh", "TWh", "mWh", "Ah", "mAh", "Nm", "VA", "kVA", "MVA"};
@@ -131,7 +146,7 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
                       char **tree, char **message) {
     c->clearMessages();
     std::string input = c->unlocalizeExpression(expression);
-    bool factor = form & 16, expand = form & 32;
+    bool factor = form & 16, expand = form & 32, preview = form & 64;
     form &= 15;
 
     EvaluationOptions eo;
@@ -157,14 +172,36 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
     MathStructure parsed, target;
     target.setUndefined();
-    MathStructure result = c->calculate(input, eo, &parsed, &target);
+    MathStructure result = c->calculate(preview ? from : input, eo, &parsed, &target);
     if (c->aborted()) return nullptr;
     if (result.containsType(STRUCT_FUNCTION)) {
         c->clearMessages();
         eo.approximation = APPROXIMATION_TRY_EXACT;
         target.setUndefined();
-        result = c->calculate(input, eo, &parsed, &target);
+        result = c->calculate(preview ? from : input, eo, &parsed, &target);
         if (c->aborted()) return nullptr;
+        if (const MathStructure *call = failedInverse(result)) {
+            *flags = 4;
+            if (message) *message = strdup(((*call)[0].print(po) + " has no inverse mod " + (*call)[2].print(po)).c_str());
+            return nullptr;
+        }
+    }
+    if (preview) {
+        *flags = 4;
+        if (units.empty() || !result.containsType(STRUCT_UNIT) || result.containsUnknowns()) return nullptr;
+        result = c->convert(result, units, eo, &target);
+        // Ordinary conversions permit partial targets (km/h to m). Suggestions require the entire dimension.
+        c->beginTemporaryStopMessages();
+        MathStructure requested = c->parse(units, eo.parse_options);
+        EvaluationOptions compare = eo;
+        compare.approximation = APPROXIMATION_TRY_EXACT;
+        MathStructure ratio(result);
+        ratio.divide(requested);
+        ratio.eval(compare);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) { *flags = 8; return nullptr; }
+        if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
+            || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
     }
     if (factor) {   // the factorisation, where libqalculate's factor() would list the prime factors
         if (result.isInteger()) result.integerFactorize(); else result.factorize(eo);

@@ -50,6 +50,7 @@ final class BarPanel: NSPanel {
 
     func installBar() {
         model.dismissRecentSelection()
+        model.evaluate()
         // A fresh view on every show, so its task runs again and takes keyboard focus.
         makeFirstResponder(nil)
         let host = NSHostingController(rootView: BarView(model: model))
@@ -65,7 +66,7 @@ final class BarPanel: NSPanel {
         super.setFrame(rect, display: flag)
     }
 
-    /// Esc works throughout the bar. Form and Recent keys apply in the input field and respect IME composition.
+    /// Esc works throughout the bar. Completion, form and Recent keys respect IME composition.
     override func sendEvent(_ event: NSEvent) {
         let editor = firstResponder as? NSTextView
         if event.type == .keyDown, editor?.hasMarkedText() != true {
@@ -75,13 +76,15 @@ final class BarPanel: NSPanel {
                 return
             }
             if editor?.isFieldEditor == true {
-                if event.keyCode == kVK_Tab, modifiers.subtracting(.shift).isEmpty,
-                   model.cycleForm(by: modifiers.contains(.shift) ? -1 : 1) { return }
+                if event.keyCode == kVK_Tab, modifiers.subtracting(.shift).isEmpty {
+                    if !model.acceptSuggestion() { _ = model.cycleForm(by: modifiers.contains(.shift) ? -1 : 1) }
+                    return
+                }
                 if modifiers.isEmpty {
                     switch Int(event.keyCode) {
                     case kVK_Return, kVK_ANSI_KeypadEnter: model.submit(); return
-                    case kVK_UpArrow: if model.moveRecent(by: -1) { return }
-                    case kVK_DownArrow: if model.moveRecent(by: 1) { return }
+                    case kVK_UpArrow: if model.moveSuggestion(by: -1) || model.moveRecent(by: -1) { return }
+                    case kVK_DownArrow: if model.moveSuggestion(by: 1) || model.moveRecent(by: 1) { return }
                     case kVK_Delete: if model.removeChosenRecent() { return }
                     default: break
                     }

@@ -2,6 +2,7 @@ import AppKit
 import Accessibility
 import Observation
 import OSLog
+import SwiftUI
 
 struct RecentEntry: Codable, Identifiable {
     let id: UUID
@@ -26,7 +27,10 @@ final class BarModel {
         didSet {
             guard input != oldValue else { return }
             dismissRecentSelection()
+            completionChoice = .automatic
             submitWhenEvaluated = false
+            evaluate()
+            refreshTargets()
         }
     }
     private(set) var answer = ""        // what ⌘C copies, in the form shown
@@ -34,7 +38,7 @@ final class BarModel {
     private(set) var tree: MathNode?    // nil for LaTeX and Code, which are shown as source
     private(set) var shownForm = AnswerForm.exact
     private(set) var forms: [AnswerForm] = []
-    private(set) var status: Status?
+    var status: Status? { isUnfinished ? nil : evaluationStatus }
     private(set) var copied = false
 
     private var exact: Answer?
@@ -46,9 +50,27 @@ final class BarModel {
     private var copyReset: Task<Void, Never>?
     private var typedForm: AnswerForm?
     private var submitWhenEvaluated = false
+    private var evaluationStatus: Status?
+    var inputSelection: TextSelection? {
+        didSet {
+            guard inputSelection != oldValue else { return }
+            if completionChoice != .dismissed { completionChoice = .automatic }
+            refreshTargets()
+        }
+    }
+
+    private enum CompletionChoice: Equatable {
+        case automatic, selected(Int), dismissed
+    }
+    private var completionChoice: CompletionChoice = .automatic
+    private var targetRequest: Task<Void, Never>?
+    private var requestedTargetQuery: Completion?
+    private var unitTargets: [Suggestion] = []
+    private var libraryExamples: [String: Answer] = [:]
 
     #if DEBUG
     var e2eClipboard: E2E.Clipboard?
+    private(set) var e2eSuggestionAnnouncement: String?
 
     func waitForEvaluation() async {
         await evaluation?.value
@@ -86,6 +108,138 @@ final class BarModel {
         let rows = recentRows
         guard let recentSelection, rows.indices.contains(recentSelection) else { return nil }
         return rows[recentSelection]
+    }
+
+    private var selection: Range<String.Index> {
+        if case .selection(let range)? = inputSelection?.indices, range.upperBound <= input.endIndex {
+            return range
+        }
+        return input.endIndex..<input.endIndex
+    }
+
+    var argumentHint: ArgumentHint? {
+        guard completionChoice != .dismissed else { return nil }
+        return Completion.hint(in: input[..<selection.lowerBound])
+    }
+
+    private var completion: Completion? {
+        guard completionChoice != .dismissed, selection.lowerBound == input.endIndex, argumentHint == nil else { return nil }
+        return Completion.atEnd(of: input)
+    }
+
+    var targetQuery: Completion? {
+        if case .target? = completion { return completion }
+        return nil
+    }
+
+    var suggestions: [Suggestion] {
+        if case .word? = completion, !isUnfinished { return [] }
+        return completionRows
+    }
+
+    private var completionRows: [Suggestion] {
+        switch completion {
+        case .word(let prefix)?: return Completion.word(prefix).words(in: input, recent: recent)
+        case .unit(let prefix)?: return Completion.unit(prefix).unitMatches.prefix(5).map { .unit($0, nil) }
+        case .target?:
+            return unitTargets
+        case nil: return []
+        }
+    }
+
+    var highlightedSuggestion: Suggestion? {
+        highlighted(in: suggestions)
+    }
+
+    private func highlighted(in rows: [Suggestion]) -> Suggestion? {
+        rows.isEmpty ? nil : rows[min(suggestionIndex, rows.count - 1)]
+    }
+
+    private var suggestionIndex: Int {
+        if case .selected(let index) = completionChoice { return index }
+        return 0
+    }
+
+    var isUnfinished: Bool {
+        guard argumentHint == nil else { return false }
+        if pendingConversionSource != nil { return true }
+        guard let completion, let row = highlighted(in: completionRows), suggestionEdit(row) != nil else { return false }
+        if case .unit(let prefix) = completion {
+            guard !prefix.isEmpty else { return false }
+            // The engine can echo an incomplete unit such as 5 k as a coefficient times a variable.
+            if case .multiply(let factors)? = exact?.tree, factors.count == 2,
+               case .number = factors[0], case .variable(prefix) = factors[1] { return true }
+        }
+        return presentedInput != input || input.trimmingCharacters(in: .whitespaces) == completion.prefix
+    }
+
+    func announceSuggestion() {
+        guard let row = highlightedSuggestion else { return }
+        let text = row.announcement
+        #if DEBUG
+        if E2E.enabled { e2eSuggestionAnnouncement = text }
+        #endif
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    var ghost: String {
+        guard isUnfinished, let completion, let highlightedSuggestion else { return "" }
+        return highlightedSuggestion.ghost(after: completion.prefix)
+    }
+
+    var exampleExpression: String? {
+        if case .library(let entry)? = highlightedSuggestion { return entry.example }
+        return nil
+    }
+
+    var exampleAnswer: Answer? {
+        switch highlightedSuggestion {
+        case .library(let entry)?: return libraryExamples[entry.example]
+        case .unit(_, let answer)?: return answer
+        default: return nil
+        }
+    }
+
+    private func refreshTargets() {
+        let query = targetQuery
+        guard query != requestedTargetQuery else { return }
+        requestedTargetQuery = query
+        targetRequest?.cancel()
+        unitTargets = []
+        guard let query else { return }
+        targetRequest = Task {
+            let rows = await query.targets(using: engine)
+            if !Task.isCancelled { unitTargets = rows }
+        }
+    }
+
+    func loadExample(_ expression: String) async {
+        guard libraryExamples[expression] == nil else { return }
+        let answer = await engine.evaluate(expression)
+        if !Task.isCancelled, !answer.stopped { libraryExamples[expression] = answer }
+    }
+
+    func moveSuggestion(by step: Int) -> Bool {
+        let count = suggestions.count
+        guard count > 0 else { return false }
+        completionChoice = .selected(min(max(suggestionIndex + step, 0), count - 1))
+        return true
+    }
+
+    private func suggestionEdit(_ row: Suggestion) -> String? {
+        guard let completion else { return nil }
+        let updated = row.edit(input, prefix: completion.prefix)
+        return updated == input ? nil : updated
+    }
+
+    @discardableResult
+    func acceptSuggestion(_ suggestion: Suggestion? = nil) -> Bool {
+        guard suggestion != nil || isUnfinished else { return false }
+        guard let row = suggestion ?? highlightedSuggestion, let updated = suggestionEdit(row) else { return false }
+        input = updated
+        inputSelection = TextSelection(insertionPoint: updated.endIndex)
+        if case .recent = row { dismissSuggestions() }
+        return true
     }
 
     var keepRecent: Bool {
@@ -153,9 +307,11 @@ final class BarModel {
     }
 
     func submit() {
-        if let chosenRecent {
+        if case .selected = completionChoice, case .recent(let row)? = highlightedSuggestion {
+            reuse(row)
+        } else if let chosenRecent {
             reuse(chosenRecent)
-        } else if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if pendingConversionSource == nil, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if input == presentedInput, exact != nil { keepAndClear(shownAnswer) }
             else { submitWhenEvaluated = true }
         }
@@ -172,7 +328,6 @@ final class BarModel {
             guard saveHistory(updated) else { return }
         }
         input = ""
-        evaluate()
     }
 
     var isFactoring: Bool { requestedForm == .factors || Reading(input).factor }
@@ -217,31 +372,41 @@ final class BarModel {
         Task { _ = await engine.evaluate("0") }   // loads libqalculate's definitions before the first keystroke
     }
 
+    private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
+
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
     func evaluate() {
         evaluation?.cancel()
         progress?.cancel()
-        let expression = input
+        let typed = input
+        let expression = pendingConversionSource ?? typed
+        let end = expression.last { !$0.isWhitespace }
         if expression != presentedInput { clear() }
-        guard !expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let end else {
             clear()
             requestedForm = .exact
             typedForm = nil
-            status = nil
+            evaluationStatus = nil
+            return
+        }
+        // Leave an empty argument slot quiet while its hint is open. Engine checks actual arguments.
+        if "(,[".contains(end), completionChoice != .dismissed, Completion.hint(in: expression[...]) != nil {
+            evaluationStatus = nil
+            submitWhenEvaluated = false
             return
         }
 
-        switch status {
-        case .working?, .stopped?: status = nil
+        switch evaluationStatus {
+        case .working?, .stopped?: evaluationStatus = nil
         default: break
         }
         let started = ContinuousClock.now
         let progress = Task {
             try? await Task.sleep(until: started + .milliseconds(150), clock: .continuous)
-            guard !Task.isCancelled, input == expression else { return }
-            status = .working
+            guard !Task.isCancelled, input == typed else { return }
+            evaluationStatus = .working
             try? await Task.sleep(until: started + .seconds(30), clock: .continuous)
-            guard !Task.isCancelled, input == expression else { return }
+            guard !Task.isCancelled, input == typed else { return }
             evaluation?.cancel()
             halt()
         }
@@ -250,8 +415,9 @@ final class BarModel {
             defer { progress.cancel() }
             guard !Task.isCancelled else { return }
             let exact: Answer
-            if let existing = self.exact { exact = existing } else { exact = await engine.evaluate(expression) }
-            guard !Task.isCancelled, input == expression else { return }
+            if expression == presentedInput, let existing = self.exact { exact = existing }
+            else { exact = await engine.evaluate(expression) }
+            guard !Task.isCancelled, input == typed else { return }
             if exact.stopped { return halt() }
             var next = exact.message.flatMap { Status.from($0, isError: exact.isError) }
             if next?.isError == true || exact.text.isEmpty {
@@ -290,7 +456,7 @@ final class BarModel {
                     if exact.isInteger { source = numeral }
                 }
                 shown = await engine.evaluate(source, form: other)
-                guard !Task.isCancelled, input == expression else { return }
+                guard !Task.isCancelled, input == typed else { return }
                 if shown.stopped { return halt() }
                 if let message = shown.message { next = Status.from(message, isError: shown.isError) ?? next }
                 if next?.isError == true || shown.text.isEmpty {
@@ -309,10 +475,10 @@ final class BarModel {
             approximate = shown.approximate
             tree = shown.tree
             progress.cancel()
-            if submitWhenEvaluated {
+            if submitWhenEvaluated, typed == expression {
                 submitWhenEvaluated = false
                 keepAndClear(shownAnswer)
-                if input != expression { return }
+                if input != typed { return }
             }
             await say(next)
         }
@@ -325,14 +491,14 @@ final class BarModel {
         progress?.cancel()
         submitWhenEvaluated = false
         clear()
-        status = .stopped("Stopped")
+        evaluationStatus = .stopped("Stopped")
         return true
     }
 
     private func halt() {
         submitWhenEvaluated = false
         clear()
-        status = .stopped("Stopped after 30 s")
+        evaluationStatus = .stopped("Stopped after 30 s")
     }
 
     private func clear() {
@@ -348,22 +514,23 @@ final class BarModel {
 
     /// A new message waits a quarter second, so half-typed input doesn't flash; one already showing updates at once.
     private func say(_ next: Status?) async {
-        switch status {
+        guard !isUnfinished else { evaluationStatus = nil; return }
+        switch evaluationStatus {
         case .error?, .warning?:
-            status = next
+            evaluationStatus = next
         default:
-            status = nil
+            evaluationStatus = nil
             guard next != nil else { return }
             let expression = input
             try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled, input == expression { status = next }
+            if !Task.isCancelled, input == expression, !isUnfinished { evaluationStatus = next }
         }
     }
 
     /// ⇥ and ⇧⇥ step through the forms, wrapping around.
     func cycleForm(by step: Int) -> Bool {
         let current = forms.contains(requestedForm) ? requestedForm : shownForm
-        guard input == presentedInput, let i = forms.firstIndex(of: current) else { return false }
+        guard !isUnfinished, input == presentedInput, let i = forms.firstIndex(of: current) else { return false }
         select(forms[(i + step + forms.count) % forms.count])
         return true
     }
@@ -375,9 +542,18 @@ final class BarModel {
 
     /// Esc steps down from a choice to the input to the panel.
     func escape(close: () -> Void) {
-        if recentSelection != nil { dismissRecentSelection() }
+        if highlightedSuggestion != nil || argumentHint != nil {
+            dismissSuggestions()
+            if exact == nil { evaluate() }
+        }
+        else if recentSelection != nil { dismissRecentSelection() }
         else if input.isEmpty { close() }
         else { input = "" }
+    }
+
+    private func dismissSuggestions() {
+        completionChoice = .dismissed
+        refreshTargets()
     }
 
     @discardableResult
@@ -404,7 +580,7 @@ final class BarModel {
 
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
-        guard input == presentedInput, !answer.isEmpty else { return nil }
+        guard !isUnfinished, input == presentedInput, !answer.isEmpty else { return nil }
         guard shownForm == .decimal else { return answer }
         return answer.replacing(/¯([0-9]+)/) { "(\($0.1))" }
     }

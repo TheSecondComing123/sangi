@@ -66,7 +66,11 @@ final class E2E {
             _ = self.panel.makeFirstResponder(field)
             return (self.panel.firstResponder as? NSTextView)?.isFieldEditor == true
         } otherwise: { "could not install the input field editor" }
-        (panel.firstResponder as? NSTextView)?.insertionPointColor = .clear
+        let editor = panel.firstResponder as? NSTextView
+        editor?.insertionPointColor = .clear
+        let testsUndo = steps.contains { $0["key"] as? String == "cmd-z" || $0["key"] as? String == "cmd-shift-z" }
+        // Synthetic edit events can share AppKit's automatic undo group.
+        if testsUndo { editor?.undoManager?.groupsByEvent = false }
 
         var snapshots = Set<String>()
         for (index, step) in steps.enumerated() {
@@ -76,13 +80,13 @@ final class E2E {
                 }
                 switch (operation, value) {
                 case ("type", let string as String):
-                    try type(string)
+                    try withUndoGroup(if: testsUndo) { try type(string) }
                 case ("key", let key as String):
                     if key.contains("cmd"), key != "cmd-." {   // a shortcut acts on the settled answer (not Stop), as a person's would
                         _ = content.fittingSize
                         await model.waitForEvaluation()
                     }
-                    try press(key)
+                    try withUndoGroup(if: testsUndo && ["cmd-x", "cmd-v", "delete"].contains(key)) { try press(key) }
                     try await Task.sleep(for: .milliseconds(10))
                 case ("wait", let value as String) where value == "idle":
                     try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
@@ -108,6 +112,18 @@ final class E2E {
         }
     }
 
+    private func withUndoGroup(if enabled: Bool, _ send: () throws -> Void) rethrows {
+        guard enabled, let editor = panel.firstResponder as? NSTextView, let undo = editor.undoManager
+        else { return try send() }
+        editor.breakUndoCoalescing()
+        undo.beginUndoGrouping()
+        defer {
+            editor.breakUndoCoalescing()
+            undo.endUndoGrouping()
+        }
+        try send()
+    }
+
     private static func inputField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.isEditable { return field }
         return view.subviews.lazy.compactMap { inputField(in: $0) }.first
@@ -131,11 +147,7 @@ final class E2E {
                 guard selection.length > 0 else { return }
                 if write((editor.string as NSString).substring(with: selection)), key == "x" { editor.delete(nil) }
             case "v":
-                if let text {
-                    editor.breakUndoCoalescing()
-                    editor.insertText(text, replacementRange: selection)
-                    editor.breakUndoCoalescing()
-                }
+                if let text { editor.insertText(text, replacementRange: selection) }
             case "z", "⇧z":
                 // The editor has its own undo manager. The non-key window's manager has no edits.
                 let before = editor.string
@@ -227,6 +239,8 @@ final class E2E {
 
     private func mismatches(_ expected: [String: Any]) -> [String] {
         let copied = clipboard.text
+        let editor = panel.firstResponder as? NSTextView
+        let selectedText = editor.map { ($0.string as NSString).substring(with: $0.selectedRange()) }
         let state: [String: Any] = [
             "input": model.input, "answer": model.answer, "form": model.shownForm.title,
             "status": model.status.map { String($0.text.characters) as Any } ?? NSNull(),
@@ -235,8 +249,17 @@ final class E2E {
             "clipboard": copied.map { $0 as Any } ?? NSNull(),
             "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
             "visible": panel.isVisible, "copied": model.copied,
+            "unfinished": model.isUnfinished,
             "note": model.note.map { $0 as Any } ?? NSNull(), "approximate": model.approximate,
             "digits": model.answer.count,
+            "suggestions": model.suggestions.map(\.insertion),
+            "suggestion": model.highlightedSuggestion?.insertion as Any? ?? NSNull(),
+            "ghost": model.ghost,
+            "example": model.exampleAnswer?.text as Any? ?? NSNull(),
+            "argument": model.argumentHint?.label as Any? ?? NSNull(),
+            "suggestionAnnouncement": model.e2eSuggestionAnnouncement as Any? ?? NSNull(),
+            "editorText": editor?.string as Any? ?? NSNull(),
+            "selectedText": selectedText as Any? ?? NSNull(),
         ]
         return expected.keys.sorted().compactMap { key in
             guard let actual = state[key] else { return "unknown expectation \(key)" }

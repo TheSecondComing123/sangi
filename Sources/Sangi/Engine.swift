@@ -18,7 +18,7 @@ final class Engine: Sendable {
     private static let queue = DispatchQueue(label: "sangi.engine", qos: .userInitiated)   // one for every Engine: they share one Calculator
 
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
-    func evaluate(_ expression: String, form: AnswerForm = .exact) async -> Answer {
+    func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
@@ -29,7 +29,7 @@ final class Engine: Sendable {
                     var tree: UnsafeMutablePointer<CChar>?
                     var message: UnsafeMutablePointer<CChar>?
                     let reading = Reading(expression, isFunction: { qalc_is_function($0) != 0 })
-                    let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
+                    let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0) | (unitPreview ? 64 : 0)
                     let text = qalc_eval(request.handle, reading.expression, Int32(options), &flags, &digits, &tree, &message)
                     defer { free(text); free(tree); free(message) }
                     continuation.resume(returning: Answer(text: text.map { String(cString: $0) } ?? "",

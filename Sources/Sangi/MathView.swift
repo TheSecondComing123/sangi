@@ -5,6 +5,7 @@ import SwiftUI
 struct MathView: View {
     let node: MathNode
     var size: CGFloat = Theme.answerSize
+    var inlineFractions = false
 
     fileprivate static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
     fileprivate static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
@@ -88,6 +89,14 @@ struct MathView: View {
     }
 
     private func fraction(_ a: MathNode, _ b: MathNode, _ s: CGFloat) -> AnyView {
+        if inlineFractions {
+            let script = s * Theme.scriptScale
+            return AnyView(row([
+                AnyView(render(a, script).offset(y: -s * 0.18)),
+                glyph("⁄", s),
+                AnyView(render(b, script).offset(y: s * 0.18)),
+            ]))
+        }
         let inner = max(s * Theme.fractionScale, Theme.hintSize)
         return AnyView(VStack(spacing: s * 0.08) {
             render(a, inner)
