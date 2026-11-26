@@ -35,8 +35,8 @@ struct MathView: View {
             if inputLayout, [" + ", " − ", " · ", " ⊕ "].contains(v) {
                 return binary(v.trimmingCharacters(in: .whitespaces), s)
             }
-            if inputLayout, v == " mod " {
-                return AnyView(binary("mod", s).foregroundStyle(Theme.fnc))
+            if inputLayout, [" mod ", " xor "].contains(v) {
+                return AnyView(binary(v.trimmingCharacters(in: .whitespaces), s).foregroundStyle(Theme.fnc))
             }
             if inputLayout, v == " to " {
                 return AnyView(glyph("to", s).padding(.horizontal, s * Theme.relationSpace))

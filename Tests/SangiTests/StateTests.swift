@@ -123,10 +123,10 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 }
 
 @Test func pythonExportRejectsUnsupportedDisplayNodes() {
-    #expect(MathNode.text("x = 2 || x = −2").python == nil)
-    #expect(MathNode.multiply([.number("5"), .unit("cm")]).python == nil)
-    #expect(MathNode.function("sec", [.variable("x")]).python == nil)
-    #expect(MathNode.divide(.number("1"), .number("2")).python == "1/2")
+    #expect(MathNode.text("x = 2 || x = −2").code(.python) == nil)
+    #expect(MathNode.multiply([.number("5"), .unit("cm")]).code(.python) == nil)
+    #expect(MathNode.function("sec", [.variable("x")]).code(.python) == nil)
+    #expect(MathNode.divide(.number("1"), .number("2")).code(.python) == "1/2")
 }
 
 @Test(arguments: [("-360", "24 divisors"), ("-13", "2 divisors"), ("1", "1 divisor")])
@@ -157,7 +157,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     #expect(entry.input == "sqrt(8) + 1/3")
     #expect(entry.text == model.recent.first?.text)
     #expect(entry.approximate)   // Recent keeps what was shown: the Decimal form
-    #expect(entry.text == "3.1617605")
+    #expect(entry.text == "3.1617604581")
 
     reopened.keepRecent = false
     let off = barWithTestEditor(recentFile: file)

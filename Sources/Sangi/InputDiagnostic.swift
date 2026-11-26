@@ -35,7 +35,7 @@ struct InputDiagnostic: Equatable, Sendable {
     }
 
     static func check(_ input: String, cuts: [Range<String.Index>], hasAns: Bool,
-                      arity: (String) -> Int?) -> Self? {
+                      arity: (String) -> Int?, math: MathOptions = MathOptions()) -> Self? {
         let source = Reading.trimmed(input[..<(cuts.first?.lowerBound ?? input.endIndex)])
         let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         if let definition = source.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^()]*\)\s*=(?!=)/),
@@ -184,7 +184,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("Add a unit to \(m.2)", in: input, on: m.2.indicesRange, replacing: m.2.indicesRange, with: replacement)
         }
         if let syntax = callIssue(in: input, tokens: tokens.map { $0.0 }, source: source, arity: arity) { return syntax }
-        if let m = source.wholeMatch(of: /((?:sin|cos|tan|sec|csc|cot)\s+([+−-]?\d+)(?:\.0+)?)/.ignoresCase()),
+        if !math.degrees, let m = source.wholeMatch(of: /((?:sin|cos|tan|sec|csc|cot)\s+([+−-]?\d+)(?:\.0+)?)/.ignoresCase()),
            let n = Int(m.2.replacingOccurrences(of: "−", with: "-")), n != 0, n.isMultiple(of: 15) {
             return issue("In radians", in: input, replacing: m.range, with: "\(m.1)°", error: false)
         }
@@ -192,7 +192,7 @@ struct InputDiagnostic: Equatable, Sendable {
            let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
             return issue("Read % as mod", in: input, replacing: m.range, with: "\(m.1)% of \(m.2)", error: false)
         }
-        if let m = source.firstMatch(of: /([\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
+        if !math.caretIsXOR, let m = source.firstMatch(of: /([\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
             let suffix = m.3 == "i" ? "i" : "π"
             return issue("Read as (\(m.1)^\(m.2))\(suffix)", in: input,
                          replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))", error: false)
@@ -201,6 +201,41 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("`\(source)` needs a value", in: input, on: source.indicesRange)
         }
         return nil
+    }
+
+    /// Keep units and function application available while requiring an operator between arithmetic operands.
+    static func implicitMultiplication(in expression: String, typed: String, variables: Set<String>,
+                                       isFunction: (String) -> Bool, valueKind: (String) -> Int32) -> Self? {
+        func missingSign(on range: Range<String.Index>) -> Self {
+            issue("Use * for multiplication", in: typed, on: expression == typed ? range : nil)
+        }
+        let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        let keywords: Set<String> = ["to", "in", "as", "into", "mod", "xor", "and", "or", "nand", "nor"]
+        func isUnit(_ word: String) -> Bool { !variables.contains(word) && valueKind(word) == 1 }
+        func isName(_ word: String) -> Bool {
+            guard word.wholeMatch(of: Reading.name) != nil, !keywords.contains(word.lowercased()) else { return false }
+            return word.count == 1 || variables.contains(word) || valueKind(word) == 2 || isFunction(word)
+        }
+        func isNumber(_ word: String) -> Bool { word.first?.isNumber == true || word.hasPrefix(".") && word.count > 1 }
+        var matrixDepth = 0
+        for (leftToken, rightToken) in zip(tokens, tokens.dropFirst()) {
+            let left = String(leftToken.0), right = String(rightToken.0)
+            if left == "[" { matrixDepth += 1 }
+            if left == "]" { matrixDepth = max(0, matrixDepth - 1) }
+            if matrixDepth > 0, leftToken.range.upperBound != rightToken.range.lowerBound { continue }
+            if left == "%", isNumber(right) { continue }
+            let leftOperand = isNumber(left) || isName(left) || [")", "]", "!", "%", "°"].contains(left)
+            let rightOperand = isNumber(right) || isName(right) || ["(", "[", "√"].contains(right)
+            if leftOperand && rightOperand, !isUnit(right), !isUnit(left), !isFunction(left) {
+                return missingSign(on: leftToken.range.upperBound..<rightToken.range.upperBound)
+            }
+        }
+        let combined = tokens.first { token in
+            let word = String(token.0)
+            return word.count > 1 && word.allSatisfy { "xyzπei".contains($0) || variables.contains(String($0)) }
+                && !variables.contains(word) && valueKind(word) == 0 && !isFunction(word)
+        }
+        return combined.map { missingSign(on: $0.range) }
     }
 
     private static func callIssue(in input: String, tokens: [Substring], source: Substring,
@@ -325,6 +360,14 @@ struct InputDiagnostic: Equatable, Sendable {
     static func from(_ message: String, in input: String) -> Self? {
         func span(_ part: Substring?) -> Range<String.Index>? {
             part.map { $0.startIndex..<$0.endIndex }
+        }
+        if message == "XOR needs whole numbers" {
+            let carets = input.matches(of: Reading.token).filter { $0.0 == "^" }
+            if let first = carets.first, let last = carets.last {
+                let range = first.range.lowerBound..<last.range.upperBound
+                let replacement = String(input[range]).replacing(Reading.token) { $0.0 == "^" ? "**" : String($0.0) }
+                return issue(message, in: input, on: first.range, replacing: range, with: replacement, example: "**")
+            }
         }
         if let mod = modulus(in: input) {
             if message == "Can't take mod 0" {

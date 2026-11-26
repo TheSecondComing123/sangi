@@ -57,6 +57,63 @@ final class BarModel {
     private var presentedInput: String?
     private var requestedForm = AnswerForm.exact
     private let engine = Engine()
+    private let defaults: UserDefaults?
+
+    var math: MathOptions {
+        didSet {
+            guard math != oldValue else { return }
+            math.save(to: defaults)
+            var previous = oldValue
+            previous.decimalPlaces = math.decimalPlaces
+            if previous != math {
+                clear()
+                lastGood = nil
+                evaluationStatus = nil
+                examples = []
+                libraryExamples = [:]
+                helpExamples = [:]
+                requestedTargetQuery = nil
+                refreshTargets()
+            } else if canKeepGoing { return }
+            evaluate()
+        }
+    }
+
+    var exactCopy: ExactCopy {
+        didSet { defaults?.set(exactCopy.rawValue, forKey: "exactCopy") }
+    }
+    var codeLanguage: CodeLanguage {
+        didSet {
+            guard codeLanguage != oldValue else { return }
+            defaults?.set(codeLanguage.rawValue, forKey: "codeLanguage")
+            if !canKeepGoing { evaluate() }
+        }
+    }
+    var textSize: BarTextSize {
+        didSet { defaults?.set(textSize.rawValue, forKey: "textSize") }
+    }
+    var helpIsOpen = false
+    private(set) var helpExamples: [String: Answer] = [:]
+
+    func loadHelpExamples() async {
+        guard helpExamples.isEmpty else { return }
+        let options = math
+        var examples: [String: Answer] = [:]
+        for source in HelpView.actions {
+            let typed = HelpView.spelling(source, caretIsXOR: options.caretIsXOR)
+            let answer = await engine.evaluate(typed, math: options)
+            guard !Task.isCancelled else { return }
+            if let form = answer.typed, form != .exact {
+                examples[source] = await engine.evaluate(typed, form: form, math: options)
+            } else {
+                examples[source] = answer
+            }
+            guard !Task.isCancelled else { return }
+        }
+        if options == math { helpExamples = examples }
+    }
+
+    private var shownLanguage: CodeLanguage { exact?.codeLanguage ?? codeLanguage }
     private var evaluation: Task<Void, Never>?
     private var progress: Task<Void, Never>?
     private var copyReset: Task<Void, Never>?
@@ -108,8 +165,13 @@ final class BarModel {
         var entries: [RecentEntry] = []
     }
 
-    init(recentFile: URL? = nil) {
+    init(recentFile: URL? = nil, defaults: UserDefaults? = nil) {
         self.recentFile = recentFile
+        self.defaults = defaults
+        math = MathOptions(defaults: defaults)
+        exactCopy = defaults?.string(forKey: "exactCopy").flatMap(ExactCopy.init(rawValue:)) ?? .plain
+        codeLanguage = defaults?.string(forKey: "codeLanguage").flatMap(CodeLanguage.init(rawValue:)) ?? .python
+        textSize = defaults.flatMap { BarTextSize(rawValue: $0.integer(forKey: "textSize")) } ?? .standard
         guard let recentFile else { return }
         do {
             history = try JSONDecoder().decode(History.self, from: Data(contentsOf: recentFile))
@@ -236,7 +298,8 @@ final class BarModel {
             }
         }
         guard argumentHint == nil else { return false }
-        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) || Reading.openMatrix(input) { return true }
+        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) || Reading.openMatrix(input)
+            || Reading.isBareDerivative(Reading.assignment(in: input)?.source ?? input) { return true }
         guard let completion, let row = highlighted(in: completionRows), suggestionEdit(row) != nil else { return false }
         if case .unit(let prefix) = completion {
             guard !prefix.isEmpty else { return false }
@@ -284,15 +347,16 @@ final class BarModel {
         unitTargets = []
         guard let query else { return }
         targetRequest = Task {
-            let rows = await query.targets(using: engine)
+            let rows = await query.targets(using: engine, math: math)
             if !Task.isCancelled { unitTargets = rows }
         }
     }
 
     func loadExample(_ expression: String) async {
         guard libraryExamples[expression] == nil else { return }
-        let answer = await engine.evaluate(expression)
-        if !Task.isCancelled, !answer.stopped { libraryExamples[expression] = answer }
+        let options = math
+        let answer = await engine.evaluate(expression, math: options)
+        if !Task.isCancelled, !answer.stopped, options == math { libraryExamples[expression] = answer }
     }
 
     func moveSuggestion(by step: Int) -> Bool {
@@ -331,9 +395,12 @@ final class BarModel {
     func loadExamples() async {
         guard recent.isEmpty, examples.isEmpty else { return }
         var rows: [RecentEntry] = []
-        for expression in ["sqrt(8) + 1/3", "2^200", "factor(360)", "5 km/h to m/s", "isprime(10^9 + 7)"] {
-            let answer = await engine.evaluate(expression, form: expression == "2^200" ? .scientific : .exact)
-            guard !Task.isCancelled else { return }
+        let options = math
+        let power = options.caretIsXOR ? "**" : "^"
+        let long = "2" + power + "200"
+        for expression in ["sqrt(8) + 1/3", long, "factor(360)", "5 km/h to m/s", "isprime(10" + power + "9 + 7)"] {
+            let answer = await engine.evaluate(expression, form: expression == long ? .scientific : .exact, math: options)
+            guard !Task.isCancelled, options == math else { return }
             rows.append(RecentEntry(expression, answer))
         }
         if examples.isEmpty { examples = rows }
@@ -418,7 +485,7 @@ final class BarModel {
     var isFactoring: Bool { requestedForm == .factors || Reading(input).factor }
 
     /// The forms on offer, with a fixed order per kind and an eligible requested form appended.
-    private static func forms(for exact: Answer) -> [AnswerForm] {
+    private static func forms(for exact: Answer, code: String?) -> [AnswerForm] {
         if case .plot = exact.tree { return [] }
         var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
         if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
@@ -426,7 +493,7 @@ final class BarModel {
         if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
-        if exact.isQuantity || exact.tree?.python == nil { forms.removeAll { $0 == .code } }
+        if exact.isQuantity || code == nil { forms.removeAll { $0 == .code } }
         if exact.approximate, exact.note != nil {
             forms.removeAll { $0 == .exact }
         } else if !exact.hasDecimal && exact.typed != .decimal {
@@ -449,9 +516,9 @@ final class BarModel {
     /// The one quiet fact on the right of the forms line.
     var note: String? {
         if answerTooLarge != nil { return nil }
-        if !shownForm.isCode, let note = exact?.note { return MathView.grouped(note) }
+        if !shownForm.isCode, let note = exact?.note { return MathView.grouped(lastGood?.answer.note ?? note) }
         return switch shownForm {
-        case .code: "in Python"
+        case .code: "in \(shownLanguage.rawValue)"
         case .exact:
             if let digits = exact?.decimalDigitCount, digits >= 16 { MathView.grouped("\(digits)") + " digits" } else { nil }
         case .factors:
@@ -490,6 +557,7 @@ final class BarModel {
         progress?.cancel()
         checkpoint = nil
         let typed = input
+        let options = math
         let expression = pendingConversionSource ?? typed
         let assignment = Reading.assignment(in: expression)
         let source = assignment?.source ?? expression
@@ -536,7 +604,7 @@ final class BarModel {
                 exact = Answer(text: "", isError: true, message: "ans is reserved for the last result")
             } else {
                 exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name,
-                                              diagnosticInput: typed, canonical: true, resuming: resuming)
+                                              diagnosticInput: typed, canonical: true, resuming: resuming, math: options)
             }
             guard !Task.isCancelled, input == typed else { return }
             if exact.stopped { return halt(exact, source: expression) }
@@ -553,8 +621,7 @@ final class BarModel {
                 return await say(next, diagnostic)
             }
             if let assignment, expression == typed, expression != presentedInput {
-                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact,
-                                                   using: engine)
+                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact, using: engine, math: options)
                 guard !Task.isCancelled, input == typed else { return }
                 guard let updated else {
                     submitWhenEvaluated = false
@@ -569,13 +636,15 @@ final class BarModel {
                 else if typedForm == requestedForm { requestedForm = .exact }
                 typedForm = exact.typed
             }
-            let available = Self.forms(for: exact)
+            let language = exact.codeLanguage ?? codeLanguage
+            let code = exact.tree?.code(language)
+            let available = Self.forms(for: exact, code: code)
             let selected = available.contains(requestedForm) ? requestedForm : available.first ?? .exact
             if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
                 case .scientific: "Scientific needs a real number"
-                case .code: "This answer has no Python form"
+                case .code: "This answer has no \(language.rawValue) form"
                 case .latex: "This answer has no LaTeX form"
                 case .hex where !plainNumber, .binary where !plainNumber:
                     "\(requestedForm.title) needs a plain number"
@@ -587,18 +656,22 @@ final class BarModel {
             var shown = exact
             switch selected {
             case .exact: break
-            case .decimal where !exact.hasDecimal: break
+            case .decimal where !exact.hasDecimal && !exact.approximate: break
             case .latex: shown = Answer(text: exact.tree?.latex ?? exact.text, approximate: exact.approximate)
-            case .code: shown = Answer(text: exact.tree?.python ?? exact.text, approximate: exact.approximate)
+            case .code: shown = Answer(text: code ?? exact.text, approximate: exact.approximate)
             case let other:
                 var formSource = source
                 // Keep the value the user saw, including a sample from rand().
+                var formBindings = bindings
                 if case .number(let numeral)? = exact.tree {
-                    if other == .decimal && exact.approximate { break }
+                    if other == .decimal, exact.approximate, exact.note == nil, let value = exact.value {
+                        formSource = "sangiDecimalValue"
+                        formBindings = [formSource: value]
+                    }
                     if (exact.isInteger || other == .scientific && exact.approximate), other != .base { formSource = numeral }
                 }
-                shown = await engine.evaluate(formSource, form: other, bindings: bindings, captureValue: other == .factors,
-                                              diagnosticInput: typed, resuming: resuming)
+                shown = await engine.evaluate(formSource, form: other, bindings: formBindings, captureValue: other == .factors,
+                                              diagnosticInput: typed, resuming: resuming, math: options)
                 guard !Task.isCancelled, input == typed else { return }
                 if shown.stopped { return halt(shown, source: expression) }
                 if let message = shown.message, let status = Status.from(message, isError: shown.isError, input: typed) {
@@ -711,7 +784,8 @@ final class BarModel {
 
     /// Esc steps down from a choice to the input to the panel.
     func escape(close: () -> Void) {
-        if highlightedSuggestion != nil || argumentHint != nil {
+        if helpIsOpen { helpIsOpen = false }
+        else if highlightedSuggestion != nil || argumentHint != nil {
             dismissSuggestions()
             if exact == nil { evaluate() }
         }
@@ -772,9 +846,12 @@ final class BarModel {
         return pasteboard.setString(text, forType: .string)
     }
 
+    var canCopy: Bool { plot == nil && !isUnfinished && input == presentedInput && !answer.isEmpty }
+
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
-        guard plot == nil, !isUnfinished, input == presentedInput, !answer.isEmpty else { return nil }
+        guard canCopy else { return nil }
+        if shownForm == .exact, !answer.hasPrefix("\"") { return tree?.exactCopy(exactCopy) ?? answer }
         guard shownForm == .decimal else { return answer }
         return answer.replacing(/¯([0-9]+)/) { "(\($0.1))" }
     }

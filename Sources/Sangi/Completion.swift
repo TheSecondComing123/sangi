@@ -101,12 +101,12 @@ enum Completion: Equatable {
         UnitChoice.choices.filter { $0.symbol.hasPrefix(prefix) }
     }
 
-    func targets(using engine: Engine) async -> [Suggestion] {
+    func targets(using engine: Engine, math: MathOptions = MathOptions()) async -> [Suggestion] {
         guard case .target(let source, _) = self else { return [] }
         var matches: [Suggestion] = []
         for unit in unitMatches {
             if source.hasSuffix(" " + unit.symbol) { continue }
-            let answer = await engine.evaluate("\(source) to \(unit.symbol)", unitPreview: true)
+            let answer = await engine.evaluate("\(source) to \(unit.symbol)", unitPreview: true, math: math)
             if answer.stopped || Task.isCancelled { return [] }
             if !answer.isError, !answer.text.isEmpty {
                 matches.append(.unit(unit, answer))

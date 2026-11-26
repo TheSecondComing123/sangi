@@ -2,6 +2,7 @@
 import AppKit
 import Carbon
 import CryptoKit
+import SwiftUI
 
 /// Runs before SwiftUI's app entry point, so there is no status item or global shortcut.
 @MainActor
@@ -110,6 +111,11 @@ final class E2E {
                         _ = content.fittingSize
                         return self.mismatches(expected).isEmpty
                     } otherwise: { self.mismatches(expected).joined(separator: "; ") }
+                case ("setting", let change as [String: Any]) where change.count == 1:
+                    try changeSetting(change.first!)
+                case ("snapWindow", let name as String):
+                    guard snapshots.insert(name).inserted else { throw Failure("duplicate snapshot \(name)") }
+                    try await snapshotWindow(name, to: output.appending(path: "\(name).png"))
                 case ("snap", let name as String):
                     guard name.wholeMatch(of: #/(review\/)?[a-z0-9][a-z0-9-]*/#) != nil, snapshots.insert(name).inserted else {
                         throw Failure("invalid or duplicate snapshot name \(name)")
@@ -123,6 +129,62 @@ final class E2E {
                 throw Failure("step \(index + 1) \(Self.json(step)): \(error)")
             }
         }
+    }
+
+    private func changeSetting(_ change: (key: String, value: Any)) throws {
+        switch (change.key, change.value) {
+        case ("degrees", let value as Bool): model.math.degrees = value
+        case ("decimalPlaces", let value as Int) where MathOptions.decimalRange.contains(value): model.math.decimalPlaces = value
+        case ("caretIsXOR", let value as Bool): model.math.caretIsXOR = value
+        case ("implicitMultiplication", let value as Bool): model.math.implicitMultiplication = value
+        case ("exactCopy", let value as String) where ExactCopy(rawValue: value) != nil: model.exactCopy = ExactCopy(rawValue: value)!
+        case ("codeLanguage", let value as String) where CodeLanguage(rawValue: value) != nil: model.codeLanguage = CodeLanguage(rawValue: value)!
+        case ("textSize", let value as Int) where BarTextSize(rawValue: value) != nil: model.textSize = BarTextSize(rawValue: value)!
+        case ("keepRecent", let value as Bool): model.keepRecent = value
+        case ("clearRecent", true as Bool): model.clearRecent()
+        default: throw Failure("invalid setting \(change.key)")
+        }
+    }
+
+    private func snapshotWindow(_ name: String, to url: URL) async throws {
+        let defaults = UserDefaults(suiteName: "Sangi.e2e.\(UUID())")!
+        let delegate = AppDelegate(defaults: defaults) { _ in false }
+        let conflict = OpenShortcut(keyCode: UInt16(kVK_Space), modifiers: NSEvent.ModifierFlags.control.rawValue, character: " ")
+        let view: AnyView
+        if name == "first-launch" {
+            delegate.shortcutWarning = OpenShortcut.standard.registrationWarning
+            view = AnyView(FirstLaunchView(delegate: delegate, start: { _ in }))
+        } else {
+            let paneName = switch name {
+            case "shortcut": "General"
+            case "appearance-200": "Appearance"
+            default: name.capitalized
+            }
+            guard let pane = SangiSettingsView.Pane(rawValue: paneName) else { throw Failure("unknown window \(name)") }
+            if name == "shortcut" { delegate.shortcutWarning = conflict.systemWarning(keeping: delegate.shortcut) }
+            // AppKit's off-screen bitmap omits the native tab strip's composited control.
+            view = AnyView(SangiSettingsView(model: model, delegate: delegate).paneForm(pane))
+        }
+        let host = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: host)
+        if name == "first-launch" {
+            window.styleMask = [.titled, .fullSizeContentView]
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+        } else {
+            window.styleMask = [.titled, .closable]
+            window.title = name.hasPrefix("appearance") ? "Appearance" : name == "shortcut" ? "General" : name.capitalized
+        }
+        window.isReleasedWhenClosed = false
+        window.appearance = panel.appearance
+        window.alphaValue = 0
+        window.setContentSize(host.view.fittingSize)
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(175))
+        guard !NSApp.isActive, !window.isKeyWindow else { throw Failure("snapshot window took system focus") }
+        try snapshot(window.contentView?.superview ?? host.view, to: url)
     }
 
     private func withUndoGroup(if enabled: Bool, _ send: () throws -> Void) rethrows {
@@ -198,7 +260,7 @@ final class E2E {
 
     private func press(_ key: String) throws {
         let special: [String: (String, Int, NSEvent.ModifierFlags)] = [
-            "esc": ("\u{1B}", kVK_Escape, []), "tab": ("\t", kVK_Tab, []),
+            "esc": ("\u{1B}", kVK_Escape, []), "cmd-?": ("?", kVK_ANSI_Slash, [.command, .shift]), "tab": ("\t", kVK_Tab, []),
             "shift-tab": ("\u{19}", kVK_Tab, .shift), "return": ("\r", kVK_Return, []),
             "delete": ("\u{7F}", kVK_Delete, []), "cmd-delete": ("\u{7F}", kVK_Delete, .command),
             "up": ("\u{F700}", kVK_UpArrow, .numericPad), "down": ("\u{F701}", kVK_DownArrow, .numericPad),
@@ -283,7 +345,8 @@ final class E2E {
             "curves": model.plot?.count ?? 0,
             "canKeepGoing": model.canKeepGoing,
             "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
-            "visible": panel.isVisible, "copied": model.copied,
+            "visible": panel.isVisible, "copied": model.copied, "help": model.helpIsOpen, "helpExamples": model.helpExamples.values.filter { $0.tree != nil }.count,
+            "textSize": model.textSize.rawValue, "barWidth": panel.contentView?.bounds.width ?? 0,
             "unfinished": model.isUnfinished,
             "note": model.note.map { $0 as Any } ?? NSNull(), "approximate": model.approximate,
             "digits": model.answer.count,

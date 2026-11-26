@@ -19,7 +19,7 @@ struct SessionScope: Sendable {
     }
 
     /// Recalculate affected definitions in dependency order. Publish the whole update on Return.
-    func updating(_ name: String, source: String, answer: Answer, using engine: Engine) async -> [Definition]? {
+    func updating(_ name: String, source: String, answer: Answer, using engine: Engine, math: MathOptions) async -> [Definition]? {
         let prior = bindings
         var references = Reading.names(in: source).subtracting(prior.keys).union(answer.references)
         if Reading.usesLeadingOperator(source) { references.insert("ans") }
@@ -48,7 +48,7 @@ struct SessionScope: Sendable {
             var values = Self.values(updated)
             values[item.name] = nil
             values.merge(item.fixed) { _, fixed in fixed }
-            let result = await engine.evaluate(item.source, bindings: values, captureValue: true)
+            let result = await engine.evaluate(item.source, bindings: values, captureValue: true, math: math)
             guard !Task.isCancelled, result.value != nil,
                   result.message.flatMap({ Status.from($0, isError: result.isError) })?.isError != true else { return nil }
             item.answer = result

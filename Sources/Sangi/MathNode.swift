@@ -1,7 +1,7 @@
 import Foundation
 
-struct PlotSeries: Codable, Sendable {
-    struct Point: Codable, Sendable {
+struct PlotSeries: Codable, Equatable, Sendable {
+    struct Point: Codable, Equatable, Sendable {
         let x: Double
         let y: Double
     }
@@ -24,7 +24,7 @@ struct PlotSeries: Codable, Sendable {
 }
 
 /// An answer's display structure, decoded from the engine's JSON.
-indirect enum MathNode: Codable, Sendable {
+indirect enum MathNode: Codable, Equatable, Sendable {
     case number(String)
     case variable(String)
     case unit(String)
@@ -83,7 +83,7 @@ indirect enum MathNode: Codable, Sendable {
     }
     var isAtom: Bool {
         switch self {
-        case .number(let v): !v.hasPrefix("−") && !v.contains("/")
+        case .number(let v): !v.hasPrefix("−") && !v.hasPrefix("-") && !v.contains("/") && !v.contains("∕")
         case .variable, .unit, .text, .function, .vector, .parens: true
         default: false
         }

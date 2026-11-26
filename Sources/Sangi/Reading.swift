@@ -6,9 +6,14 @@ import Foundation
 struct Reading: Equatable {
     static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
-    static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring, Substring?)> {
-        /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?/
+    static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring?, Substring?)> {
+        /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?)?/
     }
+    static func isBareDerivative(_ source: String) -> Bool {
+        source.trimmingCharacters(in: .whitespacesAndNewlines)
+            .wholeMatch(of: derivative).map { $0.4 == nil } == true
+    }
+
     static var integralBounds: Regex<(Substring, Substring, Substring, Substring)> {
         /^(?:∫\s*|(?:int|integral|integrate)\s+)(\S+?)\s*\.\.\s*(\S+)\s+(.+)/.ignoresCase()
     }
@@ -56,6 +61,8 @@ struct Reading: Equatable {
     var factor = false            // factor the whole line: 2³ · 3² · 5
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
+    var codeLanguage: CodeLanguage?
+    var validateXOR = false
     var missingModulus = false
     var logReading: String?
     var diagnostic: InputDiagnostic?
@@ -329,17 +336,18 @@ struct Reading: Equatable {
     }
 
     init(_ typed: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
-         arity: (String) -> Int? = { _ in nil }) {
+         arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
+         variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 }) {
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         expression = s
-        if Self.openMatrix(s) { unfinished = true; return }
+        if Self.openMatrix(s) || Self.isBareDerivative(s) { unfinished = true; return }
         if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
            s.firstMatch(of: /->|→|\bas\b/) != nil {
             diagnostic = .issue("Write limit(f, x, a)", in: typed)
             return
         }
         let cuts = Self.conversions(in: typed, isFunction: isFunction)
-        if let issue = InputDiagnostic.check(typed, cuts: cuts, hasAns: hasAns, arity: arity) {
+        if let issue = InputDiagnostic.check(typed, cuts: cuts, hasAns: hasAns, arity: arity, math: math) {
             diagnostic = issue
             if issue.isError { return }
         }
@@ -355,6 +363,7 @@ struct Reading: Equatable {
                 let key = word.lowercased()
                 if let target = Self.targets[key] {
                     form = target ?? .factors
+                    codeLanguage = key == "python" ? .python : nil
                     if target == nil { factorsTarget = word } else { otherForm = word }
                     baseTitle = nil
                 } else if Self.expansionNames.contains(key) {
@@ -455,11 +464,11 @@ struct Reading: Equatable {
             if name.hasPrefix("factor") { factor = true }
             else if name == "expand" { expand = true }
             else if name == "solve" { solving = true }
-        } else if let derivative = s.wholeMatch(of: Self.derivative) {
+        } else if let derivative = s.wholeMatch(of: Self.derivative), let operand = derivative.4 {
             let variable = derivative.2 ?? derivative.3 ?? "x"
             let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
                 .map(String.init).joined() ?? ""
-            s = "diff(\(Self.calculus(derivative.4, variable: variable)), \(Self.calculus(variable, variable: variable)), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
+            s = "diff(\(Self.calculus(operand, variable: variable)), \(Self.calculus(variable, variable: variable)), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
             calculusVariable = String(variable)
         } else if let bounds = s.wholeMatch(of: Self.integralBounds) {
             let (integrand, variable) = Self.differential(bounds.3)
@@ -540,6 +549,15 @@ struct Reading: Equatable {
             calculusVariable = String(m.2)
         }
         if usesCommonLog { logReading = "log₁₀" }
+        validateXOR = math.caretIsXOR && expression.matches(of: Self.token).contains { $0.0 == "^" }
+        if validateXOR {
+            expression = expression.replacing(Self.token) { $0.0 == "^" ? " xor " : String($0.0) }
+        }
+        if !math.implicitMultiplication,
+           let issue = InputDiagnostic.implicitMultiplication(in: expression, typed: typed, variables: variables,
+                                                              isFunction: isFunction, valueKind: valueKind) {
+            diagnostic = issue
+        }
     }
 
     static func spacedArguments(_ source: String, isFunction: (String) -> Bool) -> (name: Substring, values: [Substring])? {

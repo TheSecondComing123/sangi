@@ -8,6 +8,7 @@ struct InputMath: View {
     var variables: Set<String> = []
     var wave: NSRange?
     var compact = false
+    var caretIsXOR = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -31,7 +32,7 @@ struct InputMath: View {
     }
 
     private func render(_ text: String) -> some View {
-        let syntax = InputSyntax(text, logReading: logReading, variables: variables)
+        let syntax = InputSyntax(text, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR)
         return MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true)
     }
 
@@ -70,18 +71,20 @@ struct InputMath: View {
     // Text nodes with these values use the renderer's binary-operator spacing.
     private static let binary = [
         "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "✕": " × ", "⋅": " · ", "mod": " mod ", "to": " to ",
-        "=": " = ", "⊕": " ⊕ "
+        "=": " = ", "⊕": " ⊕ ", "xor": " xor "
     ]
 
-    init(_ source: String, logReading: String? = nil, variables: Set<String> = []) {
+    init(_ source: String, logReading: String? = nil, variables: Set<String> = [], caretIsXOR: Bool = false) {
         guard source.utf16.count <= 512 else { nodes = [.text(source)]; normalized = false; return }
         let read = Reading.numbers(source, display: true).0
-        let tokens = read.matches(of: Reading.token).map { String($0.0) }
+        func tokens(in text: Substring) -> [String] {
+            text.matches(of: Reading.token).map { caretIsXOR && $0.0 == "^" ? "xor" : String($0.0) }
+        }
         func parse(_ text: Substring) -> MathNode {
-            let tokens = text.matches(of: Reading.token).map { String($0.0) }
+            let tokens = tokens(in: text)
             return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices))
         }
-        if let derivative = read.wholeMatch(of: Reading.derivative) {
+        if let derivative = read.wholeMatch(of: Reading.derivative), let operand = derivative.4 {
             let symbol = derivative.3 == nil ? "d" : "∂"
             let variable = String(derivative.2 ?? derivative.3 ?? "x")
             let order = String(derivative.1 ?? "")
@@ -89,13 +92,14 @@ struct InputMath: View {
             let denominator = MathNode.multiply([.function(symbol, []), .variable(variable)])
             let ratio = order.isEmpty ? MathNode.divide(numerator, denominator) : .divide(
                 .multiply([numerator, .text(order)]), .multiply([denominator, .text(order)]))
-            var expression: [MathNode] = [ratio, .text(" "), parse(derivative.4)]
+            var expression: [MathNode] = [ratio, .text(" "), parse(operand)]
             if let at = derivative.5 { expression += [.text(" at "), parse(at)] }
             nodes = expression
         } else if let integral = read.wholeMatch(of: Reading.integralBounds) {
             let (integrand, variable) = Reading.differential(integral.3)
             nodes = [.function("∫", [parse(integral.1), parse(integral.2), parse(integrand), .variable(String(variable))])]
         } else {
+            let tokens = tokens(in: read[...])
             nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
         }
         normalized = source != read

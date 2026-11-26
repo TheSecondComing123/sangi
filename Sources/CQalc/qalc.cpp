@@ -91,6 +91,8 @@ void qalc_cancel(QalcRequest *request) {
     if (request->active) request->active->abort();
 }
 
+static bool compoundUnit(const std::string &word);
+
 int qalc_function_arity(const char *name) {
     MathFunction *function = shared()->getActiveFunction(name);
     if (!function) return -2;
@@ -107,7 +109,7 @@ int qalc_is_function(const char *name) { return qalc_function_arity(name) != -2;
 int qalc_value_kind(const char *name) {
     Calculator *c = shared();
     Variable *variable = c->getActiveVariable(name);
-    if (c->getActiveUnit(name)) return 1;
+    if (compoundUnit(name) || c->getActiveUnit(name)) return 1;
     if (variable && variable->isKnown()) return 2;
     // The name table contains metres, while the parser also recognizes centimetres.
     ParseOptions strict;
@@ -956,12 +958,11 @@ static std::string domainFailure(const MathStructure &m) {
     return {};
 }
 
-static double sample(const MathStructure &expression, const MathStructure &variable, double x) {
+static double sample(const MathStructure &expression, const MathStructure &variable, double x, EvaluationOptions eo) {
     Number point;
     point.setFloat(x);
     MathStructure value(expression);
     value.replace(variable, MathStructure(point));
-    EvaluationOptions eo;
     eo.approximation = APPROXIMATION_APPROXIMATE;
     eo.allow_complex = false;
     value.eval(eo);
@@ -972,9 +973,9 @@ static double sample(const MathStructure &expression, const MathStructure &varia
 static constexpr int rootRange = 20;
 
 static MathStructure numericRoots(Calculator *c, const MathStructure &equation, const MathStructure &variable,
-                                  bool &identity) {
+                                  bool &identity, const EvaluationOptions &eo) {
     auto residual = [&](double x) {
-        return sample(equation[0], variable, x) - sample(equation[1], variable, x);
+        return sample(equation[0], variable, x, eo) - sample(equation[1], variable, x, eo);
     };
     MathStructure roots;
     roots.clearVector();
@@ -1090,7 +1091,7 @@ static bool numericIntegral(Calculator *c, const MathStructure &call, const Eval
             if (x == lo) x = std::nextafter(lo, hi);
             if (x == hi) x = std::nextafter(hi, lo);
         }
-        return scale * sample(call[0], variable, x);
+        return scale * sample(call[0], variable, x, eo);
     };
     // Five-point Gauss–Legendre panels stay away from singular endpoints.
     auto panel = [&](double left, double right) {
@@ -1123,13 +1124,13 @@ static bool numericIntegral(Calculator *c, const MathStructure &call, const Eval
     return true;
 }
 
-static std::string plot(Calculator *c, const MathStructure &parsed, const PrintOptions &po) {
+static std::string plot(Calculator *c, const MathStructure &parsed, const PrintOptions &po, const EvaluationOptions &eo) {
     if (parsed.isUndefined() || (parsed.isVector() && !parsed.size())) return {};
     const MathStructure x(c->getActiveVariable("x"));
     std::string json = "[\"plot\"";
     for (size_t i = 0; i < (parsed.isVector() ? parsed.size() : 1) && !c->aborted(); ++i) {
         const auto &expression = parsed.isVector() ? parsed[i] : parsed;
-        auto value = [&](double t) { return sample(expression, x, t); };
+        auto value = [&](double t) { return sample(expression, x, t, eo); };
         bool connected = false, has_curve = false;
         json += ",[";
         quote(json, expression.print(po));
@@ -1229,7 +1230,31 @@ static bool compositeBinomialModulus(Calculator *c, const MathStructure &parsed,
     return c->getFunctionById(FUNCTION_ID_IS_PRIME)->calculate(args, eo).isZero();
 }
 
-static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int *flags, int *decimal_digits,
+// A calculation may simplify an XOR away before printing it (for example 0 * (x xor 2)).
+static bool invalidXOR(const MathStructure &parsed, const EvaluationOptions &eo) {
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        if (invalidXOR(parsed[i], eo)) return true;
+        if (parsed.type() == STRUCT_BITWISE_XOR && !parsed[i].representsInteger()) {
+            MathStructure operand(parsed[i]);
+            operand.eval(eo);
+            if (!operand.isInteger()) return true;
+        }
+    }
+    return false;
+}
+
+static bool roundsToZero(const MathStructure &value, const Number &half_step) {
+    if (value.isNumber()) {
+        Number magnitude(value.number());
+        return !magnitude.isZero() && magnitude.abs() && magnitude.isLessThanOrEqualTo(half_step);
+    }
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (roundsToZero(value[i], half_step)) return true;
+    }
+    return false;
+}
+
+static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous) {
     auto fail = [&](const std::string &reason) -> char * {
@@ -1245,9 +1270,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
+    EvaluationOptions eo;
+    if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
+    const bool validate_xor = form & 8192;
     form &= 15;
 
-    EvaluationOptions eo;
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
     PrintOptions po;
     po.use_unicode_signs = true;
@@ -1273,7 +1300,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     c->beginTemporaryStopMessages();
     c->parse(&parsed, from, eo.parse_options);
     if (plotting) {
-        const auto graph = plot(c, parsed, po);
+        if (validate_xor && invalidXOR(parsed, eo)) {
+            c->endTemporaryStopMessages(false);
+            return c->aborted() ? nullptr : fail("XOR needs whole numbers");
+        }
+        const auto graph = plot(c, parsed, po, eo);
         c->endTemporaryStopMessages(false);
         if (c->aborted()) return nullptr;
         if (graph.empty()) return fail("Couldn't plot a real-valued curve");
@@ -1405,6 +1436,13 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             return fail(operand + " has no inverse mod " + (*call)[call->size() - 1].print(po));
         }
     }
+    if (validate_xor) {
+        c->beginTemporaryStopMessages();
+        const bool invalid = result.containsType(STRUCT_BITWISE_XOR) || invalidXOR(parsed, eo);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (invalid) return fail("XOR needs whole numbers");
+    }
     if (isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 && parsed[0].isComparison()
         && parsed[0].comparisonType() == COMPARISON_EQUALS) {
         const auto &variable = parsed[1];
@@ -1438,7 +1476,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (result.containsUnknowns() && (isCall(result, FUNCTION_ID_SOLVE) || result.isComparison())) {
             c->beginTemporaryStopMessages();
             bool identity = false;
-            result = numericRoots(c, parsed[0], variable, identity);
+            result = numericRoots(c, parsed[0], variable, identity, eo);
             c->endTemporaryStopMessages(false);
             if (c->aborted()) return nullptr;
             if (identity) {
@@ -1800,8 +1838,23 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             result.eval(eo);
         }
         po.base = BASE_DECIMAL;
+        const bool scientific = roundsToZero(result, Number(1, 2, -max_decimals));
+        po.max_decimals = scientific ? std::max(0, max_decimals - 1) : max_decimals;
+        if (scientific) po.min_exp = EXP_PURE;
         po.number_fraction_format = FRACTION_DECIMAL;
         po.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
+        // Keep a repeating period when it fits within the requested places.
+        if (!scientific && result.isNumber() && result.number().isRational() && !result.isInteger()) {
+            PrintOptions repeating = po;
+            repeating.use_max_decimals = false;
+            const std::string decimal = result.number().print(repeating);
+            const auto point = decimal.find('.');
+            const auto repeat = decimal.find("¯");
+            if (point != std::string::npos && repeat != std::string::npos && point < repeat
+                && decimal.size() - point - 1 - strlen("¯") <= static_cast<size_t>(max_decimals)) {
+                po.use_max_decimals = false;
+            }
+        }
     } else if (form == 2 || form == 3) {
         po.base = form == 2 ? BASE_HEXADECIMAL : BASE_BINARY;
         po.base_display = BASE_DISPLAY_NORMAL;   // 0x168, 1 0110 1000
@@ -1929,7 +1982,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
-char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
+char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                 char **tree, char **message, char **note, QalcValue **value) {
     *flags = 8;
     if (tree) *tree = nullptr;
@@ -1952,7 +2005,10 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int *fla
         temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false));
         approximate_binding |= bound->exact.isApproximate();
     }
-    char *answer = evaluate(c, *request, expression, form, flags, decimal_digits, tree, message, note, value, approximate_binding, request->previous);
+    const int precision = c->getPrecision();
+    if ((form & 15) == 1) c->setPrecision(std::max(precision, max_decimals + 12));
+    char *answer = evaluate(c, *request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value, approximate_binding, request->previous);
+    if (c->getPrecision() != precision) c->setPrecision(precision);
     for (Variable *variable : temporary) {
         if (variable) variable->destroy();
     }

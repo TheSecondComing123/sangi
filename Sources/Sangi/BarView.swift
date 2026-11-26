@@ -16,30 +16,34 @@ struct BarView: View {
         let hint = model.argumentHint
         let showResult = !model.isUnfinished
         VStack(alignment: .leading, spacing: 0) {
-            inputRow(showResult: showResult)
-            if showResult {
-                if let curves = model.plot {
-                    MathView.Plot(curves: curves)
-                } else if isLong && !model.answer.isEmpty { longRow }
-                if let status = model.status { statusLine(status) }
-                if !model.forms.isEmpty { formsLine }
-            }
-            if !model.variables.isEmpty { scopeLine }
-            if Reading.openMatrix(model.input) {
-                let semicolon = Text(";").font(Theme.mono(Theme.hintSize))
-                let bracket = Text("]").font(Theme.mono(Theme.hintSize))
-                Text("space or comma between entries · \(semicolon) new row · \(bracket) to finish")
-                    .font(.system(size: Theme.hintSize))
-                    .foregroundStyle(Theme.ink3)
-                    .frame(minHeight: Theme.hit)
-                    .padding(.leading, Theme.textColumn)
-                    .padding(.bottom, Theme.rowInset)
-            } else if let hint {
-                argumentHint(hint)
-            } else if !suggestions.isEmpty {
-                suggestionList(suggestions)
-            } else if model.input.isEmpty {
-                recentList
+            inputRow(showResult: showResult && !model.helpIsOpen)
+            if model.helpIsOpen {
+                HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
+            } else {
+                if showResult {
+                    if let curves = model.plot {
+                        MathView.Plot(curves: curves)
+                    } else if isLong && !model.answer.isEmpty { longRow }
+                    if let status = model.status { statusLine(status) }
+                    if !model.forms.isEmpty { formsLine }
+                }
+                if !model.variables.isEmpty { scopeLine }
+                if Reading.openMatrix(model.input) {
+                    let semicolon = Text(";").font(Theme.mono(hintSize))
+                    let bracket = Text("]").font(Theme.mono(hintSize))
+                    Text("space or comma between entries · \(semicolon) new row · \(bracket) to finish")
+                        .font(.system(size: hintSize))
+                        .foregroundStyle(Theme.ink3)
+                        .frame(minHeight: Theme.hit)
+                        .padding(.leading, Theme.textColumn)
+                        .padding(.bottom, Theme.rowInset)
+                } else if let hint {
+                    argumentHint(hint)
+                } else if !suggestions.isEmpty {
+                    suggestionList(suggestions)
+                } else if model.input.isEmpty {
+                    recentList
+                }
             }
         }
         .frame(width: BarController.width)
@@ -61,7 +65,10 @@ struct BarView: View {
             if let hint { AccessibilityNotification.Announcement("\(hint.entry.name), \(hint.label)").post() }
         }
         .onChange(of: model.highlightedSuggestion?.id) { model.announceSuggestion() }
-        .task(id: model.exampleExpression) {
+        .task(id: model.helpIsOpen ? model.math : nil) {
+            if model.helpIsOpen { await model.loadHelpExamples() }
+        }
+        .task(id: ExampleRequest(expression: model.exampleExpression, math: model.math)) {
             if let expression = model.exampleExpression { await model.loadExample(expression) }
         }
         .task {   // runs on every show: the controller installs a fresh view each time
@@ -70,14 +77,31 @@ struct BarView: View {
             #endif
             focused = true
         }
-        .task(id: model.input.isEmpty && model.recent.isEmpty) {
+        .task(id: ExampleRequest(expression: model.input.isEmpty && model.recent.isEmpty ? "" : nil, math: model.math)) {
             if model.input.isEmpty { await model.loadExamples() }
         }
     }
 
+    private struct ExampleRequest: Equatable {
+        let expression: String?
+        let math: MathOptions
+    }
+
+    private var scale: CGFloat { model.textSize.scale }
+    private var inputSize: CGFloat { Theme.inputSize * scale }
+    private var bodySize: CGFloat { Theme.bodySize * scale }
+    private var buttonSize: CGFloat { Theme.buttonSize * scale }
+    private var formSize: CGFloat { Theme.formSize * scale }
+    private var hintSize: CGFloat { Theme.hintSize * scale }
+    private var relationSize: CGFloat { Theme.relationSize * scale }
+    private var longLine: CGFloat { Theme.longAnswerLine * scale }
+    private var longHeight: CGFloat { min(Theme.longAnswerHeight * scale, 320) }
+    private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
+    private var visibleRecentRows: Int { scale > 1.5 ? 4 : 6 }
+
     /// Wide or tall answers take their own lines under the input.
     private var isLong: Bool {
-        model.answerTooLarge == nil && (answerSize.width > 380 || answerSize.height > Theme.longAnswerHeight)
+        model.answerTooLarge == nil && (answerSize.width > 380 || answerSize.height > longHeight)
     }
 
     private var answerLabel: String {
@@ -96,13 +120,13 @@ struct BarView: View {
         return false
     }
 
-    private var answerFont: Font { model.shownForm.isCode ? Theme.mono(Theme.inputSize) : Theme.math(Theme.answerSize) }
+    private var answerFont: Font { model.shownForm.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
 
     private var answerView: some View {
         Group {
             if model.plot != nil { EmptyView() }
-            else if let summary = model.answerTooLarge { Text(summary).font(.system(size: Theme.bodySize)) }
-            else if let tree = model.tree { MathView(node: tree) }
+            else if let summary = model.answerTooLarge { Text(summary).font(.system(size: bodySize)) }
+            else if let tree = model.tree { MathView(node: tree, size: Theme.answerSize * scale) }
             else { Text(model.answer).font(answerFont) }
         }
         .foregroundStyle(Theme.ink)
@@ -113,9 +137,9 @@ struct BarView: View {
     private var longRow: some View {
         HStack(alignment: .top, spacing: Theme.rowGap) {
             Text(answerOwnsRelation ? "" : model.approximate ? "≈" : "=")
-                .font(Theme.math(Theme.relationSize))
+                .font(Theme.math(relationSize))
                 .foregroundStyle(Theme.fnc)
-                .frame(width: Theme.gutterWidth, height: Theme.longAnswerLine)
+                .frame(width: Theme.gutterWidth, height: longLine)
                 .accessibilityHidden(true)
             Group {
                 if let text = model.longText ?? (model.tree == nil ? model.answer : nil) {
@@ -125,19 +149,19 @@ struct BarView: View {
                             .lineSpacing(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: Theme.longAnswerHeight)
+                    .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ScrollView([.horizontal, .vertical]) { answerView }
                         .defaultScrollAnchor(.topLeading)
-                        .frame(height: min(max(answerSize.height, Theme.longAnswerLine), Theme.longAnswerHeight))
+                        .frame(height: min(max(answerSize.height, longLine), longHeight))
                 }
             }
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(answerLabel)
-            if model.copyText != nil { copyButton.frame(height: Theme.longAnswerLine) }
+            if model.canCopy { copyButton.frame(height: longLine) }
         }
         .padding(.horizontal, Theme.barInset)
         .padding(.bottom, 10)
@@ -157,16 +181,16 @@ struct BarView: View {
                 HStack(spacing: 0) {
                     if !answerOwnsRelation {
                         Text(model.approximate ? "≈" : "=")
-                            .font(Theme.math(Theme.relationSize))
+                            .font(Theme.math(relationSize))
                             .foregroundStyle(Theme.fnc)
-                            .padding(.horizontal, Theme.relationSize * Theme.relationSpace)
+                            .padding(.horizontal, relationSize * Theme.relationSpace)
                     }
                     answerView
                 }
                 .fixedSize()   // the answer never gives way to the text field: = included
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(answerLabel)
-                if model.copyText != nil { copyButton }
+                if model.canCopy { copyButton }
             }
         }
         .frame(minHeight: 46)
@@ -181,13 +205,13 @@ struct BarView: View {
         let source = model.input
         let names = Set(model.variables.map(\.name))
         let candidate = !source.isEmpty && model.isAppending && !model.isComposing
-            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names).hasFormatting)
-        let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(Theme.inputSize)]).width : 0
+            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR).hasFormatting)
+        let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && max(previewWidth, rawWidth) <= fieldWidth && previewWidth > 0
         return TextField("", text: $model.input, selection: $model.inputSelection)
             .accessibilityLabel(Reading.openMatrix(source) ? "Expression, open matrix" : wave == nil ? "Expression" : "Expression, error")
             .textFieldStyle(.plain)
-            .font(Theme.math(Theme.inputSize))
+            .font(Theme.math(inputSize))
             .foregroundStyle(visible ? Color.clear : Theme.ink2)
             .tint(Theme.accent)
             .focused($focused)
@@ -195,23 +219,22 @@ struct BarView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
             .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                 if source.isEmpty {
-                    Text("Type math").font(.system(size: Theme.inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                    Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .leading) {
                 if candidate {
                     HStack(spacing: 0) {
-                        InputMath(source: String(source.dropLast(rawTail.count)), logReading: model.logReading,
-                                  variables: names, wave: wave)
+                        InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading, variables: names, wave: wave, caretIsXOR: model.math.caretIsXOR)
                             .foregroundStyle(Theme.ink2)
                         if !rawTail.isEmpty {
-                            Text(rawTail).font(Theme.math(Theme.inputSize)).foregroundStyle(Theme.ink)
+                            Text(rawTail).font(Theme.math(inputSize)).foregroundStyle(Theme.ink)
                         }
                         if focused {
-                            Rectangle().fill(Theme.accent).frame(width: 2, height: 24).padding(.leading, 2)
+                            Rectangle().fill(Theme.accent).frame(width: 2, height: relationSize).padding(.leading, 2)
                         }
                         if !ghost.isEmpty {
-                            Text(ghost).font(Theme.math(Theme.inputSize)).foregroundStyle(Theme.ink3)
+                            Text(ghost).font(Theme.math(inputSize)).foregroundStyle(Theme.ink3)
                         }
                     }
                     .fixedSize()
@@ -234,7 +257,7 @@ struct BarView: View {
                 if case .recent(let entry) = row {
                     if row.id == firstRecent {
                         Text("Recent")
-                            .font(.system(size: Theme.hintSize, weight: .semibold))
+                            .font(.system(size: hintSize, weight: .semibold))
                             .foregroundStyle(Theme.ink3)
                             .padding(.leading, Theme.textColumn - Theme.recentListInset)
                             .padding(.top, 8)
@@ -248,7 +271,7 @@ struct BarView: View {
                 }
             }
             Text(model.isUnfinished ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
-                .font(.system(size: Theme.hintSize))
+                .font(.system(size: hintSize))
                 .foregroundStyle(Theme.ink3)
                 .frame(minHeight: Theme.hit)
                 .padding(.leading, Theme.textColumn - Theme.recentListInset)
@@ -281,23 +304,23 @@ struct BarView: View {
                     case .library(let entry):
                         signature(entry)
                     case .unit(let unit, _):
-                        Text(unit.symbol).font(Theme.math(Theme.bodySize))
+                        Text(unit.symbol).font(Theme.math(bodySize))
                     case .recent:
                         EmptyView()
                     }
                     if let source, let answer, !answer.isError, !answer.text.isEmpty {
-                        HStack(spacing: Theme.buttonSize * Theme.relationSpace) {
-                            InputMath(source: source, size: Theme.buttonSize, logReading: answer.logReading, compact: true)
+                        HStack(spacing: buttonSize * Theme.relationSpace) {
+                            InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
                             Text(answer.approximate ? "≈" : "=")
-                            previewValue(answer)
+                            previewValue(answer, size: buttonSize)
                         }
-                        .font(Theme.math(Theme.buttonSize))
+                        .font(Theme.math(buttonSize))
                         .foregroundStyle(Theme.ink2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(row.description)
-                    .font(.system(size: Theme.formSize))
+                    .font(.system(size: formSize))
                     .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
             }
             .foregroundStyle(Theme.ink)
@@ -305,7 +328,7 @@ struct BarView: View {
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
-            .frame(minHeight: answer == nil ? Theme.recentRowHeight : Theme.recentRowHeight + 18)
+            .frame(minHeight: answer == nil ? recentHeight : recentHeight + 18)
             .background(Theme.pick.opacity(selected ? 1 : 0), in: .rect(cornerRadius: Theme.recentRowRadius))
             .contentShape(.rect)
         }
@@ -314,7 +337,7 @@ struct BarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func previewValue(_ answer: Answer, size: CGFloat = Theme.buttonSize) -> some View {
+    private func previewValue(_ answer: Answer, size: CGFloat) -> some View {
         let summary = BarModel.largeAnswerSummary(answer.text, digits: answer.decimalDigitCount)
         return ViewThatFits(in: .horizontal) {
             if let summary { Text(summary).font(.system(size: size)) }
@@ -345,7 +368,7 @@ struct BarView: View {
             }
             text += AttributedString(")")
         }
-        return Text(text).font(Theme.math(Theme.bodySize))
+        return Text(text).font(Theme.math(bodySize))
     }
 
     private func argumentHint(_ hint: ArgumentHint) -> some View {
@@ -353,8 +376,8 @@ struct BarView: View {
             signature(hint.entry, active: min(hint.index, hint.entry.arguments.count - 1))
             Spacer()
             if let note = hint.note {
-                let argument = Text(MathView.mathItalic(hint.argument)).font(Theme.math(Theme.formSize))
-                Text("\(argument) \(note)").font(.system(size: Theme.hintSize))
+                let argument = Text(MathView.mathItalic(hint.argument)).font(Theme.math(formSize))
+                Text("\(argument) \(note)").font(.system(size: hintSize))
             }
         }
         .foregroundStyle(Theme.ink3)
@@ -377,7 +400,7 @@ struct BarView: View {
                     Rectangle().fill(Theme.line).frame(height: Theme.hairline)
                     if isHistory {
                         Text("Recent")
-                            .font(.system(size: Theme.hintSize, weight: .semibold))
+                            .font(.system(size: hintSize, weight: .semibold))
                             .foregroundStyle(Theme.ink3)
                             .padding(.leading, Theme.textColumn - Theme.recentListInset)
                             .padding(.top, 8)
@@ -409,14 +432,14 @@ struct BarView: View {
                         .scrollContentBackground(.hidden)
                         .scrollIndicators(.never)
                         .padding(.horizontal, -8)   // cancel the table view's own row inset, so rows sit on the 52 pt line
-                        .frame(height: CGFloat(min(rows.count, 6)) * (Theme.recentRowHeight + separatorHeight) - separatorHeight)
+                        .frame(height: CGFloat(min(rows.count, visibleRecentRows)) * (recentHeight + separatorHeight) - separatorHeight)
                         .accessibilityLabel(isHistory ? "Recent" : "Examples")
                         .onChange(of: chosen) {
                             if let chosen { scroll.scrollTo(chosen) }
                         }
                     }
                     Text(chosen == nil ? "↑↓ choose · ↩ use" : isHistory ? "↩ use · ⌘⌫ remove · esc dismiss" : "↩ use · esc dismiss")
-                        .font(.system(size: Theme.hintSize))
+                        .font(.system(size: hintSize))
                         .foregroundStyle(Theme.ink3)
                         .frame(minHeight: Theme.hit)
                         .padding(.leading, Theme.textColumn - Theme.recentListInset)
@@ -436,26 +459,26 @@ struct BarView: View {
         } label: {
             HStack(spacing: 16) {
                 ViewThatFits(in: .horizontal) {
-                    InputMath(source: row.input, size: Theme.bodySize, logReading: row.logReading, compact: true)
+                    InputMath(source: row.input, size: bodySize, logReading: row.logReading, compact: true)
                     Text(row.input)
                 }
                     .foregroundStyle(selected ? Theme.ink : Theme.ink3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: Theme.bodySize * Theme.relationSpace) {
+                HStack(spacing: bodySize * Theme.relationSpace) {
                     if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
                     ViewThatFits {
-                        if let tree = row.tree { MathView(node: tree, size: Theme.bodySize, inlineFractions: true).fixedSize() }
+                        if let tree = row.tree { MathView(node: tree, size: bodySize, inlineFractions: true).fixedSize() }
                         Text(row.text)
                     }
                 }
                 .foregroundStyle(Theme.ink)
-                .frame(width: BarController.width / 2, height: Theme.recentRowHeight, alignment: .trailing)
+                .frame(width: BarController.width / 2, height: recentHeight, alignment: .trailing)
             }
-            .font(Theme.math(Theme.bodySize))
+            .font(Theme.math(bodySize))
             .lineLimit(1)
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
-            .frame(height: Theme.recentRowHeight)
+            .frame(height: recentHeight)
             .background {
                 if selected { RoundedRectangle(cornerRadius: Theme.recentRowRadius).fill(Theme.pick) }
             }
@@ -484,14 +507,14 @@ struct BarView: View {
                 if model.diagnostic?.fix?.label == "Change to", let mod = InputDiagnostic.modulus(in: model.input) {
                     HStack(spacing: 4) {
                         let operand = model.input[mod.operand].trimmingCharacters(in: .whitespaces)
-                        InputMath(source: operand, size: Theme.bodySize)
+                        InputMath(source: operand, size: bodySize)
                         Text("isn’t prime")
                     }
                 } else {
                     Text(statusText(status))
                 }
             }
-                .font(.system(size: Theme.bodySize))
+                .font(.system(size: bodySize))
                 .foregroundStyle(status.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let fix = model.diagnostic?.fix {
@@ -501,10 +524,10 @@ struct BarView: View {
                 } label: {
                     HStack(spacing: 6) {
                         HStack(spacing: 4) {
-                            Text(fix.label).font(.system(size: Theme.buttonSize))
-                            InputMath(source: fix.example, size: Theme.buttonSize, compact: true)
+                            Text(fix.label).font(.system(size: buttonSize))
+                            InputMath(source: fix.example, size: buttonSize, compact: true)
                         }
-                        Text("⌘↩").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                        Text("⌘↩").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                     }
                     .foregroundStyle(Theme.ink2)
                     .padding(.horizontal, 8)
@@ -524,8 +547,8 @@ struct BarView: View {
                     if continuing { model.applyFix() } else { _ = model.stop() }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(label).font(.system(size: Theme.buttonSize)).foregroundStyle(Theme.ink2)
-                        Text(key).font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                        Text(label).font(.system(size: buttonSize)).foregroundStyle(Theme.ink2)
+                        Text(key).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                     }
                     .padding(.horizontal, 8)
                     .frame(minWidth: Theme.hit, minHeight: Theme.hit)
@@ -550,10 +573,10 @@ struct BarView: View {
                         model.insertVariable(variable.name)
                         focused = true
                     } label: {
-                        HStack(spacing: Theme.bodySize * Theme.relationSpace) {
-                            Text(MathView.mathItalic(variable.name)).font(Theme.math(Theme.bodySize))
-                            Text("=").font(Theme.math(Theme.bodySize))
-                            previewValue(variable.answer, size: Theme.bodySize)
+                        HStack(spacing: bodySize * Theme.relationSpace) {
+                            Text(MathView.mathItalic(variable.name)).font(Theme.math(bodySize))
+                            Text("=").font(Theme.math(bodySize))
+                            previewValue(variable.answer, size: bodySize)
                         }
                         .foregroundStyle(Theme.ink3)
                         .frame(minWidth: Theme.hit, minHeight: Theme.hit)
@@ -585,10 +608,10 @@ struct BarView: View {
                     let on = form == model.shownForm
                     Button { model.select(form) } label: {
                         Text(model.title(for: form))
-                            .font(.system(size: Theme.formSize, weight: on ? .medium : .regular))
+                            .font(.system(size: formSize, weight: on ? .medium : .regular))
                             .foregroundStyle(on ? Theme.ink : Theme.ink3)
                             .padding(.vertical, 4)
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, scale == 1 ? 10 : 6)
                             .background {
                                 if on { RoundedRectangle(cornerRadius: 6).fill(Theme.seg).shadow(color: Theme.segShadow, radius: 1, y: 1) }
                             }
@@ -603,10 +626,10 @@ struct BarView: View {
             .padding(.leading, -12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Answer form")
-            Text("⇥ next").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+            Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if let note = model.note { Text(note).font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3) }
+            if let note = model.note { Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3) }
         }
         .frame(minHeight: Theme.hit)
         .padding(.leading, Theme.textColumn)

@@ -359,7 +359,7 @@ func unitsMismatch(_ input: String) async {
         let exact = await engine.evaluate("1e-20")
         #expect(!exact.text.contains("E") && exact.text.contains("10"))
         let tiny = await engine.evaluate("1e-400 to code")
-        #expect(tiny.tree?.python == #"__import__("fractions").Fraction(1, 10**400)"#)
+        #expect(tiny.tree?.code(.python) == #"__import__("fractions").Fraction(1, 10**400)"#)
         #expect(tiny.tree?.latex.contains("\\times 10^{400}") == true)
         for input in ["1e+", "1e-", "1E", "0x", "2 + 1e+", "1e+ to hex"] {
             let answer = await engine.evaluate(input)

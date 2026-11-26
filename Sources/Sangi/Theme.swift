@@ -23,6 +23,11 @@ enum Theme {
     static let seg = color(0xFFFDF8, 0x5A554D, contrast: (0xFFFDF8, 0x6A645B))                    // the chosen segment
     static let segShadow = color(0x3C2814, 0x000000, alpha: (0.14, 0.4))
 
+    static let settingsPaper = color(0xF3EEE4, 0x262420)
+    static let seal = color(0xC73E3A, 0xD0483E)
+    static let settingsWidth: CGFloat = 620
+    static let welcomeWidth: CGFloat = 480
+
     static let panelRadius: CGFloat = 24
     static let recentRowRadius: CGFloat = 8
     static let recentListInset: CGFloat = 10

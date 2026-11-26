@@ -8,7 +8,7 @@ final class BarController {
     static let shared = BarController()
     static let width: CGFloat = 680
 
-    let model = BarModel(recentFile: URL.applicationSupportDirectory.appending(path: "Sangi/recent.json"))
+    let model = BarModel(recentFile: URL.applicationSupportDirectory.appending(path: "Sangi/recent.json"), defaults: .standard)
     private lazy var panel = BarPanel(model: model)
 
     func toggle() { panel.isVisible ? hide() : show() }
@@ -50,6 +50,7 @@ final class BarPanel: NSPanel {
 
     func installBar() {
         model.dismissRecentSelection()
+        model.helpIsOpen = false
         model.isComposing = false
         model.editField = { [weak self] requestedRange, replacement, beforeEdit in
             guard let self else { return false }
@@ -131,6 +132,9 @@ final class BarPanel: NSPanel {
                 model.escape { orderOut(nil) }
                 return
             }
+            if model.helpIsOpen,
+               (modifiers.isEmpty && [kVK_UpArrow, kVK_DownArrow, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))
+                || event.keyCode == kVK_Tab && modifiers.subtracting(.shift).isEmpty) { return }
             if editor?.isFieldEditor == true {
                 if event.keyCode == kVK_Tab, modifiers.subtracting(.shift).isEmpty {
                     if !model.acceptSuggestion() { _ = model.cycleForm(by: modifiers.contains(.shift) ? -1 : 1) }
@@ -172,10 +176,22 @@ final class BarPanel: NSPanel {
             model.applyFix()
             return true
         }
-        if event.keyCode == kVK_Delete, modifiers == .command, editor?.hasMarkedText() != true,
+        if event.keyCode == kVK_Delete, modifiers == .command, !model.helpIsOpen, editor?.hasMarkedText() != true,
            model.removeChosenRecent() { return true }
         guard modifiers.subtracting(.shift) == .command, let chars = event.charactersIgnoringModifiers?.lowercased()
         else { return super.performKeyEquivalent(with: event) }
+        if chars == "?" || chars == "/" && modifiers.contains(.shift) {
+            model.helpIsOpen.toggle()
+            return true
+        }
+        if modifiers == .command, chars == "," {
+            AppDelegate.openSettings()
+            return true
+        }
+        if modifiers == .command, chars == "q" {
+            NSApp.terminate(nil)
+            return true
+        }
         let key = modifiers.contains(.shift) ? "⇧" + chars : chars
         let replaced = key == "x" || key == "v" ? whollySelectedText(in: editor) : nil
         defer { if let replaced, editor?.string != replaced { model.discardPreviousAnswer() } }

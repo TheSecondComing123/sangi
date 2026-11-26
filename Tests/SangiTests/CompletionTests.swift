@@ -122,7 +122,8 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     let source = "5 km/h"
     model.input = source
     await model.waitForEvaluation()
-    let answer = try #require(model.copyText)
+    try #require(model.copyText != nil)
+    let answer = model.answer
 
     let input = source + suffix
     model.input = input

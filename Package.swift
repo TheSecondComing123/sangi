@@ -10,7 +10,7 @@ let package = Package(
         .target(
             name: "CQalc",
             cxxSettings: [.unsafeFlags(["-I/opt/homebrew/include"])],
-            linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate")]
+            linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate"), .linkedLibrary("gmp")]
         ),
         .testTarget(name: "SangiTests", dependencies: ["Sangi"]),
     ],

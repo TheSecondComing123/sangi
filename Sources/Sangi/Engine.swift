@@ -10,6 +10,7 @@ struct Answer: Sendable {
     var message: String?      // libqalculate's first error, else its first warning
     var tree: MathNode?
     var typed: AnswerForm?    // a form asked for in the input: 255 to hex
+    var codeLanguage: CodeLanguage?
     var decimalDigitCount = 0
     var value: EngineValue?
     var logReading: String?
@@ -43,7 +44,7 @@ final class Engine: Sendable {
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
-                  diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil) async -> Answer {
+                  diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
@@ -72,7 +73,7 @@ final class Engine: Sendable {
                                           arity: { name in
                                               let count = qalc_function_arity(name)
                                               return count < -1 ? nil : Int(count)
-                                          })
+                                          }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) })
                     let offset: Int
                     if defining != nil, let diagnosticInput, let equals = diagnosticInput.firstIndex(of: "=") {
                         offset = diagnosticInput[...equals].utf16.count
@@ -100,10 +101,11 @@ final class Engine: Sendable {
                         | (reading.complex ? 512 : 0)
                         | (!reading.plotLabels.isEmpty ? 1024 : 0)
                         | (reading.factorField ? 2048 : 0)
+                        | (math.degrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     let text = withExtendedLifetime((bindings, resuming)) {
                         withUnsafeMutablePointer(to: &value) {
-                            qalc_eval(request.handle, boundSource, Int32(options), &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
+                            qalc_eval(request.handle, boundSource, Int32(options), Int32(clamping: math.decimalPlaces), &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
                     }
                     defer { free(text); free(tree); free(message); free(note) }
@@ -129,7 +131,7 @@ final class Engine: Sendable {
                                                           isError: flags & 4 != 0, stopped: flags & 8 != 0,
                                                           message: diagnostic,
                                                           tree: node,
-                                                          typed: reading.form, decimalDigitCount: Int(digits),
+                                                          typed: reading.form, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
                                                           value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
