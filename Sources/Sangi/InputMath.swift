@@ -53,7 +53,8 @@ struct InputMath: View {
 
 @MainActor struct InputSyntax {
     let nodes: [MathNode]
-    var hasFormatting: Bool { nodes.contains(where: Self.isFormatted) }
+    private let normalized: Bool
+    var hasFormatting: Bool { normalized || nodes.contains(where: Self.isFormatted) }
 
     private static func isFormatted(_ node: MathNode) -> Bool {
         switch node {
@@ -68,13 +69,15 @@ struct InputMath: View {
 
     // Text nodes with these values use the renderer's binary-operator spacing.
     private static let binary = [
-        "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "⋅": " · ", "mod": " mod ", "to": " to "
+        "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "✕": " × ", "⋅": " · ", "mod": " mod ", "to": " to "
     ]
 
     init(_ source: String, logReading: String? = nil, variables: Set<String> = []) {
-        guard source.utf16.count <= 512 else { nodes = [.text(source)]; return }
-        let tokens = source.matches(of: Reading.token).map { String($0.0) }
+        guard source.utf16.count <= 512 else { nodes = [.text(source)]; normalized = false; return }
+        let read = Reading.numbers(source, display: true).0
+        let tokens = read.matches(of: Reading.token).map { String($0.0) }
         nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+        normalized = source != read
     }
 
     @MainActor private struct Parser {
@@ -154,8 +157,14 @@ struct InputMath: View {
             }
             guard text.wholeMatch(of: Reading.name) != nil || Self.commands.contains(name) else { return nil }
             index += 1
-            if index >= 2, let previous = tokens[..<(index - 1)].last(where: { !$0.allSatisfy(\.isWhitespace) }),
-               ["to", "in", "as", "into", "→", "->"].contains(previous.lowercased()) { return .unit(text) }
+            if let previous = tokens[..<(index - 1)].lastIndex(where: { !$0.allSatisfy(\.isWhitespace) }) {
+                let token = tokens[previous]
+                if ["to", "in", "as", "into", "→", "->"].contains(token.lowercased())
+                    || ["C", "F"].contains(text) && (token == "°"
+                        || token.first?.isNumber == true && (previous < index - 2 || !variables.contains(text))) {
+                    return .unit(text)
+                }
+            }
             let entry = LibraryEntry.byName[name]
             let isFunction = entry.map { !$0.arguments.isEmpty } == true || Self.commands.contains(name)
             if isFunction, let open = next(index, end), tokens[open] == "(", let close = closing(open, end) {

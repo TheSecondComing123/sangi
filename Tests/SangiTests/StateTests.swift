@@ -56,11 +56,8 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "rand()"
     model.evaluate()
-    try #require(await waitUntil { model.forms.contains(.decimal) })
-    let sampled = model.answer
-    model.select(.decimal)
-    try #require(await waitUntil { model.shownForm == .decimal })
-    #expect(model.copyText == sampled)
+    try #require(await waitUntil { model.copyText != nil })
+    #expect(!model.forms.contains(.decimal))
 }
 
 @Test @MainActor func typedFormsAndScientificEligibility() async throws {
@@ -82,8 +79,8 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "5 to scientific"
     model.evaluate()
-    try #require(await waitUntil { model.answer == "5" })
-    #expect(!model.forms.contains(.scientific))
+    try #require(await waitUntil { model.shownForm == .scientific })
+    #expect(model.forms.contains(.scientific))
 
     model.input = "10^15 to scientific"
     model.evaluate()
@@ -181,24 +178,24 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     let model = barWithTestEditor()
     for number in 0...BarModel.recentLimit {
         model.input = "\(number)"
-        model.evaluate()
         model.submit()
-        try #require(await waitUntil { model.input.isEmpty })
+        await model.waitForEvaluation()
+        try #require(model.input.isEmpty, "Submitting \(number) failed")
     }
     #expect(model.recent.count == BarModel.recentLimit)
     #expect(model.recent.last?.input == "1")
     let newest = try #require(model.recent.first)
     model.reuse(newest)
-    model.evaluate()
     model.submit()
-    try #require(await waitUntil { model.input.isEmpty })
+    await model.waitForEvaluation()
+    try #require(model.input.isEmpty)
     #expect(model.recent.first?.id == newest.id)
     #expect(model.recent.last?.input == "1")
 
     model.input = "499"
-    model.evaluate()
     model.submit()
-    try #require(await waitUntil { model.input.isEmpty })
+    await model.waitForEvaluation()
+    try #require(model.input.isEmpty)
     #expect(model.recent.prefix(3).map(\.input) == ["499", "500", "499"])
 }
 
@@ -272,4 +269,96 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     model.clearRecent()
     #expect(model.recent.isEmpty && model.chosenRecent == nil)
     #expect(model.recentRows.count == 5)
+}
+
+@Test @MainActor func sanityFormsAndScope() async throws {
+    let model = barWithTestEditor()
+    model.input = "s = 4"
+    await model.waitForEvaluation()
+    model.submit()
+    #expect(model.variables.map(\.name) == ["s"])
+
+    for (input, value) in [("s", "4"), ("2s", "8"), ("100 m/s", "100 m ∕ s")] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.answer == value)
+    }
+    #expect(!model.forms.contains(.code) && !model.forms.contains(.decimal))
+
+    for (input, form, value) in [
+        ("360 to factors", AnswerForm.factors, "2³ ⋅ 3² ⋅ 5"),
+        ("255 in hex", .hex, "0xFF"),
+        ("255 as binary", .binary, "1111 1111"),
+        ("255 to decimal", .decimal, "255"),
+        ("5 m to decimal", .decimal, "5 m"),
+        ("255 to oct", .base, "0o377"),
+        ("255 to hex as code", .code, "255"),
+        ("0.000001234 to sci", .scientific, "1.234E−6"),
+    ] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.shownForm == form)
+        #expect(model.copyText == value)
+    }
+
+    model.input = "solve x^2=4"
+    await model.waitForEvaluation()
+    #expect(!model.forms.contains(.code) && !model.forms.contains(.decimal))
+
+    model.input = "1/0 + x"
+    await model.waitForEvaluation()
+    #expect(model.status?.isError == true)
+    #expect(model.answer == "x = 2 || x = −2")
+
+    model.input = "sin = 3"
+    await model.waitForEvaluation()
+    #expect(model.status?.isError == true && model.status.map { String($0.text.characters) } == "sin is a function")
+    #expect(model.diagnostic?.range == NSRange(location: 0, length: 3))
+}
+
+@Test(arguments: [
+    ("1/0 + x", "Division by zero", "0"),
+    ("5 km to -m", "Convert to a unit, not an amount", "-"),
+    ("5 km to c", "c isn’t a unit", "c"),
+    ("70 in to ft+in", "Convert to one unit", "in"),
+    ("hex", "hex needs a value", "hex"),
+])
+@MainActor func errorsSettleOnAFreshBar(_ input: String, _ message: String, _ wave: String) async {
+    let model = barWithTestEditor()
+    model.input = input
+    await model.waitForEvaluation()
+    #expect(!model.isUnfinished && model.status?.isError == true)
+    #expect(model.status.map { String($0.text.characters) } == message)
+    #expect(model.diagnostic?.range.map { (input as NSString).substring(with: $0) } == wave)
+    #expect(model.answer.isEmpty)
+    model.submit()
+    #expect(model.input == input && model.recent.isEmpty)
+}
+
+@Test @MainActor func messagesUseTheTypedConversionSource() async {
+    let model = barWithTestEditor()
+    model.input = "x = 5"
+    await model.waitForEvaluation()
+    model.submit()
+    for (input, source) in [("x to m", "x"), ("1 1/2 to ft", "1 1/2"), ("1,000 to ft", "1,000")] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.status.map { String($0.text.characters) } == source + " has no unit")
+        #expect(model.diagnostic?.range.map { (input as NSString).substring(with: $0) } == source)
+    }
+}
+
+@Test(arguments: [
+    ("x to sci", AnswerForm.exact, "Scientific needs a real number"),
+    ("pi to sci", .scientific, "3.1415927E0"),
+    ("x+1 = 256 to hex", .exact, "Hex needs a plain number"),
+    ("[255, 16] to hex", .exact, "Hex needs a plain number"),
+    ("5 km to hex", .exact, "Hex needs a plain number"),
+])
+@MainActor func formsExplainUnavailableFormats(_ input: String, _ form: AnswerForm, _ expected: String) async {
+    let model = BarModel()
+    model.input = input
+    await model.waitForEvaluation()
+    #expect(model.shownForm == form)
+    #expect((model.status.map { String($0.text.characters) } ?? model.answer) == expected)
 }

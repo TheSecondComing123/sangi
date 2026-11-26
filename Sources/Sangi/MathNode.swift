@@ -43,6 +43,8 @@ indirect enum MathNode: Codable, Sendable {
 
     var isSum: Bool { if case .add = self { true } else { false } }
     /// Starts and ends with digits, so two side by side need a · between them (2³ · 3² · 5).
+    var isVector: Bool { if case .vector = self { true } else { false } }
+
     var isNumeral: Bool {
         switch self {
         case .number, .power(.number, _): true

@@ -41,7 +41,6 @@ final class BarModel {
     private(set) var shownForm = AnswerForm.exact
     private(set) var forms: [AnswerForm] = []
     var status: Status? {
-        guard !isUnfinished else { return nil }
         switch evaluationStatus {
         case .error?, .warning?: return statusInput == input ? evaluationStatus : nil
         default: return evaluationStatus
@@ -170,13 +169,29 @@ final class BarModel {
         return Completion.atEnd(of: input)
     }
 
+    private var isDraftPrefix: Bool {
+        guard let completion, !completion.prefix.isEmpty, !completionRows.isEmpty,
+              !scope.definitions.contains(where: { $0.name == completion.prefix }) else { return false }
+        switch completion {
+        case .word(let prefix):
+            return input == prefix && LibraryEntry.byName[prefix.lowercased()] == nil && !Reading.isForm(prefix[...])
+                && !["i", "e", "π", "x", "y", "z"].contains(prefix)
+                && !UnitChoice.choices.contains { $0.symbol == prefix }
+                && completionRows.contains { if case .library = $0 { true } else { false } }
+        case .unit(let prefix):
+            return input.dropLast(prefix.count).wholeMatch(of: /\s*[+−-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+−-]?\d+)?\s+/) != nil
+        case .target:
+            return false
+        }
+    }
+
     var targetQuery: Completion? {
         if case .target? = completion { return completion }
         return nil
     }
 
     var suggestions: [Suggestion] {
-        if case .word? = completion, !isUnfinished { return [] }
+        if case .word? = completion, !isUnfinished, status?.isError != true { return [] }
         return completionRows
     }
 
@@ -206,8 +221,14 @@ final class BarModel {
     }
 
     var isUnfinished: Bool {
+        if statusInput == input {
+            switch evaluationStatus {
+            case .error?, .warning?: return false
+            default: break
+            }
+        }
         guard argumentHint == nil else { return false }
-        if pendingConversionSource != nil { return true }
+        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) { return true }
         guard let completion, let row = highlighted(in: completionRows), suggestionEdit(row) != nil else { return false }
         if case .unit(let prefix) = completion {
             guard !prefix.isEmpty else { return false }
@@ -388,14 +409,19 @@ final class BarModel {
     /// The forms on offer, with a fixed order per kind and an eligible requested form appended.
     private static func forms(for exact: Answer) -> [AnswerForm] {
         var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
-        if exact.isInteger {
-            if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
-            if let typed = exact.typed, typed == .decimal || typed.isCode { forms.append(typed) }
-        }
+        if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
+        if exact.isInteger, let typed = exact.typed, typed.isCode || typed == .decimal { forms.append(typed) }
+        if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
+        if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
-        else if forms.contains(.code), exact.tree?.python == nil { forms.removeAll { $0 == .code } }
+        if exact.isQuantity || exact.isSolve || exact.tree?.python == nil { forms.removeAll { $0 == .code } }
+        if exact.isSolve || (!exact.hasDecimal && exact.typed != .decimal) {
+            forms.removeAll { $0 == .decimal }
+        }
         return forms
     }
+
+    func title(for form: AnswerForm) -> String { form == .base ? exact?.baseTitle ?? form.title : form.title }
 
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
@@ -445,6 +471,11 @@ final class BarModel {
             evaluationStatus = nil
             return
         }
+        // A standalone completion prefix has no finished expression to validate yet.
+        if isDraftPrefix {
+            evaluationStatus = nil
+            return
+        }
         // Leave an empty argument slot quiet while its hint is open. Engine checks actual arguments.
         if "(,[".contains(end), completionChoice != .dismissed, Completion.hint(in: expression[...]) != nil {
             evaluationStatus = nil
@@ -476,10 +507,14 @@ final class BarModel {
             else if assignment?.name == "ans" {
                 exact = Answer(text: "", isError: true, message: "ans is reserved for the last result")
             } else {
-                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name, diagnosticInput: typed)
+                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name, diagnosticInput: typed, canonical: true)
             }
             guard !Task.isCancelled, input == typed else { return }
             if exact.stopped { return halt() }
+            if exact.unfinished {
+                submitWhenEvaluated = false
+                return await say(nil)
+            }
             var next = exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
             var diagnostic = exact.diagnostic
             if next?.isError == true || exact.text.isEmpty {
@@ -506,11 +541,14 @@ final class BarModel {
             }
             let available = Self.forms(for: exact)
             let selected = available.contains(requestedForm) ? requestedForm : .exact
-            if selected != requestedForm, exact.typed == requestedForm, next == nil {
+            if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
+                let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
-                case .scientific: "Scientific needs an integer with at least 16 digits"
+                case .scientific: "Scientific needs a real number"
                 case .code: "This answer has no Python form"
                 case .latex: "This answer has no LaTeX form"
+                case .hex where !plainNumber, .binary where !plainNumber:
+                    "\(requestedForm.title) needs a plain number"
                 default: "\(requestedForm.title) needs a whole number"
                 }
                 next = .warning(AttributedString(message))
@@ -519,6 +557,7 @@ final class BarModel {
             var shown = exact
             switch selected {
             case .exact: break
+            case .decimal where !exact.hasDecimal: break
             case .latex: shown = Answer(text: exact.tree?.latex ?? exact.text, approximate: exact.approximate)
             case .code: shown = Answer(text: exact.tree?.python ?? exact.text, approximate: exact.approximate)
             case let other:
@@ -526,7 +565,7 @@ final class BarModel {
                 // Keep the value the user saw, including a sample from rand().
                 if case .number(let numeral)? = exact.tree {
                     if other == .decimal && exact.approximate { break }
-                    if exact.isInteger { formSource = numeral }
+                    if (exact.isInteger || other == .scientific && exact.approximate), other != .base { formSource = numeral }
                 }
                 shown = await engine.evaluate(formSource, form: other, bindings: bindings, diagnosticInput: typed)
                 guard !Task.isCancelled, input == typed else { return }
@@ -602,7 +641,6 @@ final class BarModel {
 
     /// A new message waits a quarter second, so half-typed input doesn't flash; one already showing updates at once.
     private func say(_ next: Status?, _ diagnostic: InputDiagnostic? = nil) async {
-        guard !isUnfinished else { evaluationStatus = nil; return }
         switch evaluationStatus {
         case .error?, .warning?:
             statusInput = input
@@ -613,7 +651,7 @@ final class BarModel {
             guard next != nil else { return }
             let expression = input
             try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled, input == expression, !isUnfinished {
+            if !Task.isCancelled, input == expression {
                 statusInput = expression
                 evaluationDiagnostic = diagnostic
                 evaluationStatus = next

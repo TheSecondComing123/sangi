@@ -11,6 +11,278 @@ struct InputDiagnostic: Equatable, Sendable {
 
     var range: NSRange?
     var fix: Fix?
+    var message: String?
+    var isError = false
+
+    static func issue(_ message: String, in input: String, on range: Range<String.Index>? = nil,
+                      replacing edit: Range<String.Index>? = nil, with replacement: String = "",
+                      label: String = "Change to", example: String? = nil, error: Bool = true) -> Self {
+        let fix = edit.map {
+            Fix(label: label, example: example ?? replacement, spokenExample: example ?? replacement,
+                range: NSRange($0, in: input), replacement: replacement)
+        }
+        return Self(range: range.map { NSRange($0, in: input) }, fix: fix, message: message, isError: error)
+    }
+
+    func offset(by offset: Int) -> Self {
+        var result = self
+        if let range { result.range = NSRange(location: range.location + offset, length: range.length) }
+        if let fix {
+            result.fix = Fix(label: fix.label, example: fix.example, spokenExample: fix.spokenExample,
+                             range: NSRange(location: fix.range.location + offset, length: fix.range.length), replacement: fix.replacement)
+        }
+        return result
+    }
+
+    static func check(_ input: String, cuts: [Range<String.Index>], hasAns: Bool,
+                      arity: (String) -> Int?) -> Self? {
+        let source = Reading.trimmed(input[..<(cuts.first?.lowerBound ?? input.endIndex)])
+        let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        if let first = tokens.first, first.0 == "=" {
+            return issue("Nothing before =", in: input, on: first.range,
+                         replacing: input.startIndex..<(tokens.dropFirst().first?.range.lowerBound ?? input.endIndex),
+                         label: "Remove", example: "=")
+        }
+        if !hasAns, let ans = tokens.first(where: { $0.0.lowercased() == "ans" }) {
+            return issue("No answer yet", in: input, on: ans.range)
+        }
+        for (i, cut) in cuts.enumerated() {
+            let target = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
+            if let base = target.wholeMatch(of: /base\s+(.+)/.ignoresCase()) {
+                if let n = Int(base.1), (2...36).contains(n) { continue }
+                if ["pi", "π", "e"].contains(base.1.lowercased()) { continue }
+                return issue("Base needs a whole number from 2 to 36", in: input, on: base.1.indicesRange,
+                             replacing: base.1.indicesRange, with: "36", example: "base 36")
+            }
+            if Reading.isForm(target) { continue }
+            let parts = target.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+            var powers: Set<Int> = []
+            for j in parts.indices where ["^", "**"].contains(parts[j].0) {
+                var k = j + 1
+                let parens = parts.indices.contains(k) && parts[k].0 == "("
+                if parens { k += 1 }
+                let signed = parts.indices.contains(k) && ["-", "−", "+"].contains(parts[k].0)
+                if signed { k += 1 }
+                if parts.indices.contains(k), parts[k].0.allSatisfy({ $0.isASCII && $0.isNumber }),
+                   !parens || parts.indices.contains(k + 1) && parts[k + 1].0 == ")" {
+                    powers.formUnion((j + 1)...k)
+                }
+            }
+            let reciprocal = parts.count >= 3 && parts[0].0 == "1" && ["/", "∕"].contains(parts[1].0)
+            let invalid = parts.indices.filter { j in
+                let part = parts[j].0
+                if powers.contains(j) || reciprocal && j == 0 { return false }
+                if j > 0, part.allSatisfy({ "⁰¹²³⁴⁵⁶⁷⁸⁹⁻".contains($0) }),
+                   parts[j - 1].range.upperBound == parts[j].range.lowerBound { return false }
+                if part == "+", j > 0, j + 1 < parts.count,
+                   parts[j - 1].0.first?.isLetter == true, parts[j + 1].0.first?.isLetter == true { return false }
+                return part.first?.isNumber == true || part.hasPrefix(".") || ["-", "−", "+"].contains(part)
+            }
+            if let first = invalid.first {
+                var retained = String(target)
+                for j in invalid.reversed() {
+                    let range = NSRange(parts[j].range, in: target)
+                    if let edit = Range(range, in: retained) { retained.removeSubrange(edit) }
+                }
+                retained = retained.replacing(/\(\s*\)/) { _ in "" }
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " */∕·⋅×+−-"))
+                if let wrapped = retained.wholeMatch(of: /\(\s*([^()]*?)\s*\)/) { retained = String(wrapped.1) }
+                let unit = retained.wholeMatch(of: /°?[\p{L}][\p{L}\p{N}_]*(?:\^(?:[+−-]?\d+|\([+−-]?\d+\)))?/) != nil
+                let remove = !retained.contains(where: \.isLetter) && !retained.contains("°")
+                if remove, input[cut].lowercased() == "into", Double(target) != nil {
+                    return issue("Convert to a unit, not an amount", in: input, on: parts[first].range,
+                                 replacing: source.startIndex..<target.endIndex, with: "\(source) / \(target)")
+                }
+                let before = Reading.trimmed(input[..<cut.lowerBound])
+                return issue("Convert to a unit, not an amount", in: input, on: parts[first].range,
+                             replacing: remove ? before.endIndex..<target.endIndex : unit ? target.indicesRange : nil,
+                             with: remove ? "" : retained, label: remove ? "Remove" : "Change to",
+                             example: remove ? String(input[cut.lowerBound..<target.endIndex]) : retained)
+            }
+        }
+
+        if let cut = cuts.first(where: { input[$0] == "TO" }) ?? tokens.first(where: { $0.0 == "TO" })?.range {
+            return issue("Unknown name `TO`", in: input, on: cut, replacing: cut, with: "to")
+        }
+        let targetStarts = Set(cuts.compactMap { cut in input[cut.upperBound...].firstIndex { !$0.isWhitespace } })
+        let allTokens = cuts.isEmpty ? tokens : input.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        for (i, t) in allTokens.enumerated() {
+            let previous = i > 0 ? allTokens[i - 1].0 : ""
+            if t.0 == "pt", t.range.lowerBound < source.endIndex, previous.last?.isNumber == true, let cut = cuts.last,
+               input[cut.upperBound...].firstMatch(of: /^\s*(?:mL|L|gal|floz)\s*$/) != nil {
+                return issue("`pt` is points", in: input, on: t.range)
+            }
+            if let unit = Reading.unitAliases[t.0.lowercased()],
+               previous.last?.isNumber == true || targetStarts.contains(t.range.lowerBound),
+               !Reading.isCall(input, after: t.range.upperBound) {
+                return issue("Unknown name `\(t.0)`", in: input, on: t.range, replacing: t.range, with: unit)
+            }
+            if t.0 == "%", t.range.lowerBound < source.endIndex, previous.last.map({ $0.isLetter || $0.isNumber || ")]!".contains($0) }) != true {
+                return issue("`%` needs a number before it", in: input, on: t.range,
+                             replacing: previous == "%" ? t.range : nil, label: "Remove", example: "%")
+            }
+        }
+        for (pattern, label) in [(#/0[xX][0-9a-fA-F]*(?:\.[0-9a-fA-F]+)?(?:[pP][+-]?\d+)?/#, "hex"),
+                                       (#/0[bB][01]*/#, "binary"), (#/0[oO][0-7]*/#, "octal")] {
+            for t in tokens where t.0.first?.isNumber == true {
+                guard let base = source[t.range.lowerBound...].prefixMatch(of: pattern),
+                      base.range.upperBound < source.endIndex else { continue }
+                let i = base.range.upperBound, ch = source[i]
+                if ch.isLetter || ch.isNumber {
+                    let edit = ch.isLetter && base.0.count > 2 ? i..<i : nil
+                    return issue("`\(ch)` isn’t \(label == "octal" ? "an" : "a") \(label) digit", in: input, on: i..<input.index(after: i),
+                                 replacing: edit, with: " ", label: "Add a space", example: "")
+                }
+            }
+        }
+        if let m = source.firstMatch(of: /\*{3,}/) {
+            let extra = m.0.dropFirst(2)
+            return issue("Extra `\(extra)`", in: input, on: extra.indicesRange,
+                         replacing: extra.indicesRange, label: "Remove", example: String(extra))
+        }
+        if let m = source.wholeMatch(of: /.*%\s*(of)\s*/.ignoresCase()) {
+            return issue("`of` needs an amount", in: input, on: m.1.indicesRange,
+                         replacing: m.1.indicesRange, label: "Remove", example: "of")
+        }
+        if let m = source.firstMatch(of: /(?<bounds>[+−-]?\d+(?:\.\d+)?\s*\.\.(?!\.)\s*[+−-]?\d+(?:\.\d+)?)/) {
+            let integral = source.prefixMatch(of: /(?:∫\s*|(?:int|integral|integrate)\s+)/.ignoresCase()) != nil
+            if !integral || source[m.range.upperBound...].allSatisfy(\.isWhitespace) {
+                return issue(integral ? "Add a function after \(m.bounds)" : "`..` marks integral bounds", in: input, on: m.bounds.indicesRange,
+                             replacing: integral ? nil : m.bounds.indicesRange, with: m.bounds.replacingOccurrences(of: "..", with: "..."))
+            }
+        }
+        if let m = source.firstMatch(of: /\d[eE][+−-]?\d+(\.\d+)/) {
+            return issue("The exponent after `e` must be whole", in: input, on: m.1.indicesRange)
+        }
+        if let m = source.firstMatch(of: /^\.(\.)\d/) {
+            return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,
+                         label: "Remove", example: ".")
+        }
+        if let m = source.wholeMatch(of: /(?:today|tomorrow|yesterday|now)\s*[+−-]\s*(\d+(?:\.\d+)?)/.ignoresCase()) {
+            return issue("Add a duration, not a number", in: input, on: m.1.indicesRange,
+                         replacing: m.1.indicesRange, with: "\(m.1) day")
+        }
+        if let m = source.wholeMatch(of: /([+−-]?\d+(?:\.\d+)?)\s*([A-Za-z]\w*)\s*([+−-]?\d+(?:\.\d+)?)/),
+           !["mod", "rem", "xor", "choose", "and", "or", "div", "x", "times", "plus", "minus"].contains(m.2.lowercased()),
+           (arity(String(m.2)) ?? 0) != 1,
+           arity(String(m.2)) != nil || ["C", "P", "add"].contains(m.2) {
+            let replacement = switch m.2 {
+            case "C": "\(m.1) choose \(m.3)"
+            case "P": "nPr(\(m.1), \(m.3))"
+            default: "\(m.2)(\(m.1), \(m.3))"
+            }
+            return issue("`\(m.2)` goes before its arguments", in: input, on: m.2.indicesRange,
+                         replacing: m.range, with: replacement)
+        }
+        if let m = source.wholeMatch(of: /\d+(?:\.\d+)?\s*(ft|m|h|lb|yd|kg|km|min)\s+(\d+(?:\.\d+)?)/) {
+            let smaller = ["ft": "in", "m": "cm", "h": "min", "lb": "oz", "yd": "ft", "kg": "g", "km": "m", "min": "s"]
+            let replacement = "\(m.2) \(smaller[String(m.1)]!)"
+            return issue("Add a unit to \(m.2)", in: input, on: m.2.indicesRange, replacing: m.2.indicesRange, with: replacement)
+        }
+        if let syntax = callIssue(in: input, tokens: tokens.map { $0.0 }, source: source, arity: arity) { return syntax }
+        if let m = source.wholeMatch(of: /((?:sin|cos|tan|sec|csc|cot)\s+([+−-]?\d+)(?:\.0+)?)/.ignoresCase()),
+           let n = Int(m.2.replacingOccurrences(of: "−", with: "-")), n != 0, n.isMultiple(of: 15) {
+            return issue("In radians", in: input, replacing: m.range, with: "\(m.1)°", error: false)
+        }
+        if let m = source.wholeMatch(of: /(\d+(?:\.\d+)?)\s*%\s*(\d+(?:\.\d+)?|[xyz])/),
+           let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
+            return issue("Read % as mod", in: input, replacing: m.range, with: "\(m.1)% of \(m.2)", error: false)
+        }
+        if let m = source.firstMatch(of: /([\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
+            let suffix = m.3 == "i" ? "i" : "π"
+            return issue("Read as (\(m.1)^\(m.2))\(suffix)", in: input,
+                         replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))", error: false)
+        }
+        if source.wholeMatch(of: /[A-Za-z]+/) != nil, Reading.isForm(source) {
+            return issue("`\(source)` needs a value", in: input, on: source.indicesRange)
+        }
+        return nil
+    }
+
+    private static func callIssue(in input: String, tokens: [Substring], source: Substring,
+                                  arity: (String) -> Int?) -> Self? {
+        func checkCall(_ name: Substring, _ args: [Substring], range: Range<String.Index>) -> Self? {
+            let key = name.lowercased()
+            if let max = arity(String(name)), max > 0, args.count > max {
+                let extras = args[max].startIndex..<(args.last?.endIndex ?? range.upperBound)
+                let replacement = ["floor": "round", "ceil": "round", "trunc": "round", "atan": "atan2"][key]
+                return issue("`\(name)` takes \(max) argument\(max == 1 ? "" : "s")", in: input, on: extras,
+                             replacing: args.count == 2 && replacement != nil ? range : nil,
+                             with: replacement.map { "\($0)(\(args.joined(separator: ", ")))" } ?? "")
+            }
+            if ["sum", "product"].contains(key), let first = args.first, args.count <= 3 {
+                let scalars = args.count == 1 && first.hasPrefix("[") && first.hasSuffix("]")
+                    ? first.dropFirst().dropLast().split(separator: ",").map(Reading.trimmed) : args
+                let constants: Set<String> = ["e", "i", "pi", "π"]
+                if !scalars.isEmpty, scalars.allSatisfy({
+                    Reading.names(in: String($0)).isSubset(of: constants)
+                        && !$0.hasPrefix("\"") && !$0.hasPrefix("'")
+                }) {
+                    let replacement = key == "sum" ? "total(\(scalars.joined(separator: ", ")))" : scalars.joined(separator: " × ")
+                    return issue(key == "sum" ? "`sum` adds a term over a range" : "`product` multiplies a term over a range",
+                                 in: input, on: name.indicesRange, replacing: range, with: replacement)
+                }
+            }
+            return nil
+        }
+        if let args = Reading.spacedArguments(String(source), isFunction: { arity($0) != nil }),
+           let name = tokens.first {
+            let values = source[name.endIndex...].matches(of: /[^,\s]+/).map(\.0)
+            if args.values.count == values.count, let issue = checkCall(name, values, range: source.indicesRange) { return issue }
+        }
+        for i in tokens.indices.dropLast() where tokens[i + 1] == "(" && arity(String(tokens[i])) != nil {
+            var depth = 0
+            var start = tokens[i + 1].endIndex
+            var args: [Substring] = []
+            var end = source.endIndex
+            for t in tokens.dropFirst(i + 2) {
+                if "([{".contains(t) { depth += 1 }
+                if depth == 0, t == ")" || t == "," || t == ";" {
+                    let arg = Reading.trimmed(input[start..<t.startIndex])
+                    if !arg.isEmpty { args.append(arg) }
+                    if t == ")" { end = t.endIndex; start = end; break }
+                    start = t.endIndex
+                }
+                if ")]}".contains(t) { depth -= 1 }
+            }
+            if start < end {
+                let arg = Reading.trimmed(input[start..<end])
+                if !arg.isEmpty { args.append(arg) }
+            }
+            if let issue = checkCall(tokens[i], args, range: tokens[i].startIndex..<end) { return issue }
+        }
+        return nil
+    }
+
+    static func temperature(in input: String, readAs: String) -> Self? {
+        guard input.contains("C") || input.contains("F"), !readAs.contains("°"), readAs.firstMatch(of: /\b(?:A|V|W|Ω|coulombs?|farads?|amperes?|volts?)\b/) == nil,
+              Reading.conversions(in: input).isEmpty else { return nil }
+        let tokens = input.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        for (left, unit) in zip(tokens, tokens.dropFirst()) where left.0.first?.isNumber == true && ["C", "F"].contains(unit.0) {
+            return issue(unit.0 == "C" ? "`C` is coulombs" : "`F` is farads", in: input,
+                         replacing: unit.range, with: "°" + unit.0, error: false)
+        }
+        return nil
+    }
+
+    static func emptySlot(in input: String) -> (expression: String, issue: Self)? {
+        let tokens = input.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        var drops: [Range<String.Index>] = []
+        for (i, token) in tokens.enumerated() where [",", ";"].contains(token.0) {
+            let previous = i > 0 ? tokens[i - 1].0 : ""
+            let next = i + 1 < tokens.count ? tokens[i + 1].0 : ""
+            if previous.isEmpty || next.isEmpty || ["(", "[", ",", ";"].contains(previous)
+                || [")", "]"].contains(next) {
+                drops.append(token.range)
+            }
+        }
+        guard let first = drops.first else { return nil }
+        var expression = input
+        for range in drops.reversed() { expression.removeSubrange(range) }
+        return (expression, issue("Ignored the extra \(input[first])", in: input,
+                                  replacing: drops.count == 1 ? first : nil, label: "Remove",
+                                  example: String(input[first]), error: false))
+    }
 
     private static let suggestedModulus = "10^9 + 7"
 
@@ -32,6 +304,20 @@ struct InputDiagnostic: Equatable, Sendable {
         return nil
     }
 
+    static func conversionIssue(_ message: String, in input: String) -> (kind: Substring, source: Substring, target: Substring)? {
+        guard let issue = message.wholeMatch(of: /(has no unit|isn’t a unit|Convert to one unit|Can't convert to incompatible units)(?: at target (\d+))?/) else { return nil }
+        let cuts = Reading.conversions(in: input)
+        guard let first = cuts.first else { return (issue.1, "", "") }
+        let equals = Reading.assignment(in: input).flatMap { _ in input.firstIndex(of: "=") }
+        let source = Reading.trimmed(input[(equals.map { input.index(after: $0) } ?? input.startIndex)..<first.lowerBound])
+        let targets = cuts.enumerated().compactMap { i, cut -> Substring? in
+            let word = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
+            return word.isEmpty || Reading.isForm(word) || Reading.expansionNames.contains(word.lowercased()) ? nil : word
+        }
+        let index = issue.2.flatMap { Int($0) } ?? 0
+        return (issue.1, source, targets.indices.contains(index) ? targets[index] : "")
+    }
+
     static func from(_ message: String, in input: String) -> Self? {
         func span(_ part: Substring?) -> Range<String.Index>? {
             part.map { $0.startIndex..<$0.endIndex }
@@ -49,6 +335,30 @@ struct InputDiagnostic: Equatable, Sendable {
             }
         }
         let range: Range<String.Index>?
+        if let (kind, source, target) = conversionIssue(message, in: input) {
+            guard !source.isEmpty, !target.isEmpty else { return nil }
+            if kind == "has no unit" {
+                return issue(String(kind), in: input, on: source.indicesRange)
+            }
+            if kind == "Convert to one unit",
+               let second = target.firstMatch(of: /([^\s+,]+)(?:\s*(?:\+|,|\band\b)\s*|\s+)(\S+)/) {
+                return issue(String(kind), in: input, on: second.2.indicesRange,
+                             replacing: target.indicesRange, with: String(second.1))
+            }
+            if kind == "Can't convert to incompatible units" || kind == "isn’t a unit"
+                || kind == "Convert to one unit" {
+                if kind == "Can't convert to incompatible units",
+                   let g = source.matches(of: Reading.token).last(where: { $0.0 == "g" }),
+                   ["N", "m/s^2", "m/s²"].contains(String(target)) {
+                    return issue(String(kind), in: input, on: g.range, replacing: g.range, with: "g0")
+                }
+                return issue(String(kind), in: input, on: target.indicesRange)
+            }
+        }
+        if message.hasSuffix(" is a function"), let assignment = Reading.assignment(in: input),
+           let name = input.matches(of: Reading.token).first(where: { $0.0 == assignment.name }) {
+            return issue(message, in: input, on: name.range)
+        }
         if let name = message.firstMatch(of: /Did you mean ".+" \(instead of "(.+)"\)\?/)?.1
             ?? message.wholeMatch(of: /Unknown name "(.+)"/)?.1
             ?? message.firstMatch(of: /in function (.+?)\(\)/)?.1
@@ -60,8 +370,6 @@ struct InputDiagnostic: Equatable, Sendable {
         } else if message.hasPrefix("Can't add ") || message.hasPrefix("Can’t add ") {
             // For a two-term sum the second quantity is the conflicting source operand.
             range = span(input.wholeMatch(of: #/[^+]+\+\s*(\d[\d.]*\s*[\p{L}°][\p{L}\p{N}°/^−-]*)\s*/#)?.1)
-        } else if message == "Can't convert to incompatible units" {
-            range = span(input.firstMatch(of: /(?:\s+(?:to|into|in|as)\s+|→\s*|->\s*)(\S.*\S|\S)\s*$/.ignoresCase())?.1)
         } else {
             range = nil
         }

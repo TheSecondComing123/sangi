@@ -144,7 +144,7 @@ struct BarView: View {
     private var inputField: some View {
         let wave = model.diagnostic?.range
         let ghost = model.ghost
-        let rawTail = ghost.isEmpty ? "" : model.completionPrefix
+        let rawTail = ghost.isEmpty || wave != nil ? "" : model.completionPrefix
         let source = model.input
         let names = Set(model.variables.map(\.name))
         let candidate = !source.isEmpty && model.isAppending && !model.isComposing
@@ -155,7 +155,7 @@ struct BarView: View {
             .accessibilityLabel(wave == nil ? "Expression" : "Expression, error")
             .textFieldStyle(.plain)
             .font(Theme.math(Theme.inputSize))
-            .foregroundStyle(visible ? Color.clear : Theme.ink)
+            .foregroundStyle(visible ? Color.clear : Theme.ink2)
             .tint(Theme.accent)
             .focused($focused)
             .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
@@ -541,7 +541,7 @@ struct BarView: View {
                 ForEach(model.forms, id: \.self) { form in
                     let on = form == model.shownForm
                     Button { model.select(form) } label: {
-                        Text(form.title)
+                        Text(model.title(for: form))
                             .font(.system(size: Theme.formSize, weight: on ? .medium : .regular))
                             .foregroundStyle(on ? Theme.ink : Theme.ink3)
                             .padding(.vertical, 4)

@@ -15,6 +15,13 @@ struct Answer: Sendable {
     var logReading: String?
     var references: Set<String> = []
     var diagnostic: InputDiagnostic?
+    var baseTitle: String?
+    var isQuantity = false
+    var isReal = false
+    var isFactored = false
+    var isSolve = false
+    var hasDecimal = false
+    var unfinished = false
 }
 
 /// Retains the calculator's exact result independently of the displayed form.
@@ -34,45 +41,82 @@ final class Engine: Sendable {
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
-                  diagnosticInput: String? = nil) async -> Answer {
+                  diagnosticInput: String? = nil, canonical: Bool = false) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Self.queue.async {
-                    if let name = defining, ["e", "i", "π", "pi"].contains(name.lowercased()) {
-                        continuation.resume(returning: Answer(text: "", isError: true, message: "\(name) is a math constant"))
-                        return
+                    if let name = defining {
+                        let message: String? = if ["e", "i", "π", "pi"].contains(name.lowercased()) {
+                            "\(name) is a math constant"
+                        } else if LibraryEntry.byName[name.lowercased()]?.arguments.isEmpty == false {
+                            "`\(name)` is a function"
+                        } else { nil }
+                        if let message {
+                            continuation.resume(returning: Answer(text: "", isError: true, message: message,
+                                diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression)))
+                            return
+                        }
                     }
                     var flags: Int32 = 0
                     var digits: Int32 = 0
                     var tree: UnsafeMutablePointer<CChar>?
                     var message: UnsafeMutablePointer<CChar>?
                     var value: OpaquePointer?
-                    let reading = Reading(expression, hasAns: bindings["ans"] != nil, isFunction: { qalc_is_function($0) != 0 })
+                    let reading = Reading(expression, hasAns: bindings["ans"] != nil,
+                                          isFunction: { qalc_is_function($0) != 0 },
+                                          arity: { name in
+                                              let count = qalc_function_arity(name)
+                                              return count < -1 ? nil : Int(count)
+                                          })
+                    let offset: Int
+                    if defining != nil, let diagnosticInput, let equals = diagnosticInput.firstIndex(of: "=") {
+                        offset = diagnosticInput[...equals].utf16.count
+                    } else { offset = 0 }
+                    if let issue = reading.diagnostic, issue.isError {
+                        continuation.resume(returning: Answer(text: "", isError: true, message: issue.message,
+                                                              diagnostic: issue.offset(by: offset)))
+                        return
+                    }
+                    if reading.unfinished {
+                        continuation.resume(returning: Answer(text: "", unfinished: true))
+                        return
+                    }
                     if reading.missingModulus {
                         let message = "mod needs a modulus"
                         continuation.resume(returning: Answer(text: "", isError: true, message: message,
                                                               diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression)))
                         return
                     }
-                    let (boundSource, references) = Self.bind(reading.expression, values: bindings, request: request)
-                    let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0) | (unitPreview ? 64 : 0)
+                    let (boundSource, aliases) = Self.bind(reading.expression, values: bindings, request: request)
+                    let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
+                        | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
                     let text = withExtendedLifetime(bindings) {
                         withUnsafeMutablePointer(to: &value) {
                             qalc_eval(request.handle, boundSource, Int32(options), &flags, &digits, &tree, &message, captureValue ? $0 : nil)
                         }
                     }
                     defer { free(text); free(tree); free(message) }
-                    let diagnostic = message.map { String(cString: $0) }
+                    let engineMessage = message.map { raw in
+                        String(cString: raw).replacing(/\bSangiScope_+\d+\b/) { token in
+                            aliases.first { $0.value == token.0 }?.key ?? String(token.0)
+                        }
+                    }
+                    let isError = flags & 4 != 0
+                    let issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    let diagnostic = issue?.message ?? engineMessage
                     continuation.resume(returning: Answer(text: text.map { String(cString: $0) } ?? "",
                                                           approximate: flags & 1 != 0, isInteger: flags & 2 != 0,
                                                           isError: flags & 4 != 0, stopped: flags & 8 != 0,
                                                           message: diagnostic,
                                                           tree: tree.flatMap { MathNode(json: String(cString: $0)) },
                                                           typed: reading.form, decimalDigitCount: Int(digits),
-                                                          value: value.map(EngineValue.init), logReading: reading.logReading, references: references,
-                                                          diagnostic: diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) }))
+                                                          value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
+                                                          diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
+                                                          baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
+                                                          isReal: flags & 32 != 0, isFactored: flags & 64 != 0,
+                                                          isSolve: reading.solving, hasDecimal: flags & 128 != 0))
                 }
             }
         } onCancel: {
@@ -81,18 +125,29 @@ final class Engine: Sendable {
         return Task.isCancelled ? Answer(text: "", stopped: true) : answer
     }
 
-    private static func bind(_ expression: String, values: [String: EngineValue], request: Request) -> (String, Set<String>) {
-        guard !values.isEmpty else { return (expression, []) }
+    private static func bind(_ expression: String, values: [String: EngineValue], request: Request) -> (String, [String: String]) {
+        guard !values.isEmpty else { return (expression, [:]) }
         var prefix = "SangiScope_"
         while expression.contains(prefix) { prefix += "_" }
         var aliases: [String: String] = [:]
-        let conversion = expression.matches(of: Reading.token).first { token in
-            if token.0 == "→" || token.0 == "->" { return true }
-            let range = token.range
-            return token.0.lowercased() == "to" && range.lowerBound > expression.startIndex && range.upperBound < expression.endIndex
-                && expression[expression.index(before: range.lowerBound)].isWhitespace && expression[range.upperBound].isWhitespace
+        let conversion = Reading.conversions(in: expression).first
+        let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        var unitContext = false
+        var units = Set<String.Index>()
+        for (i, token) in tokens.enumerated() where i > 0 {
+            let previous = tokens[i - 1]
+            let name = String(token.0)
+            let afterNumber = previous.0.first?.isNumber == true && previous.range.upperBound < token.range.lowerBound
+            let unitProduct = unitContext && ["/", "*", "·", "⋅", "×"].contains(previous.0)
+            if afterNumber || unitProduct, token.0.wholeMatch(of: Reading.name) != nil,
+               qalc_value_kind(name) == 1 {
+                units.insert(token.range.lowerBound)
+                unitContext = true
+            } else if !["/", "*", "·", "⋅", "×", "^", "-", "−"].contains(token.0),
+                      token.0.first?.isNumber != true {
+                unitContext = false
+            }
         }
-        let conversionSource = conversion.map { expression[..<$0.range.lowerBound].trimmingCharacters(in: .whitespaces) }
         func bindName(_ name: String) -> String {
             guard let value = values[name] else { return name }
             if let alias = aliases[name] { return alias }
@@ -103,10 +158,10 @@ final class Engine: Sendable {
         }
         let rewritten = expression.replacing(Reading.token) { match in
             let name = String(match.0)
-            if let conversion, match.range.lowerBound >= conversion.range.lowerBound { return name }
+            if let conversion, match.range.lowerBound >= conversion.lowerBound { return name }
             if Reading.isCall(expression, after: match.range.upperBound), qalc_is_function(name) != 0 { return name }
             if values[name] != nil {
-                if conversion != nil, conversionSource != name, qalc_value_kind(name) == 1 { return name }
+                if units.contains(match.range.lowerBound) { return name }
                 return bindName(name)
             }
             let letters = name.map(String.init)
@@ -118,7 +173,7 @@ final class Engine: Sendable {
             }
             return name
         }
-        return (rewritten, Set(aliases.keys))
+        return (rewritten, aliases)
     }
 
     /// Native request creation and destruction are independent of the calculator, and cancellation is synchronized in CQalc.

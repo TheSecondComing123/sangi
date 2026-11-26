@@ -2,12 +2,12 @@ import Foundation
 
 /// The forms an answer can be shown and copied in. Raw values 0–5 are the engine's; LaTeX and Code are written here from the exact tree.
 enum AnswerForm: Int, CaseIterable {
-    case exact, decimal, hex, binary, factors, scientific, latex, code
+    case exact, decimal, hex, binary, factors, scientific, latex, code, base
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
-    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code"][rawValue] }
+    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code", "Base"][rawValue] }
     var isCode: Bool { self == .latex || self == .code }
 }
 
@@ -17,9 +17,9 @@ extension MathNode {
         switch self {
         case .number(let v):
             let v = Self.plain(v)
-            guard let slash = v.firstIndex(of: "/") else { return v }
+            guard let slash = v.firstIndex(of: "/") else { return Self.texNumber(v) }
             let sign = v.hasPrefix("-") ? "-" : ""
-            return sign + "\\frac{\(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])}{\(v[v.index(after: slash)...])}"
+            return sign + "\\frac{\(Self.texNumber(String(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])))}{\(Self.texNumber(String(v[v.index(after: slash)...])))}"
         case .variable(let v): return ["π": "\\pi", "∞": "\\infty"][v] ?? v
         case .unit(let v): return "\\,\\mathrm{\(v)}"
         case .text(let v): return Self.plain(v)
@@ -59,6 +59,10 @@ extension MathNode {
         case .number(let v):
             let n = Self.plain(v).replacingOccurrences(of: " ∕ ", with: "/")
             if let constant = ["∞": "math.inf", "-∞": "-math.inf", "i": "1j", "-i": "-1j"][n] { return constant }
+            if let scientific = Self.scientificParts(n), !scientific.0.contains("."),
+               let power = Int(scientific.1), power >= 0 {
+                return scientific.0 == "1" ? "10**\(power)" : "(\(scientific.0)*10**\(power))"
+            }
             return n.wholeMatch(of: /-?[0-9]+(?:\.[0-9]+|\/[0-9]+|(?:\.[0-9]+)?[Ee][+-]?[0-9]+)?/) == nil ? nil : n
         case .variable(let v):
             if let constant = ["π": "math.pi", "e": "math.e", "i": "1j", "∞": "math.inf"][v] { return constant }
@@ -68,6 +72,12 @@ extension MathNode {
         case .multiply(let factors): return Self.pythonList(factors, asFactors: true)?.joined(separator: "*")
         case .divide(let a, let b):
             guard let numerator = a.pyFactor, let denominator = b.pyOperand else { return nil }
+            // Integer denominators of this size can underflow under Python's true division.
+            if case .number(let n) = b,
+               ((Self.scientificParts(Self.plain(n)).flatMap { Int($0.1) } ?? 0) > 308
+                || n.count > 308 && n.allSatisfy(\.isNumber)) {
+                return "__import__(\"fractions\").Fraction(\(numerator), \(denominator))"
+            }
             return numerator + "/" + denominator
         case .power(let base, let exponent):
             guard let a = base.pyOperand, let b = exponent.pyOperand else { return nil }
@@ -87,6 +97,15 @@ extension MathNode {
         case .vector(let items): return Self.pythonList(items).map { "[" + $0.joined(separator: ", ") + "]" }
         case .parens(let x): return x.python.map { "(" + $0 + ")" }
         }
+    }
+
+    private static func scientificParts(_ text: String) -> (Substring, Substring)? {
+        text.wholeMatch(of: /(-?\d+(?:\.\d+)?)[Ee]([+-]?\d+)/).map { ($0.1, $0.2) }
+    }
+
+    private static func texNumber(_ text: String) -> String {
+        guard let (value, exponent) = scientificParts(text) else { return text }
+        return "\(value) \\times 10^{\(exponent)}"
     }
 
     private static func pythonList(_ nodes: [MathNode], asFactors: Bool = false) -> [String]? {

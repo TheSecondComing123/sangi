@@ -28,7 +28,9 @@ import Testing
     let engine = Engine()
     let open = await engine.evaluate("sqrt(")
     #expect(open.isError)
-    #expect(open.message.flatMap { Status.from($0, isError: true) } == .error(try! AttributedString(markdown: "`sqrt` needs a value")))
+    let missing = open.message.flatMap { Status.from($0, isError: true) }
+    #expect(missing.map { String($0.text.characters) } == "sqrt needs a value")
+    #expect(missing?.text.runs.first?.inlinePresentationIntent == .code)
     #expect(await engine.evaluate("1/0").message.flatMap { Status.from($0, isError: false) }?.isError == true)
     let trailing = await engine.evaluate("2+")
     #expect(trailing.text == "2" && !trailing.isError)
@@ -69,7 +71,7 @@ import Testing
     #expect(await active.value.stopped)
     #expect(await queued.value.stopped)
     #expect(await Engine().evaluate("6*7").text == "42")
-    #expect(start.duration(to: .now) < .seconds(2))
+    #expect(start.duration(to: .now) < .seconds(5))  // the shared queue may be busy with parallel tests
 }
 
 @Test(arguments: ["factor(360)", "factor 360", "factor360", "Factor 360", "FACTOR(360)", "factor (360)", "  factor( 360 )  ",

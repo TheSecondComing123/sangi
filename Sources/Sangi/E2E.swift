@@ -249,7 +249,7 @@ final class E2E {
         let editor = panel.firstResponder as? NSTextView
         let selectedText = editor.map { ($0.string as NSString).substring(with: $0.selectedRange()) }
         let state: [String: Any] = [
-            "input": model.input, "answer": model.answer, "form": model.shownForm.title,
+            "input": model.input, "answer": model.answer, "form": model.title(for: model.shownForm),
             "status": model.status.map { String($0.text.characters) as Any } ?? NSNull(),
             "recent": model.recent.count, "rows": model.recentRows.map(\.input),
             "selected": model.recentSelection.map { $0 as Any } ?? NSNull(),

@@ -7,6 +7,15 @@ enum Status: Equatable {
     case working
     case stopped(String)
 
+    private static let argumentRequirements = [
+        "binomial": ("binomial", "two numbers"), "choose": ("binomial", "two numbers"),
+        "ncr": ("binomial", "two numbers"), "comb": ("binomial", "two numbers"),
+        "gcd": ("gcd", "two numbers"), "lcm": ("lcm", "two numbers"),
+        "total": ("total", "values"), "add": ("total", "values"),
+        "rand": ("rand", "a whole number"), "random": ("rand", "a whole number"),
+        "perm": ("perm", "two numbers"), "npr": ("perm", "two numbers"),
+    ]
+
     /// libqalculate's message in Sangi's words; nil for notes not worth a line.
     static func from(_ message: String, isError: Bool, input: String = "") -> Status? {
         if message == "Composite modulus", let mod = InputDiagnostic.modulus(in: input) {
@@ -14,14 +23,37 @@ enum Status: Equatable {
             return .warning(AttributedString("\(operand) isn’t prime"))
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
-        if !isError, message == "Integral assumed real" { return nil }
+        if !isError, message == "Integral assumed real" || message.hasPrefix("No unknown variable/symbol") { return nil }
         if message.hasPrefix("Division by zero") { return .error(AttributedString("Division by zero")) }
-        if let m = message.firstMatch(of: /You need at least \d+ arguments? \((.+)\) in function (.+?)\(\)/) {
-            let names = m.1.split(separator: ", ").map { name in
-                let n = name.lowercased()
-                return ("aeiou".contains(n.first ?? "x") ? "an " : "a ") + n
+        if let (kind, source, target) = InputDiagnostic.conversionIssue(message, in: input) {
+            let text = switch kind {
+            case "has no unit": source.isEmpty ? "Add a unit" : "\(source) has no unit"
+            case "isn’t a unit": target.isEmpty ? "Choose a unit" : "`\(target)` isn’t a unit"
+            default: String(kind)
             }
-            return .error(markdown("`\(m.2)` needs " + names.joined(separator: " and ")))
+            return .error(markdown(text))
+        }
+        let missing = message.firstMatch(of: /You need at least \d+ arguments? \((.+)\) in function (.+?)\(\)/)
+        let integer = message.firstMatch(of: /Argument \d+, .*?in (.+?)\(\) must be an integer(?: >= (\d+))?/)
+        if let engineName = missing?.2 ?? integer?.1 {
+            let key = engineName.lowercased()
+            let family = argumentRequirements[key]?.0 ?? key
+            let name = input.matches(of: Reading.token).first {
+                let typed = $0.0.lowercased()
+                return (argumentRequirements[typed]?.0 ?? typed) == family
+            }?.0 ?? engineName
+            let need: String
+            if let integer {
+                need = "a whole number" + (integer.2.map { " ≥ \($0)" } ?? "")
+            } else if let wording = argumentRequirements[name.lowercased()]?.1 {
+                need = wording
+            } else {
+                need = missing?.1.split(separator: ", ").map { word in
+                    let n = word.lowercased()
+                    return ("aeiou".contains(n.first ?? "x") ? "an " : "a ") + n
+                }.joined(separator: " and ") ?? "a value"
+            }
+            return .error(markdown("`\(name)` needs " + need))
         }
         // libqalculate guesses at a misspelt name and carries on (2^1000 factors became a time in days): stop and ask instead
         if let m = message.firstMatch(of: /Did you mean "(.+)" \(instead of "(.+)"\)\?/) {
@@ -31,13 +63,14 @@ enum Status: Equatable {
         if !isError, let m = message.firstMatch(of: /Misplaced operator\(s\) "(.+)" ignored/) {
             return .warning(markdown("Ignored the extra `\(m.1)`"))
         }
-        let text = AttributedString(message.hasSuffix(".") ? String(message.dropLast()) : message)
+        let text = markdown(message.hasSuffix(".") ? String(message.dropLast()) : message)
         return isError ? .error(text) : .warning(text)
     }
 
     var isError: Bool { if case .error = self { true } else { false } }
 
     private static func markdown(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s)) ?? AttributedString(s)
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(s)
     }
 }
