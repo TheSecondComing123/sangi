@@ -8,6 +8,18 @@ enum SangiEntry {
     static func main() {
         #if DEBUG
         if E2E.enabled { E2E.main() }
+        if CommandLine.arguments.dropFirst().first == "--eval" {
+            Task {
+                let engine = Engine()
+                while let input = readLine() {
+                    let exact = await engine.evaluate(input)
+                    let decimal = await engine.evaluate(input, form: .decimal)
+                    print("\(input) ⟶ \(exact.isError ? "" : exact.text) ⟶ \(decimal.isError ? "" : decimal.text)")
+                }
+                exit(EXIT_SUCCESS)
+            }
+            dispatchMain()
+        }
         #endif
         SangiApp.main()
     }
@@ -94,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         statusItem = item
         if shouldShowWelcome { showWelcome() }
 
-        BarController.shared.model.warmUp()
+        BarController.shared.warmUp()
 
         #if DEBUG
         // Development: `Sangi --show [input] [--form decimal]` opens the bar on launch, optionally with input and a form.

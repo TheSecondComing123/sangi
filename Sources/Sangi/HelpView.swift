@@ -43,14 +43,21 @@ struct HelpView: View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.line).frame(height: Theme.hairline).accessibilityHidden(true)
             if scale == 1 { columns }
-            else { ScrollView { columns }.frame(height: 390) }
+            else {
+                ScrollView { columns }
+                    .scrollIndicators(.visible)
+                    .frame(maxHeight: max(240, (NSScreen.main?.visibleFrame.height ?? 800) * 0.8 - Theme.inputSize * scale - 48))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sangi Help")
     }
 
     private var columns: some View {
-        HStack(alignment: .top, spacing: 0) {
+        let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+        return layout {
             column("Syntax", width: 182) {
                 ForEach(syntax, id: \.0) { source, node in
                     row(source) { math(node, inputLayout: true) }
@@ -66,8 +73,9 @@ struct HelpView: View {
                             case .solutions: math(node)
                             default:
                                 HStack(spacing: 4) {
-                                    Text("=").foregroundStyle(Theme.fnc).accessibilityHidden(true)
-                                    math(node)
+                                    Text(examples[source]?.approximate == true ? "≈" : "=")
+                                        .foregroundStyle(Theme.fnc).accessibilityHidden(true)
+                                    math(node, spoken: examples[source]?.spoken)
                                 }
                                 .font(Theme.math(Theme.formSize * scale))
                             }
@@ -115,14 +123,15 @@ struct HelpView: View {
                 .padding(.bottom, 5)
             content()
         }
-        .padding(.leading, title == "Syntax" ? 0 : Theme.barInset)
-        .padding(.trailing, title == "Keys" ? 0 : Theme.barInset)
-        .frame(width: width, alignment: .leading)
+        .padding(.leading, scale > 1.5 || title == "Syntax" ? 0 : Theme.barInset)
+        .padding(.trailing, scale > 1.5 || title == "Keys" ? 0 : Theme.barInset)
+        .frame(width: scale > 1.5 ? nil : width, alignment: .leading)
     }
 
     private func row<Content: View>(_ source: String, @ViewBuilder result: () -> Content) -> some View {
         let typed = Self.spelling(source, caretIsXOR: caretIsXOR)
         let literal = Text(typed).font(Theme.mono(Theme.hintSize * scale)).foregroundStyle(Theme.ink3)
+            .accessibilityLabel("Type \(InputSyntax(typed).spoken)")
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 literal.fixedSize()
@@ -156,9 +165,9 @@ struct HelpView: View {
         .accessibilityLabel(MathView.Plot(curves: curves).accessibilitySummary)
     }
 
-    private func math(_ node: MathNode, inputLayout: Bool = false) -> some View {
+    private func math(_ node: MathNode, inputLayout: Bool = false, spoken: String? = nil) -> some View {
         MathView(node: node, size: Theme.bodySize * scale, inlineFractions: true, inputLayout: inputLayout)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(node.spoken)
+            .accessibilityLabel(spoken ?? node.spoken)
     }
 }

@@ -5,7 +5,7 @@ import SwiftUI
 enum Theme {
     static let ink = color(0x1F1C19, 0xF0EBE0, contrast: (0x1F1C19, 0xFBF8F2))
     static let ink2 = color(0x3A352F, 0xD6CFC2, contrast: (0x2A2622, 0xEBE5D9))
-    static let ink3 = color(0x6B655C, 0xA9A297, contrast: (0x4A443C, 0xD8D1C4))
+    static let ink3 = color(0x605A51, 0xADA69B, contrast: (0x4A443C, 0xD8D1C4))
     static let fnc = color(0x5B3F8C, 0xC3A1F4, contrast: (0x43286E, 0xDCC6FB))     // edo-murasaki: = ≈ and the library
     static let accent = color(0x165E83, 0x5AA9CF, contrast: (0x0D4A6B, 0x8CCBE6))  // ai: caret, choice, focus
     static let pick = color(0xDCEBEF, 0x233544, contrast: (0xBCD8E3, 0x2B4A63))
@@ -23,6 +23,7 @@ enum Theme {
     static let seg = color(0xFFFDF8, 0x5A554D, contrast: (0xFFFDF8, 0x6A645B))                    // the chosen segment
     static let segShadow = color(0x3C2814, 0x000000, alpha: (0.14, 0.4))
 
+    static let settingsCard = color(0xFDFBF6, 0x2A2825)
     static let settingsPaper = color(0xF3EEE4, 0x262420)
     static let seal = color(0xC73E3A, 0xD0483E)
     static let settingsWidth: CGFloat = 620
@@ -64,10 +65,18 @@ enum Theme {
     static func appKitMath(_ size: CGFloat) -> NSFont { NSFont(name: mathFace, size: size) ?? .systemFont(ofSize: size) }
     static func mono(_ size: CGFloat) -> Font { .system(size: size, design: .monospaced) }
 
+    #if DEBUG
+    // AppKit can normalize a simulated high-contrast drawing appearance to Aqua in a test process.
+    static let testAppearanceKey = "Sangi.theme.testAppearance"
+    #endif
+
     private static func color(_ light: UInt32, _ dark: UInt32, contrast: (UInt32, UInt32)? = nil,
                               alpha: (CGFloat, CGFloat) = (1, 1), contrastAlpha: (CGFloat, CGFloat)? = nil) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let match = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+            var match = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
+            #if DEBUG
+            match = (Thread.current.threadDictionary[testAppearanceKey] as? String).map(NSAppearance.Name.init(rawValue:)) ?? match
+            #endif
             let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
             let isContrast = match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
             let pair = isContrast ? (contrast ?? (light, dark)) : (light, dark)

@@ -11,14 +11,16 @@ final class BarController {
     let model = BarModel(recentFile: URL.applicationSupportDirectory.appending(path: "Sangi/recent.json"), defaults: .standard)
     private lazy var panel = BarPanel(model: model)
 
+    func warmUp() {
+        panel.installBar()
+        model.warmUp()
+    }
+
     func toggle() { panel.isVisible ? hide() : show() }
 
     func show() {
         guard let frame = NSScreen.main?.visibleFrame else { return }
-        panel.installBar()
-        panel.setFrameTopLeftPoint(NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2))
-        panel.orderFrontRegardless()
-        panel.makeKey()
+        panel.summon(at: NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2))
     }
 
     func hide() { panel.orderOut(nil) }
@@ -49,9 +51,7 @@ final class BarPanel: NSPanel {
     }
 
     func installBar() {
-        model.dismissRecentSelection()
-        model.helpIsOpen = false
-        model.isComposing = false
+        guard contentViewController == nil else { return }
         model.editField = { [weak self] requestedRange, replacement, beforeEdit in
             guard let self else { return false }
             let wasEditing = (firstResponder as? NSTextView)?.isFieldEditor == true
@@ -96,12 +96,21 @@ final class BarPanel: NSPanel {
             }
         }
         model.evaluate()
-        // A fresh view on every show, so its task runs again and takes keyboard focus.
-        makeFirstResponder(nil)
         let host = NSHostingController(rootView: BarView(model: model))
         host.sizingOptions = [.preferredContentSize]
         contentViewController = host
         setContentSize(host.view.fittingSize)
+    }
+
+    func summon(at point: NSPoint) {
+        installBar()
+        model.dismissRecentSelection()
+        model.helpIsOpen = false
+        model.isComposing = false
+        setFrameTopLeftPoint(point)
+        orderFrontRegardless()
+        if canBecomeKey { makeKey() }
+        _ = focusInputEditor()
     }
 
     func focusInputEditor() -> NSTextView? {
@@ -112,8 +121,20 @@ final class BarPanel: NSPanel {
     }
 
     private static func inputField(in view: NSView) -> NSTextField? {
-        if let field = view as? NSTextField, field.isEditable { return field }
-        return view.subviews.lazy.compactMap { inputField(in: $0) }.first
+        find(in: view) { ($0 as? NSTextField).flatMap { $0.isEditable ? $0 : nil } }
+    }
+
+    private static func find<T>(in view: NSView, match: (NSView) -> T?) -> T? {
+        if let found = match(view) { return found }
+        for child in view.subviews {
+            if let found = find(in: child, match: match) { return found }
+        }
+        return nil
+    }
+
+    var helpScrollView: NSScrollView? {
+        guard model.helpIsOpen, model.textSize != .standard, let contentView else { return nil }
+        return Self.find(in: contentView) { $0 as? NSScrollView }
     }
 
     /// Grows and shrinks from its top edge as lines appear under the input.
@@ -131,6 +152,23 @@ final class BarPanel: NSPanel {
             if event.keyCode == kVK_Escape, modifiers.isEmpty {
                 model.escape { orderOut(nil) }
                 return
+            }
+            if modifiers.isEmpty, let scroll = helpScrollView {
+                let clip = scroll.contentView
+                let step: CGFloat = switch Int(event.keyCode) {
+                case kVK_UpArrow: -Theme.recentRowHeight * model.textSize.scale
+                case kVK_DownArrow: Theme.recentRowHeight * model.textSize.scale
+                case kVK_PageUp: -clip.bounds.height
+                case kVK_PageDown: clip.bounds.height
+                default: 0
+                }
+                if step != 0 {
+                    var bounds = clip.bounds
+                    bounds.origin.y += clip.isFlipped ? step : -step
+                    clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                    scroll.reflectScrolledClipView(clip)
+                    return
+                }
             }
             if model.helpIsOpen,
                (modifiers.isEmpty && [kVK_UpArrow, kVK_DownArrow, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))

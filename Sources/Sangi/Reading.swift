@@ -127,6 +127,17 @@ struct Reading: Equatable {
         return text[start...last]
     }
 
+    static func percentChange(in input: String) -> (start: Substring, end: Substring)? {
+        guard !input.isEmpty,
+              let command = input.prefixMatch(of: /\s*(?:%\s*|percent\s+)change\b(?:\s+from\b)?\s*/.ignoresCase())
+        else { return nil }
+        let operands = String(input[command.range.upperBound...])
+        let leading = operands.prefixMatch(of: /^(?:→|->|to\b)/.ignoresCase())?.range
+        let cut = leading ?? conversions(in: operands).first { ["to", "→", "->"].contains(operands[$0].lowercased()) }
+        guard let cut else { return (trimmed(operands[...]), "") }
+        return (trimmed(operands[..<cut.lowerBound]), trimmed(operands[cut.upperBound...]))
+    }
+
     static func openMatrix(_ input: String) -> Bool {
         var depth = 0
         for token in input.matches(of: Self.token) {
@@ -146,6 +157,8 @@ struct Reading: Equatable {
         let latex = text.replacingOccurrences(of: #"\left["#, with: "").replacingOccurrences(of: #"\right]"#, with: "")
         let cells: [[Substring]]
         let groupedNumber = /[+−-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[Ee][+−-]?\d+)?/
+        let decimalComma = /[+−-]?\d+,\d+(?:[Ee][+−-]?\d+)?/
+        if text.wholeMatch(of: decimalComma) != nil { return nil } // scalar paste uses the inline number diagnostic
         var determinant = false
         var spreadsheet = false
         var symbolic = false
@@ -171,6 +184,7 @@ struct Reading: Equatable {
                 let sheet = input.contains("\t") || rows.count > 1 && rows.allSatisfy {
                     let cell = Self.trimmed($0)
                     return cell.isEmpty || cell.wholeMatch(of: groupedNumber) != nil
+                        || cell.wholeMatch(of: decimalComma) != nil
                         || cell.wholeMatch(of: /[+−-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+−-]?\d+)?/) != nil
                 }
                 guard sheet else { return nil }
@@ -184,12 +198,14 @@ struct Reading: Equatable {
             if let empty = columns.firstIndex(where: { Self.trimmed($0).isEmpty }) {
                 return .error("Empty cell in the pasted matrix (row \(row + 1), column \(empty + 1))")
             }
-            if columns.count != width { return .error("Pasted matrix rows have different lengths") }
             var entries: [String] = []
             for (column, cell) in columns.enumerated() {
                 let entry = Self.trimmed(cell)
                 if spreadsheet, entry.wholeMatch(of: groupedNumber) != nil {
                     entries.append(entry.replacingOccurrences(of: ",", with: ""))
+                } else if spreadsheet, entry.wholeMatch(of: decimalComma) != nil {
+                    let fix = entry.replacingOccurrences(of: ",", with: ".")
+                    return .error("Use a decimal point · Change to `\(fix)` (row \(row + 1), column \(column + 1))")
                 } else if entry.wholeMatch(of: /\p{L}+/) != nil, !["π", "pi", "e", "i", "infinity"].contains(entry) {
                     guard symbolic else { return .error("Text in the pasted matrix (row \(row + 1), column \(column + 1))") }
                     entries.append("\"\(entry)\"")
@@ -197,6 +213,7 @@ struct Reading: Equatable {
                     entries.append(String(entry))
                 }
             }
+            if columns.count != width { return .error("Pasted matrix rows have different lengths") }
             rows.append(entries.joined(separator: ", "))
         }
         let matrix = width == 1 && rows.count > 1
@@ -326,7 +343,7 @@ struct Reading: Equatable {
 
     /// While a conversion target is missing, only the left-hand expression is ready to evaluate.
     static func pendingConversionSource(in input: String) -> String? {
-        guard let last = conversions(in: input).last,
+        guard percentChange(in: input) == nil, let last = conversions(in: input).last,
               input[last.upperBound...].allSatisfy(\.isWhitespace) else { return nil }
         return String(trimmed(input[..<last.lowerBound]))
     }
@@ -344,6 +361,15 @@ struct Reading: Equatable {
         if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
            s.firstMatch(of: /->|→|\bas\b/) != nil {
             diagnostic = .issue("Write limit(f, x, a)", in: typed)
+            return
+        }
+        if let (start, end) = Self.percentChange(in: typed) {
+            guard !start.isEmpty, !end.isEmpty else { unfinished = true; return }
+            if Double(MathNode.plain(String(start))) == 0 {
+                diagnostic = .issue("Percent change needs a nonzero starting value", in: typed)
+            } else {
+                expression = "((\(end)) / (\(start)) - 1) to percent"
+            }
             return
         }
         let cuts = Self.conversions(in: typed, isFunction: isFunction)

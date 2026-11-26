@@ -35,10 +35,10 @@ struct MathTests {
         ("0b1011 + 0xff", "266"), ("255 in oct", "0o377"), ("255 in base 36", "73₃₆"),
         ("5&3", "1"), ("5|3", "7"), ("~5", "−6"), ("5 xor 3", "6"), ("5 ⊕ 3", "6"),
         ("1 << 40", "1099511627776"), ("7 >> 1", "3"), ("popcount(255)", "8"), ("clz(12,8)", "4"), ("ctz(12)", "2"),
-        ("5 cm", "5 cm"), ("5 ft in cm", "(762 ∕ 5) cm"), ("5 kg to g", "5000 g"), ("2 h to s", "7200 s"),
-        ("20 °C to K", "(5863 ∕ 20) K"), ("20 Δ°C to K", "20 K"), ("20 Δ°C to Δ°F", "36 Δ°F"),
-        ("30 °C - 10 °F", "(380 ∕ 9) K"), ("20 °C + 10 K", "(6063 ∕ 20) K"), ("2 * 20 °C", "40 °C"),
-        ("5 km/h to m/s", "(25 ∕ 18) m ∕ s"), ("9.8 m/s² * 3 s", "(147 ∕ 5) m ∕ s"),
+        ("5 cm", "5 cm"), ("5 ft in cm", "152.4 cm"), ("5 kg to g", "5000 g"), ("2 h to s", "7200 s"),
+        ("20 °C to K", "293.15 K"), ("20 Δ°C to K", "20 K"), ("20 Δ°C to Δ°F", "36 Δ°F"),
+        ("30 °C - 10 °F", "(380 ∕ 9) K"), ("20 °C + 10 K", "303.15 K"), ("2 * 20 °C", "40 °C"),
+        ("5 km/h to m/s", "(25 ∕ 18) m ∕ s"), ("9.8 m/s² * 3 s", "29.4 m ∕ s"),
         ("limit(sin(x)/x,x,0)", "1"), ("2.5!", "(15 ∕ 8) ⋅ √(π)"),
         ("x!", "factorial(x)"), ("1/infinity", "0"), ("infinity - 1", "+∞")
     ])
@@ -209,8 +209,7 @@ struct MathTests {
     @Test(arguments: [
         ("σ(-12)", "28"), ("phi(-5)", "4"), ("φ(0)", "0"), ("d(-12)", "6"),
         ("∫ 0..∞ 1/(1+x^2)", "π ∕ 2"), ("lim(sin(x)/x,x,0)", "1"),
-        ("eig([1 1 0;0 1 0;1 0 1])", "[1  1  1]"),
-        ("eig([0 2 0 0;1 0 0 0;1 0 0 2;0 1 1 0])", "[√(2)  √(2)  −√(2)  −√(2)]")
+        ("eig([1 1 0;0 1 0;1 0 1])", "[1  1  1]")
     ])
     func secondRoundExactResults(_ input: String, _ expected: String) async {
         let answer = await Engine().evaluate(input)
@@ -249,14 +248,20 @@ struct MathTests {
         #expect(model.recent.first?.text == "Too large to show · 208 988 digits")
     }
 
-    @Test func repeatedQuinticEigenvaluesStayExact() async {
+    @Test func repeatedQuinticEigenvaluesKeepMultiplicity() async {
+        let engine = Engine()
         let companion = ["0 0 0 0 1", "1 0 0 0 1", "0 1 0 0 0", "0 0 1 0 0", "0 0 0 1 0"]
         let zero = "0 0 0 0 0"
         let rows = companion.map { $0 + " " + zero } + companion.map { zero + " " + $0 }
-        let answer = await Engine().evaluate("eig([\(rows.joined(separator: ";"))])")
+        let answer = await engine.evaluate("eig([\(rows.joined(separator: ";"))])")
         guard case .vector(let roots) = answer.tree else { Issue.record("Repeated quintic roots missing"); return }
-        #expect(!answer.isError && !answer.approximate && roots.count == 10)
+        #expect(!answer.isError && answer.approximate && roots.count == 10)
         #expect(Dictionary(grouping: roots, by: \.latex).values.map(\.count).sorted() == [2, 2, 2, 2, 2])
+        let repeated = await engine.evaluate("eig([0 2 0 0;1 0 0 0;1 0 0 2;0 1 1 0])")
+        #expect(repeated.approximate && repeated.text.contains("1.4142136"))
+        let six = await engine.evaluate("eig([0 0 0 0 0 1;1 0 0 0 0 1;0 1 0 0 0 0;0 0 1 0 0 0;0 0 0 1 0 0;0 0 0 0 1 0])")
+        guard case .vector(let values) = six.tree else { Issue.record("Six eigenvalues missing"); return }
+        #expect(six.approximate && values.count == 6 && !six.text.contains("RootOf"))
     }
 
     @Test func pasteGroupsAndHeaders() {

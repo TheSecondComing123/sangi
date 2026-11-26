@@ -16,7 +16,7 @@ extension MathNode {
     var latex: String {
         switch self {
         case .number(let v):
-            let v = Self.plain(v)
+            let v = Self.plain(v).replacing(/\s*∕\s*/) { _ in "/" }
             guard let slash = v.firstIndex(of: "/") else { return Self.texNumber(v) }
             let sign = v.hasPrefix("-") ? "-" : ""
             return sign + "\\frac{\(Self.texNumber(String(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])))}{\(Self.texNumber(String(v[v.index(after: slash)...])))}"
@@ -49,6 +49,9 @@ extension MathNode {
                 if case .vector(let cells) = item { cells.map(\.latex).joined(separator: " & ") } else { item.latex }
             }
             return "\\begin{bmatrix} " + rows.joined(separator: " \\\\ ") + " \\end{bmatrix}"
+        case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
+            return lower.latex + (closedLower ? " \\le " : " < ") + name
+                + (closedUpper ? " \\le " : " < ") + upper.latex
         case .solutions(let name, let approximate, let roots):
             return name + (approximate ? " \\approx " : " = ") + roots.map(\.latex).joined(separator: ", ")
         case .plot: return ""
@@ -56,7 +59,178 @@ extension MathNode {
         }
     }
 
-    func code(_ language: CodeLanguage) -> String? { source(.code(language)) }
+    var unsignedTerm: MathNode? {
+        switch self {
+        case .negate(let x): return x
+        case .number(let v) where v.hasPrefix("−") || v.hasPrefix("-"):
+            return .number(String(v.dropFirst()))
+        case .multiply(let terms):
+            guard let first = terms.first?.unsignedTerm else { return nil }
+            return .multiply([first] + terms.dropFirst())
+        default: return nil
+        }
+    }
+
+    @MainActor static let repeatingNumber = /([−-]?[0-9]*\.[0-9]*)¯([0-9]+)/
+    @MainActor static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
+    @MainActor static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
+    @MainActor var spoken: String {
+        switch self {
+        case .number(let v):
+            if let positive = unsignedTerm { return "minus " + positive.spoken }
+            if v == "∞" || v == "+∞" { return "infinity" }
+            if let m = v.wholeMatch(of: Self.fractionNumber) {
+                if m.2 == "1", let fraction = Self.unitFractions[String(m.3)] { return fraction }
+                return "\(m.2) over \(m.3)"
+            }
+            if let m = v.wholeMatch(of: Self.scientificNumber) {
+                return "\(m.1) times ten to the power of \(MathNode.number(String(m.2)).spoken)"
+            }
+            if let m = v.wholeMatch(of: Self.repeatingNumber) {
+                let transition = m.1.hasSuffix(".") ? "" : ", then "
+                return "\(m.1)\(transition)\(m.2) repeating"
+            }
+            if v.hasSuffix("%") { return "\(v.dropLast()) percent" }
+            if v.hasSuffix("°") { return "\(v.dropLast()) " + Self.spokenUnit("°", plural: v != "1°") }
+            return v
+        case .variable(let v): return ["π": "pi", "∞": "infinity", "%": "percent"][v] ?? v
+        case .unit(let v): return Self.spokenUnit(v)
+        case .text(let v):
+            if let operation = Self.operators[v.trimmingCharacters(in: .whitespaces)] { return operation }
+            return v.replacing(/[≤≥<>≠=∕]/) { " " + (Self.operators[String($0.0)] ?? String($0.0)) + " " }
+                .replacing(Self.scientificNumber) { MathNode.number(String($0.0)).spoken }
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        case .divide(.unit(let a), .unit(let b)): return Self.spokenUnit(a + "/" + b)
+        case .divide(.number("1"), .number(let b)) where Self.unitFractions[b] != nil:
+            return Self.unitFractions[b] ?? ""
+        case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
+        case .power(let a, .number("2")): return "\(a.groupedSpeech) squared"
+        case .power(let a, .number("3")): return "\(a.groupedSpeech) cubed"
+        case .power(let a, let b): return "\(a.groupedSpeech) to the power of \(b.groupedSpeech)"
+        case .negate(let x): return "minus \(x.groupedSpeech)"
+        case .parens(let x): return "open parenthesis, \(x.spoken), close parenthesis"
+        case .multiply(let terms):
+            return Self.spokenProduct(terms)
+        case .add(let terms):
+            return terms.enumerated().map { i, term in
+                if i == 0 { return term.spoken }
+                if let positive = term.unsignedTerm { return " minus " + positive.spoken }
+                return ", plus " + term.spoken
+            }.joined()
+        case .function(let name, let args):
+            if (name == "√" || name == "sqrt"), let x = args.first, args.count == 1 {
+                return "the square root of \(x.spoken)" + (x.isAtom ? "" : ", end root")
+            }
+            if name == "∫", args.count == 4 {
+                return "the integral from \(args[0].spoken) to \(args[1].spoken) of \(args[2].spoken), with respect to \(args[3].spoken)"
+            }
+            let head = ["sin": "sine", "cos": "cosine", "tan": "tangent", "ln": "natural log",
+                        "log₁₀": "log base ten", "fresnels": "Fresnel S", "fresnelc": "Fresnel C",
+                        "abs": "the absolute value", "cbrt": "the cube root", "asin": "arc sine", "arcsin": "arc sine",
+                        "acos": "arc cosine", "arccos": "arc cosine", "atan": "arc tangent", "arctan": "arc tangent"][name] ?? name
+            return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ")
+        case .vector(let items):
+            if case .vector(let first)? = items.first {
+                let rows = items.enumerated().map { index, row in
+                    let name = index == 0 ? "row" : "Row"
+                    let cells = if case .vector(let cells) = row { cells } else { [row] }
+                    return "\(name) \(index + 1): " + cells.map(\.spokenListEntry).joined(separator: ", ")
+                }
+                return "\(items.count) by \(first.count) matrix: " + rows.joined(separator: ". ") + "."
+            }
+            let entries = items.map(\.spokenListEntry)
+            guard let last = entries.last else { return "empty vector" }
+            return entries.count == 1 ? last : entries.dropLast().joined(separator: ", ") + " and " + last
+        case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
+            let left = closedLower ? " less than or equal to " : " less than "
+            let right = closedUpper ? " less than or equal to " : " less than "
+            return lower.spoken + left + name + right + upper.spoken
+        case .solutions(let name, let approximate, let roots):
+            return name + (approximate ? " approximately " : " equals ") + roots.map(\.spokenListEntry).joined(separator: " or ")
+        case .plot(let curves): return "Plot of " + curves.map(\.label).joined(separator: ", ")
+        }
+    }
+
+    @MainActor static func spokenProduct(_ terms: [MathNode], written: Bool = false) -> String {
+        let explicit = written || terms.contains { if case .text = $0 { true } else { false } }
+        let terms = terms.filter {
+            if case .text(let text) = $0 { return !text.allSatisfy(\.isWhitespace) }
+            return true
+        }
+        var speech = ""
+        for (index, term) in terms.enumerated() {
+            let unit = term.unitExpression?.source(.plain)
+            if index > 0 { speech += explicit || unit != nil ? " " : " times " }
+            let singular = index > 0 && (terms[index - 1].unsignedTerm ?? terms[index - 1]) == .number("1")
+            speech += unit.map { Self.spokenUnit($0, plural: index > 0 && !singular) } ?? term.groupedSpeech
+        }
+        return speech
+    }
+
+    @MainActor private var groupedSpeech: String { isSum ? MathNode.parens(self).spoken : spoken }
+    @MainActor private var spokenListEntry: String { spoken.replacingOccurrences(of: ", plus ", with: " plus ") }
+
+    private static func spokenUnit(_ symbol: String, plural: Bool = false) -> String {
+        if let slash = symbol.firstIndex(of: "/") {
+            return spokenUnit(String(symbol[..<slash]), plural: plural) + " per " + spokenUnit(String(symbol[symbol.index(after: slash)...]))
+        }
+        if symbol == "%" { return "percent" }
+        let name = UnitChoice.choices.first(where: { $0.symbol == symbol })?.name
+            ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius", "Δ°F": "degree Fahrenheit"][symbol]
+        guard let name else { return symbol }
+        if name.hasPrefix("degrees ") { return plural ? name : "degree " + name.dropFirst("degrees ".count) }
+        if name.hasPrefix("degree ") { return plural ? "degrees " + name.dropFirst("degree ".count) : name }
+        guard plural else { return name }
+        let parts = name.components(separatedBy: " per ")
+        let first = parts[0]
+        let inflected: String
+        if first.hasSuffix("foot") { inflected = first.dropLast(4) + "feet" }
+        else if first.hasSuffix("inch") { inflected = first + "es" }
+        else if first.hasSuffix("hertz") || first.hasSuffix("s") { inflected = first }
+        else { inflected = first + "s" }
+        return ([inflected] + parts.dropFirst()).joined(separator: " per ")
+    }
+
+    private static let unitFractions = ["2": "one half", "3": "one third", "4": "one quarter",
+                                        "5": "one fifth", "6": "one sixth", "7": "one seventh",
+                                        "8": "one eighth", "9": "one ninth", "10": "one tenth"]
+    private static let operators = ["+": "plus", "−": "minus", "-": "minus", "=": "equals", "≈": "approximately",
+                                    "*": "times", "·": "times", "×": "times", "/": "divided by", "!": "factorial", "%": "percent", "∕": "over",
+                                    ">": "greater than", "≥": "greater than or equal to", "≠": "not equal to",
+                                    "<": "less than", "≤": "less than or equal to"]
+
+    func code(_ language: CodeLanguage) -> String? {
+        if let code = source(.code(language)) { return code }
+        let (magnitude, unit) = quantityParts
+        guard let unit, let value = magnitude.source(.code(language)) else { return nil }
+        let literal = unit.debugDescription
+        return language == .cpp ? "std::pair{\(value), \(literal)}" : "(\(value), \(literal))"
+    }
+
+    private var quantityParts: (MathNode, String?) {
+        if let unit = unitExpression?.source(.plain) { return (.number("1"), unit) }
+        switch self {
+        case .multiply(let factors):
+            let parts = factors.map(\.quantityParts)
+            let values = parts.filter { $0.1 == nil || $0.0 != .number("1") }.map(\.0)
+            let units = parts.compactMap(\.1)
+            let magnitude: MathNode = values.count > 1 ? .multiply(values) : values.first ?? .number("1")
+            return (magnitude, units.isEmpty ? nil : units.joined(separator: "*"))
+        case .divide(let a, let b):
+            let (top, numerator) = a.quantityParts, (bottom, denominator) = b.quantityParts
+            let value = bottom == .number("1") ? top : .divide(top, bottom)
+            let units = denominator.map {
+                (numerator ?? "1") + "/" + ($0.contains("*") || $0.contains("/") ? "(\($0))" : $0)
+            } ?? numerator
+            return (value, units)
+        case .negate(let node):
+            let (value, unit) = node.quantityParts
+            return (.negate(value), unit)
+        case .parens(let node):
+            return node.quantityParts
+        default: return (self, nil)
+        }
+    }
 
     func exactCopy(_ style: ExactCopy) -> String? { source(style == .plain ? .plain : .unicode) }
 
@@ -155,7 +329,7 @@ extension MathNode {
             for (index, factor) in factors.enumerated() {
                 if let unit = factor.unitExpression {
                     guard let part = unit.source(style) else { return nil }
-                    result += (result.isEmpty || part.hasPrefix("°") ? "" : " ") + part
+                    result += (result.isEmpty || part.hasPrefix("°") || part == "%" ? "" : " ") + part
                 } else {
                     let quantity = factors.dropFirst(index + 1).first?.unitExpression != nil
                     guard let part = operand(factor, wrap: factor.isSum || (!quantity && factor.needsProductParens)) else { return nil }
@@ -200,6 +374,10 @@ extension MathNode {
             }
             guard let call = style.function(name), let arguments = list(args) else { return nil }
             return call + "(" + arguments.joined(separator: ", ") + ")"
+        case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
+            guard !style.isCode, let low = lower.source(style), let high = upper.source(style) else { return nil }
+            let included = style == .unicode ? " ≤ " : " <= "
+            return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
         case .solutions(let name, let approximate, let roots) where !style.isCode:
             return list(roots).map { name + (approximate ? " ≈ " : " = ") + $0.joined(separator: ", ") }
         case .vector(let items), .solutions(_, _, let items):
@@ -214,6 +392,7 @@ extension MathNode {
     private var unitExpression: MathNode? {
         switch self {
         case .unit: self
+        case .variable("%"): .unit("%")
         case .power(let base, _) where base.unitExpression != nil: self
         case .divide(let a, let b) where a.unitExpression != nil && b.unitExpression != nil: self
         case .parens(let content): content.unitExpression

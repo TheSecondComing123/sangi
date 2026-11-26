@@ -57,8 +57,7 @@ final class E2E {
         panel.alphaValue = 0
         BarPanel.keepOpen = true   // the panel can still become key and lose it while Alan works; keep it up
         panel.installBar()
-        panel.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-        panel.orderFrontRegardless()
+        panel.summon(at: Self.offscreen)
         guard !NSApp.isActive, !panel.isKeyWindow else { throw Failure("test panel took system focus") }
         guard let content = panel.contentView else { throw Failure("bar has no hosting view") }
         try await eventually {
@@ -77,6 +76,7 @@ final class E2E {
                 guard step.count == 1, let (operation, value) = step.first else {
                     throw Failure("each step needs exactly one operation")
                 }
+                guard let content = panel.contentView else { throw Failure("bar has no hosting view") }
                 switch (operation, value) {
                 case ("type", let string as String):
                     try withUndoGroup(if: testsUndo) { try type(string) }
@@ -113,6 +113,11 @@ final class E2E {
                     } otherwise: { self.mismatches(expected).joined(separator: "; ") }
                 case ("setting", let change as [String: Any]) where change.count == 1:
                     try changeSetting(change.first!)
+                case ("measureSummon", let measure as Bool) where measure:
+                    try await measureSummon(cold: false)
+                    try await measureSummon(cold: true)
+                case ("resetScope", let reset as Bool) where reset:
+                    model.resetScope()
                 case ("snapWindow", let name as String):
                     guard snapshots.insert(name).inserted else { throw Failure("duplicate snapshot \(name)") }
                     try await snapshotWindow(name, to: output.appending(path: "\(name).png"))
@@ -129,6 +134,52 @@ final class E2E {
                 throw Failure("step \(index + 1) \(Self.json(step)): \(error)")
             }
         }
+    }
+
+    private static let offscreen = NSPoint(x: -20_000, y: -20_000)
+
+    private func measureSummon(cold: Bool) async throws {
+        let label = cold ? "cold" : "warm"
+        let underLoad = ProcessInfo.processInfo.environment["SANGI_E2E_UNDER_LOAD"] == "1"
+        let limit = cold && underLoad ? 150.0 : 50.0
+        let originalHost = panel.contentViewController
+        defer {
+            if cold {
+                panel.orderOut(nil)
+                panel.makeFirstResponder(nil)
+                panel.contentViewController = originalHost
+                panel.summon(at: Self.offscreen)
+            }
+        }
+        var samples: [Double] = []
+        for _ in 0..<20 {
+            panel.orderOut(nil)
+            try await Task.sleep(for: .milliseconds(16))
+            if cold {
+                panel.makeFirstResponder(nil)
+                panel.contentViewController = nil
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            let elapsed = await withCheckedContinuation { continuation in
+                CATransaction.begin()
+                CATransaction.setCompletionBlock {
+                    continuation.resume(returning: (ProcessInfo.processInfo.systemUptime - start) * 1000)
+                }
+                panel.summon(at: Self.offscreen)
+                panel.contentView?.layoutSubtreeIfNeeded()
+                panel.displayIfNeeded()
+                CATransaction.commit()
+            }
+            guard panel.isVisible, !NSApp.isActive, !panel.isKeyWindow else {
+                throw Failure("summon did not keep the offscreen panel visible and non-key")
+            }
+            samples.append(elapsed)
+        }
+        samples.sort()
+        let median = (samples[9] + samples[10]) / 2
+        let p95 = samples[18]
+        print(String(format: "%@ summon (n=20): median %.2f ms, p95 %.2f ms", label, median, p95))
+        guard median < limit else { throw Failure("\(label) summon median must be under \(Int(limit)) ms") }
     }
 
     private func changeSetting(_ change: (key: String, value: Any)) throws {
@@ -151,15 +202,11 @@ final class E2E {
         let delegate = AppDelegate(defaults: defaults) { _ in false }
         let conflict = OpenShortcut(keyCode: UInt16(kVK_Space), modifiers: NSEvent.ModifierFlags.control.rawValue, character: " ")
         let view: AnyView
-        if name == "first-launch" {
+        if name.hasPrefix("first-launch") {
             delegate.shortcutWarning = OpenShortcut.standard.registrationWarning
             view = AnyView(FirstLaunchView(delegate: delegate, start: { _ in }))
         } else {
-            let paneName = switch name {
-            case "shortcut": "General"
-            case "appearance-200": "Appearance"
-            default: name.capitalized
-            }
+            let paneName = name == "shortcut" ? "General" : name.split(separator: "-").first?.capitalized ?? ""
             guard let pane = SangiSettingsView.Pane(rawValue: paneName) else { throw Failure("unknown window \(name)") }
             if name == "shortcut" { delegate.shortcutWarning = conflict.systemWarning(keeping: delegate.shortcut) }
             // AppKit's off-screen bitmap omits the native tab strip's composited control.
@@ -167,13 +214,13 @@ final class E2E {
         }
         let host = NSHostingController(rootView: view)
         let window = NSWindow(contentViewController: host)
-        if name == "first-launch" {
+        if name.hasPrefix("first-launch") {
             window.styleMask = [.titled, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
         } else {
             window.styleMask = [.titled, .closable]
-            window.title = name.hasPrefix("appearance") ? "Appearance" : name == "shortcut" ? "General" : name.capitalized
+            window.title = name == "shortcut" ? "General" : name.split(separator: "-").first?.capitalized ?? ""
         }
         window.isReleasedWhenClosed = false
         window.appearance = panel.appearance
@@ -264,6 +311,7 @@ final class E2E {
             "shift-tab": ("\u{19}", kVK_Tab, .shift), "return": ("\r", kVK_Return, []),
             "delete": ("\u{7F}", kVK_Delete, []), "cmd-delete": ("\u{7F}", kVK_Delete, .command),
             "up": ("\u{F700}", kVK_UpArrow, .numericPad), "down": ("\u{F701}", kVK_DownArrow, .numericPad),
+            "page-down": ("\u{F72D}", kVK_PageDown, []), "page-up": ("\u{F72C}", kVK_PageUp, []),
             "left": ("\u{F702}", kVK_LeftArrow, .numericPad), "right": ("\u{F703}", kVK_RightArrow, .numericPad),
             "shift-left": ("\u{F702}", kVK_LeftArrow, [.numericPad, .shift]),
             "cmd-return": ("\r", kVK_Return, .command), "cmd-enter": ("\u{03}", kVK_ANSI_KeypadEnter, .command),
@@ -337,6 +385,7 @@ final class E2E {
         let selectedText = editor.map { ($0.string as NSString).substring(with: $0.selectedRange()) }
         let state: [String: Any] = [
             "input": model.input, "answer": model.answer, "form": model.title(for: model.shownForm),
+            "spoken": model.spokenAnswer,
             "status": model.status.map { String($0.text.characters) as Any } ?? NSNull(),
             "recent": model.recent.count, "rows": model.recentRows.map(\.input),
             "selected": model.recentSelection.map { $0 as Any } ?? NSNull(),
@@ -346,6 +395,7 @@ final class E2E {
             "canKeepGoing": model.canKeepGoing,
             "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
             "visible": panel.isVisible, "copied": model.copied, "help": model.helpIsOpen, "helpExamples": model.helpExamples.values.filter { $0.tree != nil }.count,
+            "helpScrolled": panel.helpScrollView.map { $0.documentVisibleRect.minY > 0 } ?? false,
             "textSize": model.textSize.rawValue, "barWidth": panel.contentView?.bounds.width ?? 0,
             "unfinished": model.isUnfinished,
             "note": model.note.map { $0 as Any } ?? NSNull(), "approximate": model.approximate,

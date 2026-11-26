@@ -22,12 +22,12 @@ struct BarView: View {
             } else {
                 if showResult {
                     if let curves = model.plot {
-                        MathView.Plot(curves: curves)
+                        MathView.Plot(curves: curves, scale: scale)
                     } else if isLong && !model.answer.isEmpty { longRow }
                     if let status = model.status { statusLine(status) }
                     if !model.forms.isEmpty { formsLine }
                 }
-                if !model.variables.isEmpty { scopeLine }
+                if !model.variables.isEmpty && suggestions.isEmpty { scopeLine }
                 if Reading.openMatrix(model.input) {
                     let semicolon = Text(";").font(Theme.mono(hintSize))
                     let bracket = Text("]").font(Theme.mono(hintSize))
@@ -51,8 +51,10 @@ struct BarView: View {
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif
         .background {
-            answerView.hidden().accessibilityHidden(true)
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
+            if showResult, !model.helpIsOpen, !model.answer.isEmpty, model.plot == nil {
+                answerView.hidden().accessibilityHidden(true)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
+            }
         }
         .background { paper }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
@@ -70,12 +72,6 @@ struct BarView: View {
         }
         .task(id: ExampleRequest(expression: model.exampleExpression, math: model.math)) {
             if let expression = model.exampleExpression { await model.loadExample(expression) }
-        }
-        .task {   // runs on every show: the controller installs a fresh view each time
-            #if DEBUG
-            if E2E.enabled { return }   // SwiftUI focus makes the window key; e2e drives the field without taking the keyboard
-            #endif
-            focused = true
         }
         .task(id: ExampleRequest(expression: model.input.isEmpty && model.recent.isEmpty ? "" : nil, math: model.math)) {
             if model.input.isEmpty { await model.loadExamples() }
@@ -97,7 +93,7 @@ struct BarView: View {
     private var longLine: CGFloat { Theme.longAnswerLine * scale }
     private var longHeight: CGFloat { min(Theme.longAnswerHeight * scale, 320) }
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
-    private var visibleRecentRows: Int { scale > 1.5 ? 4 : 6 }
+    private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
     /// Wide or tall answers take their own lines under the input.
     private var isLong: Bool {
@@ -106,17 +102,18 @@ struct BarView: View {
 
     private var answerLabel: String {
         if let summary = model.answerTooLarge { return summary }
-        if answerOwnsRelation { return model.tree?.spoken ?? model.answer }
-        let value = model.tree?.spoken ?? model.answer
+        let value = model.spokenAnswer
+        if answerOwnsRelation { return value }
         if model.canKeepGoing, let digits = model.partialDigits {
             return "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
         }
-        return (model.approximate ? "Approximately " : "Equals ") + value
+        return model.approximate ? value : "Equals " + value
     }
 
     private var answerOwnsRelation: Bool {
         if model.answerTooLarge != nil { return true }
         if case .solutions = model.tree { return true }
+        if case .interval = model.tree { return true }
         return false
     }
 
@@ -139,7 +136,7 @@ struct BarView: View {
             Text(answerOwnsRelation ? "" : model.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
                 .foregroundStyle(Theme.fnc)
-                .frame(width: Theme.gutterWidth, height: longLine)
+                .frame(width: Theme.gutterWidth * scale, height: longLine)
                 .accessibilityHidden(true)
             Group {
                 if let text = model.longText ?? (model.tree == nil ? model.answer : nil) {
@@ -171,8 +168,8 @@ struct BarView: View {
         HStack(spacing: Theme.rowGap) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
-                .frame(width: Theme.gutterWidth, height: Theme.gutterWidth)
-                .frame(height: Theme.hit)
+                .frame(width: Theme.gutterWidth * scale, height: Theme.gutterWidth * scale)
+                .frame(height: Theme.hit * scale)
                 .accessibilityHidden(true)
             inputField
             if showResult, model.plot != nil {
@@ -298,20 +295,27 @@ struct BarView: View {
             model.acceptSuggestion(row)
             focused = true
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
+            let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+            layout {
                 VStack(alignment: .leading, spacing: 2) {
                     switch row {
                     case .library(let entry):
                         signature(entry)
                     case .unit(let unit, _):
                         Text(unit.symbol).font(Theme.math(bodySize))
+                    case .variable(let definition):
+                        Text(MathView.mathItalic(definition.name)).font(Theme.math(bodySize))
                     case .recent:
                         EmptyView()
                     }
                     if let source, let answer, !answer.isError, !answer.text.isEmpty {
                         HStack(spacing: buttonSize * Theme.relationSpace) {
-                            InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
-                            Text(answer.approximate ? "≈" : "=")
+                            ViewThatFits(in: .horizontal) {
+                                InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
+                                Text(source).lineLimit(2)
+                            }
+                            Text(answer.approximate ? "≈" : "=").accessibilityHidden(true)
                             previewValue(answer, size: buttonSize)
                         }
                         .font(Theme.math(buttonSize))
@@ -324,7 +328,7 @@ struct BarView: View {
                     .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
             }
             .foregroundStyle(Theme.ink)
-            .lineLimit(1)
+            .lineLimit(scale == 1 ? 1 : 3)
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
@@ -347,7 +351,7 @@ struct BarView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(summary ?? answer.tree?.spoken ?? answer.text)
+        .accessibilityLabel(summary ?? answer.spoken)
     }
 
     private func signatureText(_ name: String) -> AttributedString {
@@ -395,7 +399,7 @@ struct BarView: View {
         let isHistory = !model.recent.isEmpty
         let separatorHeight = 4 + Theme.hairline
         return Group {
-            if let first = rows.first {
+            if !rows.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     Rectangle().fill(Theme.line).frame(height: Theme.hairline)
                     if isHistory {
@@ -409,45 +413,55 @@ struct BarView: View {
                     } else {
                         Spacer().frame(height: 8)
                     }
-                    ScrollViewReader { scroll in
-                        List(rows) { row in
-                            VStack(spacing: 0) {
-                                if row.id != first.id {
-                                    Rectangle().fill(Theme.line)
-                                        .frame(height: Theme.hairline)
-                                        .padding(.leading, Theme.textColumn - Theme.recentListInset)
-                                        .padding(.trailing, 8)
-                                        .frame(height: separatorHeight)
-                                        .accessibilityHidden(true)
-                                }
-                                recentOption(row, selected: row.id == chosen)
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                    if rows.count <= visibleRecentRows {
+                        VStack(spacing: 0) {
+                            recentOptions(rows, chosen: chosen, separatorHeight: separatorHeight)
                         }
-                        .listStyle(.plain)
-                        .environment(\.defaultMinListRowHeight, 0)
-                        .contentMargins(0, for: .scrollContent)
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.never)
-                        .padding(.horizontal, -8)   // cancel the table view's own row inset, so rows sit on the 52 pt line
-                        .frame(height: CGFloat(min(rows.count, visibleRecentRows)) * (recentHeight + separatorHeight) - separatorHeight)
+                        .accessibilityElement(children: .contain)
                         .accessibilityLabel(isHistory ? "Recent" : "Examples")
-                        .onChange(of: chosen) {
-                            if let chosen { scroll.scrollTo(chosen) }
+                    } else {
+                        ScrollViewReader { scroll in
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    recentOptions(rows, chosen: chosen, separatorHeight: separatorHeight)
+                                }
+                            }
+                            .scrollIndicators(.never)
+                            .frame(height: CGFloat(visibleRecentRows) * (recentHeight + separatorHeight) - separatorHeight)
+                            .accessibilityLabel(isHistory ? "Recent" : "Examples")
+                            .onChange(of: chosen) {
+                                if let chosen { scroll.scrollTo(chosen) }
+                            }
                         }
                     }
-                    Text(chosen == nil ? "↑↓ choose · ↩ use" : isHistory ? "↩ use · ⌘⌫ remove · esc dismiss" : "↩ use · esc dismiss")
-                        .font(.system(size: hintSize))
-                        .foregroundStyle(Theme.ink3)
-                        .frame(minHeight: Theme.hit)
-                        .padding(.leading, Theme.textColumn - Theme.recentListInset)
-                        .padding(.top, 8)
-                        .padding(.bottom, Theme.rowInset)
-                        .accessibilityHidden(true)
+                    Text(chosen == nil ? "↑↓ choose · ↩ use · ⌘? help" : isHistory ? "↩ use · ⌘⌫ remove · esc dismiss" : "↩ use · esc dismiss")
+                        .accessibilityLabel(chosen == nil ? "Up or down to choose, Return to use, Command question mark for Help"
+                            : isHistory ? "Return to use, Command Delete to remove, Escape to dismiss" : "Return to use, Escape to dismiss")
+                    .font(.system(size: hintSize))
+                    .foregroundStyle(Theme.ink3)
+                    .frame(minHeight: Theme.hit)
+                    .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                    .padding(.trailing, Theme.barInset - Theme.recentListInset)
+                    .padding(.top, 8)
+                    .padding(.bottom, Theme.rowInset)
                 }
                 .padding(.horizontal, Theme.recentListInset)
+            }
+        }
+    }
+
+    private func recentOptions(_ rows: [RecentEntry], chosen: UUID?, separatorHeight: CGFloat) -> some View {
+        ForEach(rows) { row in
+            VStack(spacing: 0) {
+                if row.id != rows.first?.id {
+                    Rectangle().fill(Theme.line)
+                        .frame(height: Theme.hairline)
+                        .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                        .padding(.trailing, 8)
+                        .frame(height: separatorHeight)
+                        .accessibilityHidden(true)
+                }
+                recentOption(row, selected: row.id == chosen)
             }
         }
     }
@@ -468,14 +482,14 @@ struct BarView: View {
                     if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
                     ViewThatFits {
                         if let tree = row.tree { MathView(node: tree, size: bodySize, inlineFractions: true).fixedSize() }
-                        Text(row.text)
+                        Text(MathView.grouped(row.text))
                     }
                 }
                 .foregroundStyle(Theme.ink)
                 .frame(width: BarController.width / 2, height: recentHeight, alignment: .trailing)
             }
             .font(Theme.math(bodySize))
-            .lineLimit(1)
+            .lineLimit(scale == 1 ? 1 : 3)
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
             .frame(height: recentHeight)
@@ -485,7 +499,9 @@ struct BarView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(row.input), \(row.approximate ? "approximately" : "equals") \(row.tree?.spoken ?? row.text)")
+        .accessibilityLabel { _ in
+            SpokenLabel { InputSyntax(row.input, logReading: row.logReading).spoken + ", " + row.spoken }
+        }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -500,8 +516,8 @@ struct BarView: View {
                 case .stopped: Glyph.stopped.stroke(Theme.ink3, style: Glyph.stroke(1.4))
                 }
             }
-            .frame(width: 18, height: 18)
-            .frame(width: Theme.gutterWidth, height: Theme.hit)
+            .frame(width: 18 * scale, height: 18 * scale)
+            .frame(width: Theme.gutterWidth * scale, height: Theme.hit * scale)
             .accessibilityHidden(true)
             Group {
                 if model.diagnostic?.fix?.label == "Change to", let mod = InputDiagnostic.modulus(in: model.input) {
@@ -629,12 +645,31 @@ struct BarView: View {
             Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if let note = model.note { Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3) }
+            if scale < 1.5 { formNote }
         }
         .frame(minHeight: Theme.hit)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, Theme.barInset)
-        .padding(.bottom, Theme.rowInset)
+        .padding(.bottom, scale < 1.5 || model.note == nil ? Theme.rowInset : 4)
+        .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
+            if scale >= 1.5, model.note != nil {
+                formNote.padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
+                    .padding(.bottom, Theme.rowInset)
+            }
+        }
+    }
+
+    @ViewBuilder private var formNote: some View {
+        if let note = model.note {
+            if note == "ln for natural log" {
+                let name = Text("ln").font(Theme.math(hintSize)).foregroundStyle(Theme.fnc)
+                Text("\(name) for natural log").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
+                    .accessibilityLabel("L N for natural log")
+            } else {
+                Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
+                    .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
+            }
+        }
     }
 
     /// Washi: paper over a blur, grain behind the content. Reduce Transparency makes it solid; Increase Contrast drops the grain.
@@ -675,9 +710,9 @@ struct BarView: View {
                         .transition(.opacity)
                 }
             }
-            .frame(width: 16, height: 16)
+            .frame(width: 16 * scale, height: 16 * scale)
             .animation(.easeOut(duration: Theme.copyDuration), value: model.copied)
-            .frame(width: Theme.hit, height: Theme.hit)
+            .frame(width: Theme.hit * scale, height: Theme.hit * scale)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

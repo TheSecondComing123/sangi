@@ -1,0 +1,6 @@
+[
+  {"measureSummon":true},
+  {"wait":"idle"},
+  {"type":"2+3"},
+  {"expect":{"input":"2+3","answer":"5","barWidth":680}}
+]

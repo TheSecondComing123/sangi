@@ -17,14 +17,14 @@ import Testing
         .multiply([.number("−2"), .power(.variable("x"), .number("3"))]),
         .divide(.number("1"), .number("3")),
     ])
-    #expect(difference.spoken == "square root of 2, end root minus 2 times x to the power of 3 plus fraction 1 over 3, end fraction")
+    #expect(difference.spoken == "the square root of 2 minus 2 times x cubed, plus one third")
     #expect(MathNode.number("1.606938E−60").spoken == "1.606938 times ten to the power of minus 60")
-    #expect(MathNode.number("0.¯476190").spoken == "0. 476190 repeating")
+    #expect(MathNode.number("0.¯476190").spoken == "0.476190 repeating")
     #expect(MathNode.number("−3 ∕ 4").spoken == "minus 3 over 4")
 }
 
 @Test @MainActor func unitsAnswerKeepsItsRatio() async throws {
     let answer = await Engine().evaluate("5 km/h to m/s")
     let tree = try #require(answer.tree)
-    #expect(tree.spoken.contains("m per s"), "\(tree.spoken)")
+    #expect(tree.spoken.contains("metres per second"), "\(tree.spoken)")
 }

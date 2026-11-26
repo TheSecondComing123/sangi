@@ -124,7 +124,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
 @Test func pythonExportRejectsUnsupportedDisplayNodes() {
     #expect(MathNode.text("x = 2 || x = −2").code(.python) == nil)
-    #expect(MathNode.multiply([.number("5"), .unit("cm")]).code(.python) == nil)
+    #expect(MathNode.multiply([.number("5"), .unit("cm")]).code(.python) == #"(5, "cm")"#)
     #expect(MathNode.function("sec", [.variable("x")]).code(.python) == nil)
     #expect(MathNode.divide(.number("1"), .number("2")).code(.python) == "1/2")
 }
@@ -283,7 +283,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
         await model.waitForEvaluation()
         #expect(model.answer == value)
     }
-    #expect(!model.forms.contains(.code) && !model.forms.contains(.decimal))
+    #expect(model.forms.contains(.code) && !model.forms.contains(.decimal))
 
     for (input, form, value) in [
         ("360 to factors", AnswerForm.factors, "2³ ⋅ 3² ⋅ 5"),

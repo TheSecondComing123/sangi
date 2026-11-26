@@ -25,6 +25,11 @@ struct Answer: Sendable {
     var resumable = false
     var hasDecimal = false
     var unfinished = false
+
+    @MainActor var spoken: String {
+        if case .solutions = tree { return tree?.spoken ?? text }
+        return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
+    }
 }
 
 /// Retains the calculator's exact result independently of the displayed form.
@@ -110,7 +115,11 @@ final class Engine: Sendable {
                     }
                     defer { free(text); free(tree); free(message); free(note) }
                     let engineMessage = message.map { raw in
-                        String(cString: raw).replacing(/\bSangiScope_+\d+\b/) { token in
+                        let message = String(cString: raw)
+                        if message.hasPrefix("isn’t a unit at target"), Reading.percentChange(in: expression) != nil {
+                            return "Percent change needs compatible units"
+                        }
+                        return message.replacing(/\bSangiScope_+\d+\b/) { token in
                             aliases.first { $0.value == token.0 }?.key ?? String(token.0)
                         }
                     }

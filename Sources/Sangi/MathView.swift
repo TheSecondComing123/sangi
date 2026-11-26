@@ -9,24 +9,21 @@ struct MathView: View {
     var inlineFractions = false
     var inputLayout = false
 
-    fileprivate static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
-    fileprivate static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
-    fileprivate static let repeatingNumber = /([−-]?[0-9]*\.[0-9]*)¯([0-9]+)/
 
     var body: some View { render(node, size) }
 
     private func render(_ node: MathNode, _ s: CGFloat) -> AnyView {
         switch node {
         case .number(let v):
-            if let m = v.wholeMatch(of: Self.fractionNumber) {
+            if let m = v.wholeMatch(of: MathNode.fractionNumber) {
                 let value = fraction(.number(String(m.2)), .number(String(m.3)), s)
                 return m.1.isEmpty ? value : AnyView(row([glyph("−", s), value]))
             }
-            if let m = v.wholeMatch(of: Self.scientificNumber) {
+            if let m = v.wholeMatch(of: MathNode.scientificNumber) {
                 return AnyView(row([glyph(String(m.1), s), binary(inputLayout ? "·" : "×", s),
                                     render(.power(.number("10"), .number(String(m.2))), s)]))
             }
-            if let m = v.wholeMatch(of: Self.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
+            if let m = v.wholeMatch(of: MathNode.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
         case .unit(let v): return inputLayout ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
@@ -109,9 +106,12 @@ struct MathView: View {
         case .vector(let items):
             let rows = items.map { item -> [MathNode] in if case .vector(let cells) = item { cells } else { [item] } }
             return matrix(rows, s)
+        case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
+            return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
+                                binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
         case .solutions(let name, let approximate, let roots):
             var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
-                         AnyView(glyph(approximate ? "≈" : "=", Theme.relationSize).foregroundStyle(Theme.fnc)
+                         AnyView(glyph(approximate ? "≈" : "=", s * Theme.relationSize / Theme.answerSize).foregroundStyle(Theme.fnc)
                             .padding(.horizontal, s * Theme.relationSpace))]
             for (i, root) in roots.enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
@@ -124,6 +124,7 @@ struct MathView: View {
 
     struct Plot: View {
         let curves: [PlotSeries]
+        var scale: CGFloat = 1
 
         private var dash: [[CGFloat]] { [[], [5, 4], [2, 3], [8, 3, 2, 3], [9, 5], [3, 5, 1, 5]] }
 
@@ -133,8 +134,12 @@ struct MathView: View {
             let tick = extent <= 1.2 ? 1 : pow(10, ceil(log10(extent)))
             VStack(alignment: .leading, spacing: 0) {
                 chart(tick)
-                legend.frame(minHeight: Theme.hit).padding(.top, 10).padding(.bottom, Theme.rowInset)
-                    .accessibilityHidden(true)
+                Group {
+                    if scale == 1 { legend }
+                    else { ScrollView(.horizontal) { legend } }
+                }
+                .frame(minHeight: Theme.hit).padding(.top, 10).padding(.bottom, Theme.rowInset)
+                .accessibilityHidden(true)
             }
             .padding(.leading, Theme.textColumn)
             .padding(.trailing, Theme.barInset)
@@ -160,7 +165,7 @@ struct MathView: View {
                     AxisGridLine().foregroundStyle(Theme.line)
                     let position = mark.as(Int.self)
                     AxisValueLabel(anchor: position == -10 ? .leading : position == 10 ? .trailing : .center) {
-                        if let position { Text(tickLabel(Double(position))) }
+                        if let position { Text(tickLabel(Double(position))).font(.system(size: Theme.hintSize * scale)) }
                     }.foregroundStyle(Theme.ink3)
                 }
             }
@@ -177,7 +182,9 @@ struct MathView: View {
                         ForEach([-tick, tick], id: \.self) { value in
                             if let y = proxy.position(forY: value) {
                                 Text(tickLabel(value))
-                                    .font(.system(size: Theme.hintSize))
+                                    .font(.system(size: Theme.hintSize * scale))
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .foregroundStyle(Theme.ink3)
                                     .position(x: plot.minX + Theme.barInset + 11 - Theme.textColumn, y: plot.minY + y)
                             }
@@ -187,7 +194,7 @@ struct MathView: View {
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
             }
-            .frame(height: 214)
+            .frame(height: 214 + 40 * (scale - 1))
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isImage)
             .accessibilityLabel(accessibilitySummary)
@@ -195,8 +202,7 @@ struct MathView: View {
 
         var accessibilitySummary: String {
             let lines = curves.enumerated().map { i, curve in
-                let parts = InputSyntax(curve.label).nodes
-                return parts.map(\.spoken).joined(separator: " ") + (i == 0 ? ", solid" : ", dashed")
+                return InputSyntax(curve.label).spoken + (i == 0 ? ", solid" : ", dashed")
             }
             let variables = Set(curves.map { Reading.plotVariable(in: $0.label[...]) })
             let axis = variables.count == 1 ? variables.first ?? "x" : "the horizontal axis"
@@ -227,7 +233,7 @@ struct MathView: View {
                         .stroke(i == 0 ? Theme.ink : Theme.ink3,
                                 style: StrokeStyle(lineWidth: i == 0 ? 1.8 : 1.6, dash: dash[i % dash.count]))
                         .frame(width: 22, height: 4)
-                        InputMath(source: curves[i].label, size: Theme.bodySize, compact: true)
+                        InputMath(source: curves[i].label, size: Theme.bodySize * scale, compact: true)
                     }
                 }
             }
@@ -339,58 +345,6 @@ struct MathView: View {
     }
 }
 
-extension MathNode {
-    fileprivate var unsignedTerm: MathNode? {
-        switch self {
-        case .negate(let x): return x
-        case .number(let v) where v.hasPrefix("−") || v.hasPrefix("-"):
-            return .number(String(v.dropFirst()))
-        case .multiply(let terms):
-            guard let first = terms.first?.unsignedTerm else { return nil }
-            return .multiply([first] + terms.dropFirst())
-        default: return nil
-        }
-    }
-
-    @MainActor var spoken: String {
-        switch self {
-        case .number(let v):
-            if let positive = unsignedTerm { return "minus " + positive.spoken }
-            if let m = v.wholeMatch(of: MathView.fractionNumber) { return "\(m.2) over \(m.3)" }
-            if let m = v.wholeMatch(of: MathView.scientificNumber) {
-                return "\(m.1) times ten to the power of \(MathNode.number(String(m.2)).spoken)"
-            }
-            if let m = v.wholeMatch(of: MathView.repeatingNumber) { return "\(m.1) \(m.2) repeating" }
-            return v
-        case .variable(let v), .unit(let v), .text(let v): return v
-        case .divide(.unit(let a), .unit(let b)): return "\(a) per \(b)"
-        case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
-        case .power(let a, let b): return "\(a.spoken) to the power of \(b.spoken)"
-        case .negate(let x): return "minus \(x.spoken)"
-        case .parens(let x): return "open parenthesis, \(x.spoken), close parenthesis"
-        case .multiply(let terms): return terms.map(\.spoken).joined(separator: " times ")
-        case .add(let terms):
-            return terms.enumerated().map { i, term in
-                if i == 0 { return term.spoken }
-                if let positive = term.unsignedTerm { return " minus " + positive.spoken }
-                return " plus " + term.spoken
-            }.joined()
-        case .function(let name, let args):
-            if (name == "√" || name == "sqrt"), let x = args.first, args.count == 1 {
-                return "square root of \(x.spoken), end root"
-            }
-            return "\(name) of " + args.map(\.spoken).joined(separator: ", ")
-        case .vector(let items):
-            return "matrix " + items.map { item in
-                if case .vector(let cells) = item { return cells.map(\.spoken).joined(separator: ", ") }
-                return item.spoken
-            }.joined(separator: ", next row, ") + ", end matrix"
-        case .solutions(let name, let approximate, let roots):
-            return name + (approximate ? " approximately " : " equals ") + roots.map(\.spoken).joined(separator: ", ")
-        case .plot(let curves): return "Plot of " + curves.map(\.label).joined(separator: ", ")
-        }
-    }
-}
 
 /// √ as a path: a short tick, a stroke down to the baseline, a long stroke up to the top, then the bar.
 private struct RadicalSign: Shape {

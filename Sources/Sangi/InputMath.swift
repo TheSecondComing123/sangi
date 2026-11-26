@@ -11,9 +11,10 @@ struct InputMath: View {
     var caretIsXOR = false
 
     var body: some View {
+        let syntax = makeSyntax(source)
         HStack(spacing: 0) {
             if let wave, let range = Range(wave, in: source) {
-                render(String(source[..<range.lowerBound]))
+                render(makeSyntax(String(source[..<range.lowerBound])))
                 Text(source[range])
                     .font(Theme.math(size))
                     .foregroundStyle(Theme.ink)
@@ -22,18 +23,22 @@ struct InputMath: View {
                             .frame(height: 4)
                             .alignmentGuide(.firstTextBaseline) { $0[.top] - 4 }
                     }
-                render(String(source[range.upperBound...]))
+                render(makeSyntax(String(source[range.upperBound...])))
             } else {
-                render(source)
+                render(syntax)
             }
         }
         .fixedSize()
-        .accessibilityLabel(source)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel { _ in SpokenLabel { syntax.spoken } }
     }
 
-    private func render(_ text: String) -> some View {
-        let syntax = InputSyntax(text, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR)
-        return MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true)
+    private func makeSyntax(_ text: String) -> InputSyntax {
+        InputSyntax(text, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR)
+    }
+
+    private func render(_ syntax: InputSyntax) -> some View {
+        MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true)
     }
 
     private struct Wave: Shape {
@@ -52,8 +57,19 @@ struct InputMath: View {
     }
 }
 
+/// SwiftUI builds the text when it resolves the accessibility label.
+struct SpokenLabel: View {
+    let speech: () -> String
+
+    var body: some View { Text(verbatim: speech()) }
+}
+
 @MainActor struct InputSyntax {
     let nodes: [MathNode]
+    var spoken: String {
+        MathNode.spokenProduct(nodes, written: true)
+            .replacingOccurrences(of: "times open parenthesis", with: "times the quantity")
+    }
     private let normalized: Bool
     var hasFormatting: Bool { normalized || nodes.contains(where: Self.isFormatted) }
 
@@ -111,7 +127,7 @@ struct InputMath: View {
         let variables: Set<String>
 
         private static let units = Set(UnitChoice.choices.map(\.symbol))
-        private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫", "plot"]
+        private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫", "plot", "cbrt", "limit", "sum"]
 
         func sequence(_ range: Range<Int>, depth: Int = 0) -> [MathNode] {
             guard depth < 24 else { return [.text(tokens[range].joined())] }
@@ -145,9 +161,13 @@ struct InputMath: View {
                 guard let denominator = power(&rhs, end: end, depth: depth),
                       !hasOperators(after: rhs, end: end),
                       !isAdjacentOperand(at: rhs, end: end) else { break }
-                if case .unit = node { break }
-                if case .unit = denominator { break }
-                node = .divide(node, denominator)
+                switch (node, denominator) {
+                case (.unit, .unit):
+                    index = rhs
+                    return .divide(node, denominator)
+                case (.unit, _), (_, .unit): return node
+                default: node = .divide(node, denominator)
+                }
                 index = rhs
             }
             return node
@@ -170,6 +190,10 @@ struct InputMath: View {
 
         private func atom(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
             let text = tokens[index], name = text.lowercased()
+            if text == "°", let suffix = next(index + 1, end), ["C", "F"].contains(tokens[suffix]) {
+                index = suffix + 1
+                return .unit(text + tokens[suffix])
+            }
             if text == "(", let close = closing(index, end) {
                 let content = sequence((index + 1)..<close, depth: depth + 1)
                 index = close + 1

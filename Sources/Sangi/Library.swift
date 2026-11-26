@@ -6,9 +6,9 @@ struct LibraryEntry: Sendable {
     let example: String
     let lastArgumentNote: String?
 
-    init(_ signature: String, _ description: String, _ example: String, note: String? = nil) {
+    init(_ signature: String, _ description: String, _ example: String, note: String? = nil, name: String? = nil) {
         let parts = signature.split(separator: " ").map(String.init)
-        name = parts[0]
+        self.name = name ?? parts[0]
         arguments = Array(parts.dropFirst())
         self.description = description
         self.example = example

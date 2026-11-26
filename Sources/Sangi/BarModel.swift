@@ -12,6 +12,14 @@ struct RecentEntry: Codable, Identifiable {
     let tree: MathNode?
     let logReading: String?
 
+    @MainActor var spoken: String {
+        let value = Answer(text: text, approximate: approximate, tree: tree).spoken
+        switch tree {
+        case .solutions, .interval, .plot: return value
+        default: return approximate ? value : "equals " + value
+        }
+    }
+
     init(_ input: String, _ answer: Answer) {
         id = UUID()
         self.input = input
@@ -113,6 +121,13 @@ final class BarModel {
         if options == math { helpExamples = examples }
     }
 
+    var spokenAnswer: String {
+        if let summary = answerTooLarge { return summary }
+        var spoken = shownAnswer
+        if shownForm.isCode { spoken.tree = exact?.tree ?? lastGood?.answer.tree }
+        return spoken.spoken
+    }
+
     private var shownLanguage: CodeLanguage { exact?.codeLanguage ?? codeLanguage }
     private var evaluation: Task<Void, Never>?
     private var progress: Task<Void, Never>?
@@ -147,6 +162,8 @@ final class BarModel {
     #if DEBUG
     var e2eClipboard: E2E.Clipboard?
     private(set) var e2eSuggestionAnnouncement: String?
+
+    func resetScope() { scope = SessionScope() }
 
     func waitForEvaluation() async {
         await evaluation?.value
@@ -247,7 +264,12 @@ final class BarModel {
             return input == prefix && LibraryEntry.byName[prefix.lowercased()] == nil && !Reading.isForm(prefix[...])
                 && !["i", "e", "π", "x", "y", "z"].contains(prefix)
                 && !UnitChoice.choices.contains { $0.symbol == prefix }
-                && completionRows.contains { if case .library = $0 { true } else { false } }
+                && completionRows.contains {
+                    switch $0 {
+                    case .library, .variable: true
+                    default: false
+                    }
+                }
         case .unit(let prefix):
             return input.dropLast(prefix.count).wholeMatch(of: /\s*[+−-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+−-]?\d+)?\s+/) != nil
         case .target:
@@ -269,7 +291,7 @@ final class BarModel {
         switch completion {
         case .word(let prefix)?:
             if scope.definitions.contains(where: { $0.name == prefix }) || prefix == "ans" && scope.ans != nil { return [] }
-            return Completion.word(prefix).words(in: input, recent: recent)
+            return Completion.word(prefix).words(in: input, recent: recent, variables: variables)
         case .unit(let prefix)?: return Completion.unit(prefix).unitMatches.prefix(5).map { .unit($0, nil) }
         case .target?:
             return unitTargets
@@ -297,6 +319,7 @@ final class BarModel {
             default: break
             }
         }
+        if let (start, end) = Reading.percentChange(in: input), start.isEmpty || end.isEmpty { return true }
         guard argumentHint == nil else { return false }
         if pendingConversionSource != nil || Reading.isIncompleteNumber(input) || Reading.openMatrix(input)
             || Reading.isBareDerivative(Reading.assignment(in: input)?.source ?? input) { return true }
@@ -493,7 +516,7 @@ final class BarModel {
         if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
-        if exact.isQuantity || code == nil { forms.removeAll { $0 == .code } }
+        if code == nil { forms.removeAll { $0 == .code } }
         if exact.approximate, exact.note != nil {
             forms.removeAll { $0 == .exact }
         } else if !exact.hasDecimal && exact.typed != .decimal {
@@ -516,7 +539,10 @@ final class BarModel {
     /// The one quiet fact on the right of the forms line.
     var note: String? {
         if answerTooLarge != nil { return nil }
-        if !shownForm.isCode, let note = exact?.note { return MathView.grouped(lastGood?.answer.note ?? note) }
+        if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
+            return MathView.grouped(lastGood?.answer.note ?? note)
+        }
+        if logReading == "log₁₀", shownForm == .exact { return "ln for natural log" }
         return switch shownForm {
         case .code: "in \(shownLanguage.rawValue)"
         case .exact:
@@ -823,7 +849,7 @@ final class BarModel {
         } else {
             guard let copyText, writeCopy(copyText) else { return false }
         }
-        AccessibilityNotification.Announcement("Copied").post()
+        AccessibilityNotification.Announcement("Copied. " + spokenAnswer).post()
         copyReset?.cancel()
         copied = true
         copyReset = Task {

@@ -63,8 +63,13 @@ enum Completion: Equatable {
         return .word(String(word.1))
     }
 
+    private static let percentChange = LibraryEntry("change start end", "percent change", "% change 80→100", name: "percent change")
+
     /// Find the innermost recognized call at the caret. Nested calls, matrices and quotes own their commas.
     static func hint(in prefix: Substring) -> ArgumentHint? {
+        if let (start, end) = Reading.percentChange(in: String(prefix)), start.isEmpty || end.isEmpty {
+            return ArgumentHint(entry: percentChange, index: start.isEmpty ? 0 : 1)
+        }
         var stack: [(name: String, index: Int)] = []
         var name = ""
         for match in prefix.matches(of: #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[\p{L}_]\w*|[^\s]/#) {
@@ -86,15 +91,17 @@ enum Completion: Equatable {
         return nil
     }
 
-    func words(in input: String, recent: [RecentEntry]) -> [Suggestion] {
+    func words(in input: String, recent: [RecentEntry], variables: [SessionScope.Definition] = []) -> [Suggestion] {
         guard case .word(let prefix) = self else { return [] }
         let wholePrefix = input.lowercased(), wordPrefix = prefix.lowercased()
         if input != prefix, LibraryEntry.byName[wordPrefix] != nil { return [] }
         let recentMatches = recent.lazy.filter { $0.input != input && $0.input.lowercased().hasPrefix(wholePrefix) }.prefix(2)
+        let variableMatches = variables.filter { $0.name != prefix && $0.name.hasPrefix(prefix) }.prefix(2)
         let library = LibraryEntry.entries.lazy.filter {
             $0.name.lowercased().hasPrefix(wordPrefix) && ($0.name != prefix || !$0.arguments.isEmpty)
         }
-        return library.prefix(5 - recentMatches.count).map(Suggestion.library) + recentMatches.map(Suggestion.recent)
+        return library.prefix(5 - recentMatches.count - variableMatches.count).map(Suggestion.library)
+            + variableMatches.map(Suggestion.variable) + recentMatches.map(Suggestion.recent)
     }
 
     var unitMatches: [UnitChoice] {
@@ -121,20 +128,27 @@ enum Completion: Equatable {
 enum Suggestion: Identifiable {
     case library(LibraryEntry)
     case unit(UnitChoice, Answer?)
+    case variable(SessionScope.Definition)
     case recent(RecentEntry)
 
     var isRecent: Bool { if case .recent = self { true } else { false } }
 
     var description: String {
         switch self {
-        case .library(let entry): entry.description
-        case .unit(let unit, _): unit.name
-        case .recent: ""
+        case .library(let entry): return entry.description
+        case .unit(let unit, _): return unit.name
+        case .variable(let definition):
+            let typed = definition.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = typed.wholeMatch(of: /[+−-]?(?:\d+\.\d+|\.\d+)/) != nil ? typed : definition.answer.text
+            return "your variable, \(value)"
+        case .recent: return ""
         }
     }
 
-    var announcement: String {
-        if case .recent(let row) = self { return "\(row.input), Recent, \(row.text)" }
+    @MainActor var announcement: String {
+        if case .recent(let row) = self { return "\(InputSyntax(row.input, logReading: row.logReading).spoken), Recent, \(row.spoken)" }
+        if case .variable(let definition) = self { return "\(definition.name), \(description)" }
+        if case .unit(let unit, let answer?) = self { return "\(unit.name), \(answer.spoken)" }
         return "\(insertion), \(description)"
     }
 
@@ -142,6 +156,7 @@ enum Suggestion: Identifiable {
         switch self {
         case .library(let entry): "library:\(entry.name)"
         case .unit(let unit, _): "unit:\(unit.symbol)"
+        case .variable(let definition): "variable:\(definition.name)"
         case .recent(let row): row.id.uuidString
         }
     }
@@ -150,6 +165,7 @@ enum Suggestion: Identifiable {
         switch self {
         case .library(let entry): entry.template
         case .unit(let unit, _): unit.symbol
+        case .variable(let definition): definition.name
         case .recent(let row): row.input
         }
     }
@@ -166,6 +182,7 @@ enum Suggestion: Identifiable {
         case .library(let entry):
             return String(entry.name.dropFirst(prefix.count)) + (entry.arguments.isEmpty ? "" : "(")
         case .unit(let unit, _): return String(unit.symbol.dropFirst(prefix.count))
+        case .variable(let definition): return String(definition.name.dropFirst(prefix.count))
         case .recent: return ""
         }
     }

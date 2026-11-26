@@ -492,10 +492,11 @@ static bool repeatedEigenvalues(Calculator *c, const MathStructure &polynomial,
             const auto solved = solveEigenPolynomial(c, factor, x, exact);
             const bool complete = !solved.isApproximate() && !solved.contains(x) &&
                 (solved.isVector() ? solved.size() == static_cast<size_t>(size) : size == 1 && solved.representsNumber());
+            MathStructure approximations;
+            if (!complete && !numericEigenvalues(factor, x, size, eo, approximations)) return false;
             for (long i = 0; i < size; ++i) {
-                MathStructure index(Number(i + 1));
                 const auto root = complete ? (solved.isVector() ? solved[i] : solved)
-                    : MathStructure(c->getActiveFunction("RootOf"), &factor, &x, &index, nullptr);
+                    : approximations[i];
                 for (size_t copy = 0; copy < multiplicity; ++copy) roots.addChild(root);
             }
         }
@@ -544,7 +545,7 @@ static std::string divisorError(const MathStructure &argument, const std::string
 }
 
 class MathCommand final : public MathFunction {
-    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, algebraicRoot };
+    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -567,12 +568,10 @@ public:
         }
         c->addFunction(new MathCommand("null", nullspace, 1));
         c->addFunction(new MathCommand("eig", eigenvalues, 1));
-        c->addFunction(new MathCommand("RootOf", algebraicRoot, 3));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
     }
 
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
-        if (operation == algebraicRoot) return 0;  // Exact root, indexed with real roots first, then complex roots.
         auto a = evaluated(args[0], eo);
         if (operation == eigenvalues && (a.isNumber() || (a.isVector() && a.size() == 1 && a[0].isNumber()))) {
             result = a;
@@ -646,14 +645,14 @@ public:
             for (size_t i = 0; i < a.rows(); ++i) characteristic[i][i].subtract(x);
             characteristic.determinant(polynomial, eo);
             c->beginTemporaryStopMessages();
-            const bool exact = repeatedEigenvalues(c, polynomial, x, a.rows(), eo, result);
-            if (!exact) result = solveEigenPolynomial(c, polynomial, x, eo);
+            const bool decomposed = repeatedEigenvalues(c, polynomial, x, a.rows(), eo, result);
+            if (!decomposed) result = solveEigenPolynomial(c, polynomial, x, eo);
             c->endTemporaryStopMessages(false);
-            if (exact) return 1;
             if (!result.isVector() || result.size() != a.rows()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
             auto numeric = eo;
             numeric.approximation = APPROXIMATION_APPROXIMATE;
             for (size_t i = 0; i < result.size(); ++i) {
+                if (exactInteger(result[i])) continue;
                 result[i].eval(numeric);
                 if (!result[i].isNumber()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
                 result[i].number().setApproximate();
@@ -877,6 +876,25 @@ static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOpti
     for (size_t i = 0; i < m.size(); ++i) {
         if (normalizeCalls(c, m[i], eo)) { m.childUpdated(i + 1); changed = true; }
     }
+    const bool gcd = isCall(m, FUNCTION_ID_GCD);
+    if ((gcd || isCall(m, FUNCTION_ID_LCM)) && m.size() >= 2) {
+        std::vector<Number> values;
+        for (size_t i = 0; i < m.size(); ++i) {
+            const auto value = evaluated(m[i], eo);
+            if (!value.isNumber() || !value.number().isRational()) return changed;
+            values.push_back(value.number());
+        }
+        if (std::any_of(values.begin(), values.end(), [](const Number &n) { return n.isZero(); })) {
+            Number result;
+            if (gcd) for (const auto &value : values) {
+                if (result.isZero()) result = value;
+                else if (!value.isZero()) result.gcd(value);
+            }
+            result.abs();
+            m.set(result);
+            return true;
+        }
+    }
     if (isCall(m, FUNCTION_ID_FACTORIAL) && m.size() == 1 && !m[0].containsUnknowns()) {
         auto n = evaluated(m[0], eo);
         if (n.isNumber() && !n.isInteger()) {
@@ -983,7 +1001,7 @@ static MathStructure numericRoots(Calculator *c, const MathStructure &equation, 
         if (std::abs(x) > rootRange) return;
         const double f = std::abs(residual(x));
         const double local = std::min(std::abs(residual(x - 1e-6)), std::abs(residual(x + 1e-6)));
-        if (f != 0 && !(f < std::min(1e-9, local * 1e-4))) return;
+        if (local == 0 || (f != 0 && !(f < std::min(1e-9, local * 1e-4)))) return;
         for (size_t i = 0; i < roots.size(); ++i)
             if (std::abs(roots[i].number().floatValue() - x) < 1e-8) return;
         Number root;
@@ -1254,6 +1272,92 @@ static bool roundsToZero(const MathStructure &value, const Number &half_step) {
     return false;
 }
 
+static const MathStructure *roundingCall(const MathStructure &term, const MathStructure &variable) {
+    if (term.isFunction() && term.size() && term[0].contains(variable)) {
+        switch (term.function()->id()) {
+            case FUNCTION_ID_FLOOR: case FUNCTION_ID_CEIL: case FUNCTION_ID_INT:
+            case FUNCTION_ID_TRUNC: case FUNCTION_ID_ROUND: return &term;
+        }
+    }
+    for (size_t i = 0; i < term.size(); ++i) {
+        if (const auto *call = roundingCall(term[i], variable)) return call;
+    }
+    return nullptr;
+}
+
+static bool affine(MathStructure expression, const MathStructure &variable, const EvaluationOptions &eo,
+                   Number &slope, Number &offset) {
+    expression.eval(eo);
+    if (!expression.isRationalPolynomial() || !expression.degree(variable).equals(1)) return false;
+    MathStructure a, b;
+    expression.coefficient(variable, Number(1), a);
+    expression.coefficient(variable, Number(0), b);
+    if (!a.isNumber() || !b.isNumber() || !a.number().isRational() || !b.number().isRational()) return false;
+    slope = a.number();
+    offset = b.number();
+    return !slope.isZero();
+}
+
+// Isolate a single rounding call, find its preimage, then undo the affine change of variable.
+static const char *roundingInterval(const MathStructure &equation, const MathStructure &call, const MathStructure &variable,
+                                    EvaluationOptions eo, Number &lower, Number &upper, bool &closedLower, bool &closedUpper) {
+    eo.approximation = APPROXIMATION_EXACT;
+    // A rounding call with integer decimal places always yields a rational number.
+    const MathStructure pi(shared()->getActiveVariable("pi"));
+    if ((equation[0].equals(call) && equation[1].equals(pi)) ||
+        (equation[1].equals(call) && equation[0].equals(pi))) return "No real solution";
+    MathStructure placeholder("SangiRoundingValue", true), expression(equation[0]);
+    expression.subtract(equation[1]);
+    expression.replace(call, placeholder);
+    Number multiplier, constant, slope, offset;
+    if (!affine(expression, placeholder, eo, multiplier, constant) ||
+        !affine(call[0], variable, eo, slope, offset)) return "Can't solve exactly";
+    Number value(constant);
+    value.negate();
+    value.divide(multiplier);
+
+    const int operation = call.function()->id();
+    Number step(1);
+    if (operation == FUNCTION_ID_ROUND && call.size() > 1 && !call[1].isUndefined()) {
+        const auto places = evaluated(call[1], eo);
+        if (!exactInteger(places) || places.number().isGreaterThan(1000) || places.number().isLessThan(-1000))
+            return "Can't solve exactly";
+        step = Number(1, 1, -places.number().intValue());
+    }
+    Number lattice(value);
+    lattice.divide(step);
+    if (!lattice.isInteger()) return "No real solution";
+
+    lower = value;
+    upper = value;
+    if (operation == FUNCTION_ID_ROUND) {
+        step.divide(2);
+        lower.subtract(step);
+        upper.add(step);
+    } else {
+        const bool truncation = operation == FUNCTION_ID_TRUNC || operation == FUNCTION_ID_INT;
+        if (operation == FUNCTION_ID_CEIL || (truncation && !value.isPositive())) lower.subtract(1);
+        if (operation == FUNCTION_ID_FLOOR || (truncation && !value.isNegative())) upper.add(1);
+    }
+    auto includes = [&](const Number &endpoint) {
+        MathStructure test(call);
+        test[0].set(endpoint);
+        test.childUpdated(1);
+        return evaluated(test, eo).equals(MathStructure(value));
+    };
+    closedLower = includes(lower);
+    closedUpper = includes(upper);
+    lower.subtract(offset);
+    upper.subtract(offset);
+    lower.divide(slope);
+    upper.divide(slope);
+    if (slope.isNegative()) {
+        std::swap(lower, upper);
+        std::swap(closedLower, closedUpper);
+    }
+    return nullptr;
+}
+
 static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous) {
@@ -1290,7 +1394,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         bool to_factors = false;
         units = c->parseToExpression(to, eo, po, &base, nullptr, nullptr, &to_factors);
         if (po.base == BASE_CUSTOM) c->setCustomOutputBase(base);
-        if (!units.empty()) input += " to " + units;
+        if (!units.empty()) {
+            input += " to " + units;
+            if (const auto *pound = c->getActiveUnit("lb"); pound && c->getActiveUnit(units) == pound)
+                eo.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
+        }
         factor = factor || to_factors;
     }
 
@@ -1400,30 +1508,6 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             po.prefix = c->getDecimalNullPrefix();
     }
     if (c->aborted()) return nullptr;
-    if ((isCall(parsed, FUNCTION_ID_GCD) || isCall(parsed, FUNCTION_ID_LCM)) && parsed.size() >= 2) {
-        std::vector<Number> values;
-        c->beginTemporaryStopMessages();
-        for (size_t i = 0; i < parsed.size(); i++) {
-            MathStructure operand(parsed[i]);
-            operand.eval(eo);
-            if (!operand.isNumber() || !operand.number().isRational()) break;
-            values.push_back(operand.number());
-        }
-        c->endTemporaryStopMessages(false);
-        if (values.size() == parsed.size() && std::any_of(values.begin(), values.end(), [](const Number &n) { return n.isZero(); })) {
-            Number n = values.front();
-            for (size_t i = 1; i < values.size(); i++) {
-                if (isCall(parsed, FUNCTION_ID_GCD)) {
-                    if (n.isZero()) n = values[i];
-                    else if (!values[i].isZero()) n.gcd(values[i]);
-                } else if (n.isZero() || values[i].isZero()) n.clear();
-                else n.lcm(values[i]);
-            }
-            n.abs();
-            result.set(n);
-            c->clearMessages();
-        }
-    }
     if (!integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         c->clearMessages();
         eo.approximation = APPROXIMATION_TRY_EXACT;
@@ -1456,6 +1540,42 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             if (!parsed[0][1 - side].equals(variable) || term.size() != 1 || !term[0].equals(variable)) continue;
             if (isCall(term, FUNCTION_ID_ABS)) return fail("Every " + solve_variable + " ≥ 0 is a solution");
             if (isCall(term, FUNCTION_ID_FLOOR)) return fail("Every integer " + solve_variable + " is a solution");
+        }
+        if (const auto *call = roundingCall(parsed[0], variable)) {
+            Number lower, upper;
+            bool closedLower, closedUpper;
+            c->beginTemporaryStopMessages();
+            const char *reason = roundingInterval(parsed[0], *call, variable, eo, lower, upper, closedLower, closedUpper);
+            c->endTemporaryStopMessages(false);
+            if (c->aborted()) return nullptr;
+            if (reason) return fail(reason);
+
+            auto bounds = po;
+            bounds.min_exp = EXP_NONE;
+            bool rounded = false;
+            if (form == 1) {
+                bounds.number_fraction_format = FRACTION_DECIMAL;
+                bounds.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
+                bounds.use_max_decimals = true;
+                bounds.max_decimals = max_decimals;
+                bounds.is_approximate = &rounded;
+            }
+            const auto low = lower.print(bounds), high = upper.print(bounds);
+            const auto interval = low + (closedLower ? " ≤ " : " < ") + solve_variable
+                + (closedUpper ? " ≤ " : " < ") + high;
+            if (tree) {
+                std::string json = "[\"interval\",";
+                quote(json, solve_variable);
+                json += ',';
+                write(json, MathStructure(lower), bounds);
+                json += ',';
+                write(json, MathStructure(upper), bounds);
+                json += closedLower ? ",true" : ",false";
+                json += closedUpper ? ",true]" : ",false]";
+                *tree = strdup(json.c_str());
+            }
+            *flags = (lower.isInteger() && upper.isInteger() ? 0 : 128) | (rounded ? 1 : 0);
+            return strdup(interval.c_str());
         }
         if (!complex_roots && (isCall(parsed[0][0], FUNCTION_ID_SIN) || isCall(parsed[0][0], FUNCTION_ID_COS))) {
             const auto right = evaluated(parsed[0][1], eo);
@@ -1576,6 +1696,19 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 return fail("Couldn't calculate this integral");
             }
             error += std::numeric_limits<double>::epsilon() * std::abs(result.number().floatValue());
+        } else if (result.containsFunction(c->getFunctionById(FUNCTION_ID_FRESNEL_S)) ||
+                   result.containsFunction(c->getFunctionById(FUNCTION_ID_FRESNEL_C))) {
+            auto numeric = eo;
+            numeric.approximation = APPROXIMATION_APPROXIMATE;
+            auto approximation = evaluated(result, numeric);
+            if (approximation.isNumber() || numericIntegral(c, parsed, eo, approximation, error)) {
+                if (form == 1) result = approximation;
+                else {
+                    auto decimal = po;
+                    decimal.number_fraction_format = FRACTION_DECIMAL;
+                    result_note = "≈ " + approximation.print(decimal);
+                }
+            }
         } else if (!result.isNumber() && result.containsType(STRUCT_FUNCTION)) {
             auto numeric = eo;
             numeric.approximation = APPROXIMATION_APPROXIMATE;
@@ -1829,6 +1962,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (canonical || factor) po.base = BASE_DECIMAL;
     }
     if (form == 8 && po.base == BASE_DECIMAL) form = 0;
+    if (form == 0 && hasUnit(result)) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
+    if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
     bool negative_scientific = false;
     if (form == 1) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.

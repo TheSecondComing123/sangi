@@ -11,6 +11,8 @@
   {"type":"5 km/h to m/s"},
   {"expect":{"answer":"(25 ∕ 18) m ∕ s","approximate":false}},
   {"snap":"unit-conversion"},
+  {"key":"shift-tab"},
+  {"expect":{"form":"Code","answer":"(25/18, \"m/s\")"}},
   {"key":"esc"},
   {"type":"[1, 2; 3, 4]"},
   {"wait":"idle"},

@@ -36,6 +36,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case negate(MathNode)
     case function(String, [MathNode])
     case vector([MathNode])
+    case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
     case solutions(String, approximate: Bool, [MathNode])
     case plot([PlotSeries])
     case parens(MathNode)
@@ -62,6 +63,9 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("-", 1): self = .negate(children[0])
         case ("f", _): self = .function(string, children)
         case ("[", _): self = .vector(children)
+        case ("interval", 2) where rest.count == 5:
+            self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
+                             closedUpper: rest[4] as? Bool == true)
         case ("solutions", _): self = .solutions(string, approximate: rest.dropFirst().first as? Bool == true, children)
         case ("plot", _):
             let curves = rest.compactMap(PlotSeries.init(json:))
