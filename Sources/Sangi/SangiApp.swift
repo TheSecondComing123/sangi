@@ -6,6 +6,12 @@ import ServiceManagement
 enum SangiEntry {
     @MainActor
     static func main() {
+        if Bundle.main.bundleURL.pathExtension == "app", let resources = Bundle.main.resourceURL {
+            // libqalculate uses this for both global definitions and datasets loaded on demand.
+            setenv("QALCULATE_DEFINITIONS_DIR", resources.appending(path: "qalculate").path, 1)
+        }
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments.first == "--eval" { evaluate(arguments.dropFirst()) }
         #if DEBUG
         if E2E.enabled { E2E.main() }
         if CommandLine.arguments.dropFirst().first == "--eval" {
@@ -22,6 +28,27 @@ enum SangiEntry {
         }
         #endif
         SangiApp.main()
+    }
+
+    private static func evaluate(_ expressions: ArraySlice<String>) -> Never {
+        guard !expressions.isEmpty else {
+            FileHandle.standardError.write(Data("usage: Sangi --eval expression [expression ...]\n".utf8))
+            exit(2)
+        }
+        Task {
+            let engine = Engine()
+            for expression in expressions {
+                let answer = await engine.evaluate(expression)
+                guard !answer.isError, !answer.stopped, !answer.text.isEmpty else {
+                    let message = answer.message ?? "no answer"
+                    FileHandle.standardError.write(Data("\(expression): \(message)\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                print(answer.text)
+            }
+            exit(EXIT_SUCCESS)
+        }
+        dispatchMain()
     }
 }
 
@@ -196,10 +223,14 @@ extension AppDelegate {
     }
 
     @objc private func showAbout() {
+        let credits = NSMutableAttributedString(string: "Sangi is licensed under GPL-3.0-or-later.\nUses libqalculate, GMP and MPFR.")
+        if let licenses = Bundle.main.url(forResource: "Licenses", withExtension: nil) {
+            credits.append(NSAttributedString(string: "\nLicenses and source", attributes: [.link: licenses]))
+        }
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Sangi",
-            .credits: NSAttributedString(string: "Sangi is licensed under GPL-3.0-or-later.\nUses libqalculate, GMP and MPFR."),
+            .credits: credits,
         ])
     }
 

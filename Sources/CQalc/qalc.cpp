@@ -6,6 +6,8 @@
 #include <cmath>
 #include <chrono>
 #include <complex>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <cstring>
 #include <mutex>
@@ -21,7 +23,12 @@ static void registerMathFunctions(Calculator *c);
 static Calculator *shared() {
     static Calculator *c = [] {
         auto c = new Calculator();
-        c->loadGlobalDefinitions();
+        const bool loaded = c->loadGlobalDefinitions();
+        const char *logData = std::getenv("SANGI_LOG_DATA");
+        if (logData && std::strcmp(logData, "1") == 0) {
+            const char *path = std::getenv("QALCULATE_DEFINITIONS_DIR");
+            std::fprintf(stderr, "qalculate definitions %s: %s\n", loaded ? "loaded" : "failed", path ? path : "(default)");
+        }
         c->loadLocalDefinitions();
         // The bar evaluates pasted expressions immediately. Keep file I/O and external processes out of it.
         for (int id : {FUNCTION_ID_COMMAND, FUNCTION_ID_LOAD, FUNCTION_ID_EXPORT, FUNCTION_ID_PLOT}) {

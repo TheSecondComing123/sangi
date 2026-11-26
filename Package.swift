@@ -1,6 +1,9 @@
 // swift-tools-version: 6.3
 import PackageDescription
 
+let vendorPrefix = "\(Context.packageDirectory)/.build/vendor/prefix"
+let useVendor = Context.environment["SANGI_VENDOR"] == "1"
+
 let package = Package(
     name: "Sangi",
     platforms: [.macOS(.v26)],
@@ -9,8 +12,13 @@ let package = Package(
         // libqalculate is C++; this target exposes the two calls Sangi needs as plain C.
         .target(
             name: "CQalc",
-            cxxSettings: [.unsafeFlags(["-isystem", "/opt/homebrew/include"])],
-            linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate"), .linkedLibrary("gmp")]
+            cxxSettings: [.unsafeFlags(["-isystem", useVendor ? "\(vendorPrefix)/include" : "/opt/homebrew/include"])],
+            linkerSettings: useVendor ? [
+                .unsafeFlags(["qalculate", "mpfr", "gmpxx", "gmp"].map { "\(vendorPrefix)/lib/lib\($0).a" }),
+                .linkedLibrary("xml2"), .linkedLibrary("curl"), .linkedLibrary("iconv"),
+            ] : [
+                .unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate"), .linkedLibrary("gmp"),
+            ]
         ),
         .testTarget(name: "SangiTests", dependencies: ["Sangi"]),
     ],
