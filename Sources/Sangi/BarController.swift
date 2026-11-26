@@ -97,7 +97,9 @@ final class BarPanel: NSPanel {
         }
         model.evaluate()
         let host = NSHostingController(rootView: BarView(model: model))
-        host.sizingOptions = [.preferredContentSize]
+        // Size constraints make the window follow SwiftUI in the same layout pass; with preferredContentSize the
+        // window caught up a frame late, and the content shifted inside the old size meanwhile.
+        host.sizingOptions = [.minSize, .maxSize]
         contentViewController = host
         setContentSize(host.view.fittingSize)
     }

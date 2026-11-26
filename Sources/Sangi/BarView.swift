@@ -23,9 +23,9 @@ struct BarView: View {
                 if showResult {
                     if let curves = model.plot {
                         MathView.Plot(curves: curves, scale: scale)
-                    } else if isLong && !model.answer.isEmpty { longRow }
+                    } else if isLong && !model.shown.answer.isEmpty { longRow }
                     if let status = model.status { statusLine(status) }
-                    if !model.forms.isEmpty { formsLine }
+                    if !model.shown.forms.isEmpty { formsLine }
                 }
                 if !model.variables.isEmpty && suggestions.isEmpty { scopeLine }
                 if Reading.openMatrix(model.input) {
@@ -41,7 +41,7 @@ struct BarView: View {
                     argumentHint(hint)
                 } else if !suggestions.isEmpty {
                     suggestionList(suggestions)
-                } else if model.input.isEmpty {
+                } else if model.input.isEmpty || model.leavingEmpty {
                     recentList
                 }
             }
@@ -51,7 +51,7 @@ struct BarView: View {
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif
         .background {
-            if showResult, !model.helpIsOpen, !model.answer.isEmpty, model.plot == nil {
+            if showResult, !model.helpIsOpen, !model.shown.answer.isEmpty, model.plot == nil {
                 answerView.hidden().accessibilityHidden(true)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
             }
@@ -107,24 +107,24 @@ struct BarView: View {
         if model.canKeepGoing, let digits = model.partialDigits {
             return "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
         }
-        return model.approximate ? value : "Equals " + value
+        return model.shown.approximate ? value : "Equals " + value
     }
 
     private var answerOwnsRelation: Bool {
         if model.answerTooLarge != nil { return true }
-        if case .solutions = model.tree { return true }
-        if case .interval = model.tree { return true }
+        if case .solutions = model.shown.tree { return true }
+        if case .interval = model.shown.tree { return true }
         return false
     }
 
-    private var answerFont: Font { model.shownForm.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
+    private var answerFont: Font { model.shown.form.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
 
     private var answerView: some View {
         Group {
             if model.plot != nil { EmptyView() }
             else if let summary = model.answerTooLarge { Text(summary).font(.system(size: bodySize)) }
-            else if let tree = model.tree { MathView(node: tree, size: Theme.answerSize * scale) }
-            else { Text(model.answer).font(answerFont) }
+            else if let tree = model.shown.tree { MathView(node: tree, size: Theme.answerSize * scale) }
+            else { Text(model.shown.answer).font(answerFont) }
         }
         .foregroundStyle(Theme.ink)
         .fixedSize()
@@ -133,13 +133,13 @@ struct BarView: View {
     /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
     private var longRow: some View {
         HStack(alignment: .top, spacing: Theme.rowGap) {
-            Text(answerOwnsRelation ? "" : model.approximate ? "≈" : "=")
+            Text(answerOwnsRelation ? "" : model.shown.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
                 .foregroundStyle(Theme.fnc)
                 .frame(width: Theme.gutterWidth * scale, height: longLine)
                 .accessibilityHidden(true)
             Group {
-                if let text = model.longText ?? (model.tree == nil ? model.answer : nil) {
+                if let text = model.longText ?? (model.shown.tree == nil ? model.shown.answer : nil) {
                     ScrollView {
                         Text(text)
                             .font(answerFont)
@@ -158,7 +158,7 @@ struct BarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(answerLabel)
-            if model.canCopy { copyButton.frame(height: longLine) }
+            if model.canCopy || model.held != nil { copyButton.frame(height: longLine) }
         }
         .padding(.horizontal, Theme.barInset)
         .padding(.bottom, 10)
@@ -174,10 +174,10 @@ struct BarView: View {
             inputField
             if showResult, model.plot != nil {
                 copyButton
-            } else if showResult && !model.answer.isEmpty && !isLong {
+            } else if showResult && !model.shown.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
                     if !answerOwnsRelation {
-                        Text(model.approximate ? "≈" : "=")
+                        Text(model.shown.approximate ? "≈" : "=")
                             .font(Theme.math(relationSize))
                             .foregroundStyle(Theme.fnc)
                             .padding(.horizontal, relationSize * Theme.relationSpace)
@@ -187,7 +187,7 @@ struct BarView: View {
                 .fixedSize()   // the answer never gives way to the text field: = included
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(answerLabel)
-                if model.canCopy { copyButton }
+                if model.canCopy || model.held != nil { copyButton }
             }
         }
         .frame(minHeight: 46)
@@ -620,8 +620,8 @@ struct BarView: View {
     private var formsLine: some View {
         HStack(spacing: Theme.rowGap) {
             HStack(spacing: 0) {
-                ForEach(model.forms, id: \.self) { form in
-                    let on = form == model.shownForm
+                ForEach(model.shown.forms, id: \.self) { form in
+                    let on = form == model.shown.form
                     Button { model.select(form) } label: {
                         Text(model.title(for: form))
                             .font(.system(size: formSize, weight: on ? .medium : .regular))

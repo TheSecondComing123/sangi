@@ -36,6 +36,7 @@ final class BarModel {
     var input = "" {
         didSet {
             guard input != oldValue else { return }
+            leavingEmpty = oldValue.isEmpty
             dismissRecentSelection()
             completionChoice = .automatic
             submitWhenEvaluated = false
@@ -44,6 +45,12 @@ final class BarModel {
         }
     }
     private(set) var answer = ""        // what ⌘C copies, in the form shown
+    /// What the bar draws. The previous result is held until the new one lands (at most 150 ms), and Recent stays
+    /// after the first key, so the bar resizes once instead of collapsing and regrowing on every keystroke.
+    struct Shown { var answer = "", approximate = false, tree: MathNode?, form = AnswerForm.exact, forms: [AnswerForm] = [] }
+    private(set) var held: Shown?
+    private(set) var leavingEmpty = false
+    var shown: Shown { held ?? Shown(answer: answer, approximate: approximate, tree: tree, form: shownForm, forms: forms) }
     private(set) var approximate = false
     private(set) var tree: MathNode?    // nil for LaTeX and Code, which are shown as source
     private(set) var shownForm = AnswerForm.exact
@@ -588,8 +595,12 @@ final class BarModel {
         let assignment = Reading.assignment(in: expression)
         let source = assignment?.source ?? expression
         let end = source.last { !$0.isWhitespace }
-        if expression != presentedInput { clear() }
+        if expression != presentedInput {
+            if held == nil, !answer.isEmpty { held = shown }
+            clear()
+        }
         guard let end else {
+            release()
             clear()
             if expression.allSatisfy(\.isWhitespace) { lastGood = nil }
             requestedForm = .exact
@@ -599,11 +610,13 @@ final class BarModel {
         }
         // A standalone completion prefix has no finished expression to validate yet.
         if isDraftPrefix {
+            release()
             evaluationStatus = nil
             return
         }
         // Leave an empty argument slot quiet while its hint is open. Engine checks actual arguments.
         if "(,[".contains(end), completionChoice != .dismissed, Completion.hint(in: expression[...]) != nil {
+            release()
             evaluationStatus = nil
             submitWhenEvaluated = false
             return
@@ -617,11 +630,15 @@ final class BarModel {
         let progress = Task {
             try? await Task.sleep(until: started + .milliseconds(150), clock: .continuous)
             guard !Task.isCancelled, input == typed else { return }
+            release()
             evaluationStatus = .working
         }
         self.progress = progress
         evaluation = Task {
-            defer { progress.cancel() }
+            defer {
+                progress.cancel()
+                if !Task.isCancelled { release() }
+            }
             guard !Task.isCancelled else { return }
             let exact: Answer
             let bindings = scope.bindings
@@ -751,6 +768,11 @@ final class BarModel {
         tree = partial.tree
         presentedInput = source
         evaluationStatus = .stopped(Status.timeout(remainingDigits: partial.note))
+    }
+
+    private func release() {
+        held = nil
+        leavingEmpty = false
     }
 
     private func clear() {
