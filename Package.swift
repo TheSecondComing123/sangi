@@ -9,7 +9,7 @@ let package = Package(
         // libqalculate is C++; this target exposes the two calls Sangi needs as plain C.
         .target(
             name: "CQalc",
-            cxxSettings: [.unsafeFlags(["-I/opt/homebrew/include"])],
+            cxxSettings: [.unsafeFlags(["-isystem", "/opt/homebrew/include"])],
             linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate"), .linkedLibrary("gmp")]
         ),
         .testTarget(name: "SangiTests", dependencies: ["Sangi"]),
