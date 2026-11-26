@@ -61,6 +61,7 @@ final class BarModel {
     private var progress: Task<Void, Never>?
     private var copyReset: Task<Void, Never>?
     private var typedForm: AnswerForm?
+    private var checkpoint: EngineValue?
     private var submitWhenEvaluated = false
     private var evaluationStatus: Status?
     private var evaluationDiagnostic: InputDiagnostic?
@@ -155,9 +156,16 @@ final class BarModel {
 
     @discardableResult
     func applyFix() -> Bool {
+        if let checkpoint {
+            evaluate(resuming: checkpoint)
+            return true
+        }
         guard let fix = diagnostic?.fix, let range = Range(fix.range, in: input) else { return false }
         return replaceInput(range, with: fix.replacement)
     }
+
+    var canKeepGoing: Bool { checkpoint != nil }
+    private(set) var partialDigits: String?
 
     var argumentHint: ArgumentHint? {
         guard completionChoice != .dismissed else { return nil }
@@ -228,7 +236,7 @@ final class BarModel {
             }
         }
         guard argumentHint == nil else { return false }
-        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) { return true }
+        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) || Reading.openMatrix(input) { return true }
         guard let completion, let row = highlighted(in: completionRows), suggestionEdit(row) != nil else { return false }
         if case .unit(let prefix) = completion {
             guard !prefix.isEmpty else { return false }
@@ -386,7 +394,10 @@ final class BarModel {
     }
 
     /// Recent keeps what you saw: 255 to hex keeps 0xFF.
-    private var shownAnswer: Answer { Answer(text: answer, approximate: approximate, tree: tree, logReading: logReading) }
+    private var shownAnswer: Answer {
+        if let summary = answerTooLarge { return Answer(text: summary) }
+        return Answer(text: answer, approximate: approximate, tree: tree, logReading: logReading)
+    }
 
     private func keepAndClear(_ answer: Answer) {
         let submitted = input
@@ -408,14 +419,17 @@ final class BarModel {
 
     /// The forms on offer, with a fixed order per kind and an eligible requested form appended.
     private static func forms(for exact: Answer) -> [AnswerForm] {
+        if case .plot = exact.tree { return [] }
         var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
         if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
         if exact.isInteger, let typed = exact.typed, typed.isCode || typed == .decimal { forms.append(typed) }
         if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
-        if exact.isQuantity || exact.isSolve || exact.tree?.python == nil { forms.removeAll { $0 == .code } }
-        if exact.isSolve || (!exact.hasDecimal && exact.typed != .decimal) {
+        if exact.isQuantity || exact.tree?.python == nil { forms.removeAll { $0 == .code } }
+        if exact.approximate, exact.note != nil {
+            forms.removeAll { $0 == .exact }
+        } else if !exact.hasDecimal && exact.typed != .decimal {
             forms.removeAll { $0 == .decimal }
         }
         return forms
@@ -434,7 +448,9 @@ final class BarModel {
 
     /// The one quiet fact on the right of the forms line.
     var note: String? {
-        switch shownForm {
+        if answerTooLarge != nil { return nil }
+        if !shownForm.isCode, let note = exact?.note { return MathView.grouped(note) }
+        return switch shownForm {
         case .code: "in Python"
         case .exact:
             if let digits = exact?.decimalDigitCount, digits >= 16 { MathView.grouped("\(digits)") + " digits" } else { nil }
@@ -447,6 +463,21 @@ final class BarModel {
         }
     }
 
+    var answerTooLarge: String? {
+        let digits = exact?.decimalDigitCount ?? lastGood?.answer.decimalDigitCount ?? 0
+        return Self.largeAnswerSummary(answer, digits: digits)
+    }
+
+    static func largeAnswerSummary(_ text: String, digits: Int) -> String? {
+        guard digits > 20_000, text.utf8.count > 20_000 else { return nil }
+        return "Too large to show · \(MathView.grouped(String(digits))) digits"
+    }
+
+    var plot: [PlotSeries]? {
+        if case .plot(let curves) = tree { return curves }
+        return nil
+    }
+
     func warmUp() {
         Task { _ = await engine.evaluate("0") }   // loads libqalculate's definitions before the first keystroke
     }
@@ -454,9 +485,10 @@ final class BarModel {
     private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
-    func evaluate() {
+    func evaluate(resuming: EngineValue? = nil) {
         evaluation?.cancel()
         progress?.cancel()
+        checkpoint = nil
         let typed = input
         let expression = pendingConversionSource ?? typed
         let assignment = Reading.assignment(in: expression)
@@ -492,10 +524,6 @@ final class BarModel {
             try? await Task.sleep(until: started + .milliseconds(150), clock: .continuous)
             guard !Task.isCancelled, input == typed else { return }
             evaluationStatus = .working
-            try? await Task.sleep(until: started + .seconds(30), clock: .continuous)
-            guard !Task.isCancelled, input == typed else { return }
-            evaluation?.cancel()
-            halt()
         }
         self.progress = progress
         evaluation = Task {
@@ -507,10 +535,11 @@ final class BarModel {
             else if assignment?.name == "ans" {
                 exact = Answer(text: "", isError: true, message: "ans is reserved for the last result")
             } else {
-                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name, diagnosticInput: typed, canonical: true)
+                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name,
+                                              diagnosticInput: typed, canonical: true, resuming: resuming)
             }
             guard !Task.isCancelled, input == typed else { return }
-            if exact.stopped { return halt() }
+            if exact.stopped { return halt(exact, source: expression) }
             if exact.unfinished {
                 submitWhenEvaluated = false
                 return await say(nil)
@@ -524,7 +553,8 @@ final class BarModel {
                 return await say(next, diagnostic)
             }
             if let assignment, expression == typed, expression != presentedInput {
-                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact, using: engine)
+                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact,
+                                                   using: engine)
                 guard !Task.isCancelled, input == typed else { return }
                 guard let updated else {
                     submitWhenEvaluated = false
@@ -540,7 +570,7 @@ final class BarModel {
                 typedForm = exact.typed
             }
             let available = Self.forms(for: exact)
-            let selected = available.contains(requestedForm) ? requestedForm : .exact
+            let selected = available.contains(requestedForm) ? requestedForm : available.first ?? .exact
             if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
@@ -567,9 +597,10 @@ final class BarModel {
                     if other == .decimal && exact.approximate { break }
                     if (exact.isInteger || other == .scientific && exact.approximate), other != .base { formSource = numeral }
                 }
-                shown = await engine.evaluate(formSource, form: other, bindings: bindings, diagnosticInput: typed)
+                shown = await engine.evaluate(formSource, form: other, bindings: bindings, captureValue: other == .factors,
+                                              diagnosticInput: typed, resuming: resuming)
                 guard !Task.isCancelled, input == typed else { return }
-                if shown.stopped { return halt() }
+                if shown.stopped { return halt(shown, source: expression) }
                 if let message = shown.message, let status = Status.from(message, isError: shown.isError, input: typed) {
                     next = status
                     diagnostic = shown.diagnostic
@@ -611,10 +642,16 @@ final class BarModel {
         return true
     }
 
-    private func halt() {
+    private func halt(_ partial: Answer, source: String) {
         submitWhenEvaluated = false
         clear()
-        evaluationStatus = .stopped("Stopped after 30 s")
+        checkpoint = partial.resumable ? partial.value : nil
+        partialDigits = partial.note
+        answer = partial.text
+        approximate = partial.approximate
+        tree = partial.tree
+        presentedInput = source
+        evaluationStatus = .stopped(Status.timeout(remainingDigits: partial.note))
     }
 
     private func clear() {
@@ -688,9 +725,30 @@ final class BarModel {
         refreshTargets()
     }
 
+    func rejectPaste(_ message: String) {
+        evaluation?.cancel()
+        progress?.cancel()
+        evaluationDiagnostic = nil
+        statusInput = input
+        evaluationStatus = .error(AttributedString(message))
+    }
+
     @discardableResult
     func copyAnswer() -> Bool {
-        guard let copyText, writeCopy(copyText) else { return false }
+        guard input == presentedInput, !isUnfinished else { return false }
+        if let plot {
+            let appearance: ColorScheme = NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+            let renderer = ImageRenderer(content: MathView.Plot(curves: plot)
+                .frame(width: BarController.width)
+                .background(Theme.paperSolid)
+                .environment(\.colorScheme, appearance))
+            renderer.scale = 2
+            guard let image = renderer.cgImage,
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+                  writeCopy(png: png) else { return false }
+        } else {
+            guard let copyText, writeCopy(copyText) else { return false }
+        }
         AccessibilityNotification.Announcement("Copied").post()
         copyReset?.cancel()
         copied = true
@@ -701,18 +759,22 @@ final class BarModel {
         return true
     }
 
-    private func writeCopy(_ text: String) -> Bool {
+    private func writeCopy(_ text: String = "", png: Data? = nil) -> Bool {
         #if DEBUG
-        if let e2eClipboard { return e2eClipboard.write(text) }
+        if let e2eClipboard {
+            if let png { e2eClipboard.writeImage(png); return true }
+            return e2eClipboard.write(text)
+        }
         #endif
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
+        if let png { return pasteboard.setData(png, forType: .png) }
         return pasteboard.setString(text, forType: .string)
     }
 
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
-        guard !isUnfinished, input == presentedInput, !answer.isEmpty else { return nil }
+        guard plot == nil, !isUnfinished, input == presentedInput, !answer.isEmpty else { return nil }
         guard shownForm == .decimal else { return answer }
         return answer.replacing(/¯([0-9]+)/) { "(\($0.1))" }
     }

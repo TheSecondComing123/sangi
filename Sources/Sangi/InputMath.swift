@@ -58,7 +58,7 @@ struct InputMath: View {
 
     private static func isFormatted(_ node: MathNode) -> Bool {
         switch node {
-        case .function, .divide, .power: true
+        case .function, .divide, .power, .vector: true
         case .number(let text): text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
         case .variable(let name): MathView.mathItalic(name) != name
         case .text(let text): binary.values.contains(text)
@@ -69,14 +69,35 @@ struct InputMath: View {
 
     // Text nodes with these values use the renderer's binary-operator spacing.
     private static let binary = [
-        "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "✕": " × ", "⋅": " · ", "mod": " mod ", "to": " to "
+        "+": " + ", "-": " − ", "−": " − ", "*": " · ", "×": " · ", "✕": " × ", "⋅": " · ", "mod": " mod ", "to": " to ",
+        "=": " = ", "⊕": " ⊕ "
     ]
 
     init(_ source: String, logReading: String? = nil, variables: Set<String> = []) {
         guard source.utf16.count <= 512 else { nodes = [.text(source)]; normalized = false; return }
         let read = Reading.numbers(source, display: true).0
         let tokens = read.matches(of: Reading.token).map { String($0.0) }
-        nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+        func parse(_ text: Substring) -> MathNode {
+            let tokens = text.matches(of: Reading.token).map { String($0.0) }
+            return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices))
+        }
+        if let derivative = read.wholeMatch(of: Reading.derivative) {
+            let symbol = derivative.3 == nil ? "d" : "∂"
+            let variable = String(derivative.2 ?? derivative.3 ?? "x")
+            let order = String(derivative.1 ?? "")
+            let numerator = MathNode.function(symbol, [])
+            let denominator = MathNode.multiply([.function(symbol, []), .variable(variable)])
+            let ratio = order.isEmpty ? MathNode.divide(numerator, denominator) : .divide(
+                .multiply([numerator, .text(order)]), .multiply([denominator, .text(order)]))
+            var expression: [MathNode] = [ratio, .text(" "), parse(derivative.4)]
+            if let at = derivative.5 { expression += [.text(" at "), parse(at)] }
+            nodes = expression
+        } else if let integral = read.wholeMatch(of: Reading.integralBounds) {
+            let (integrand, variable) = Reading.differential(integral.3)
+            nodes = [.function("∫", [parse(integral.1), parse(integral.2), parse(integrand), .variable(String(variable))])]
+        } else {
+            nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+        }
         normalized = source != read
     }
 
@@ -86,7 +107,7 @@ struct InputMath: View {
         let variables: Set<String>
 
         private static let units = Set(UnitChoice.choices.map(\.symbol))
-        private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫"]
+        private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫", "plot"]
 
         func sequence(_ range: Range<Int>, depth: Int = 0) -> [MathNode] {
             guard depth < 24 else { return [.text(tokens[range].joined())] }
@@ -150,6 +171,11 @@ struct InputMath: View {
                 index = close + 1
                 return .parens(.multiply(content))
             }
+            if text == "[", let close = closing(index, end),
+               let rows = matrix((index + 1)..<close, depth: depth + 1) {
+                index = close + 1
+                return .vector(rows)
+            }
             if text.first?.isNumber == true || text.first == "." && text.count > 1 {
                 index += 1
                 if text.lowercased().hasPrefix("0x") || text.lowercased().hasPrefix("0b") { return .text(text) }
@@ -200,9 +226,31 @@ struct InputMath: View {
             for i in start..<end {
                 if ["(", "[", "{"].contains(tokens[i]) { depth += 1 }
                 if [")", "]", "}"].contains(tokens[i]) { depth -= 1 }
-                if depth == 0 { return tokens[i] == ")" ? i : nil }
+                if depth == 0 { return tokens[i] == (tokens[start] == "[" ? "]" : ")") ? i : nil }
             }
             return nil
+        }
+
+        private func matrix(_ range: Range<Int>, depth: Int) -> [MathNode]? {
+            let contents = tokens[range].joined()
+            var rows: [MathNode] = []
+            let nested = Reading.split(contents[...], on: ",")
+            let slices = nested.count > 1 && nested.allSatisfy({ $0.first == "[" && $0.last == "]" })
+                ? nested.map { $0.dropFirst().dropLast() } : Reading.split(contents[...], on: ";")
+            var width = 0
+            for row in slices {
+                let commas = Reading.split(row, on: ",")
+                let cells = commas.count > 1 ? commas
+                    : row.split(whereSeparator: \.isWhitespace)
+                guard !cells.isEmpty, cells.allSatisfy({ !$0.isEmpty }), width == 0 || width == cells.count
+                else { return nil }
+                width = cells.count
+                rows.append(.vector(cells.map {
+                    let tokens = $0.matches(of: Reading.token).map { String($0.0) }
+                    return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices, depth: depth))
+                }))
+            }
+            return rows
         }
 
         private func arguments(_ start: Int, _ end: Int, _ depth: Int) -> [MathNode] {

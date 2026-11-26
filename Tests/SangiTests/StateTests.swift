@@ -114,7 +114,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     model.input = "(1/3) cm to decimal"
     model.evaluate()
     try #require(await waitUntil { model.shownForm == .decimal })
-    #expect(model.copyText == "3.(3) mm")
+    #expect(model.copyText == "0.(3) cm")
 
     model.input = "\"x¯3\""
     model.evaluate()
@@ -303,12 +303,12 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "solve x^2=4"
     await model.waitForEvaluation()
-    #expect(!model.forms.contains(.code) && !model.forms.contains(.decimal))
+    #expect(model.forms == [.exact, .latex, .code])
 
     model.input = "1/0 + x"
     await model.waitForEvaluation()
     #expect(model.status?.isError == true)
-    #expect(model.answer == "x = 2 || x = −2")
+    #expect(model.answer == "x = −2, 2")
 
     model.input = "sin = 3"
     await model.waitForEvaluation()
@@ -350,7 +350,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
 @Test(arguments: [
     ("x to sci", AnswerForm.exact, "Scientific needs a real number"),
-    ("pi to sci", .scientific, "3.1415927E0"),
+    ("pi to sci", .scientific, "3.142E0"),
     ("x+1 = 256 to hex", .exact, "Hex needs a plain number"),
     ("[255, 16] to hex", .exact, "Hex needs a plain number"),
     ("5 km to hex", .exact, "Hex needs a plain number"),

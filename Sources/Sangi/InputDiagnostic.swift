@@ -38,6 +38,10 @@ struct InputDiagnostic: Equatable, Sendable {
                       arity: (String) -> Int?) -> Self? {
         let source = Reading.trimmed(input[..<(cuts.first?.lowerBound ?? input.endIndex)])
         let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        if let definition = source.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^()]*\)\s*=(?!=)/),
+           arity(String(definition.1)) == nil {
+            return issue("Can't define functions yet", in: input, on: definition.1.indicesRange)
+        }
         if let first = tokens.first, first.0 == "=" {
             return issue("Nothing before =", in: input, on: first.range,
                          replacing: input.startIndex..<(tokens.dropFirst().first?.range.lowerBound ?? input.endIndex),
@@ -323,6 +327,9 @@ struct InputDiagnostic: Equatable, Sendable {
             part.map { $0.startIndex..<$0.endIndex }
         }
         if let mod = modulus(in: input) {
+            if message == "Can't take mod 0" {
+                return issue(message, in: input, on: Reading.trimmed(input[mod.operand]).indicesRange)
+            }
             if message == "mod needs a modulus" {
                 let replacement = Reading.usesWholeModulus(input[..<mod.keyword.lowerBound]) ? suggestedModulus : "(\(suggestedModulus))"
                 return Self(range: NSRange(mod.keyword, in: input),
@@ -333,6 +340,19 @@ struct InputDiagnostic: Equatable, Sendable {
                 return Self(fix: Fix(label: "Change to", example: suggestedModulus, spokenExample: "10 to the 9 plus 7",
                                      range: NSRange(mod.operand, in: input), replacement: " " + suggestedModulus))
             }
+        }
+        if message.hasPrefix("Complex roots for ") {
+            let expression = Reading.trimmed(input[...])
+            return issue("No real solution", in: input, replacing: expression.indicesRange,
+                         with: String(expression) + " over ℂ", label: "Solve over ℂ", example: "")
+        }
+        if message == "Can’t add °C and °F temperatures" || message == "Can’t multiply temperatures",
+           let temperature = input.matches(of: /°\s*[CF]/).last {
+            return issue(message, in: input, on: temperature.range)
+        }
+        if message == "Can't take mod 0",
+           let zero = input.firstMatch(of: /(?:%|,)\s*(0+(?:\.0*)?)/) {
+            return issue(message, in: input, on: zero.1.indicesRange)
         }
         let range: Range<String.Index>?
         if let (kind, source, target) = conversionIssue(message, in: input) {

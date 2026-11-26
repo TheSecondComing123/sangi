@@ -179,6 +179,21 @@ final class BarPanel: NSPanel {
         let key = modifiers.contains(.shift) ? "⇧" + chars : chars
         let replaced = key == "x" || key == "v" ? whollySelectedText(in: editor) : nil
         defer { if let replaced, editor?.string != replaced { model.discardPreviousAnswer() } }
+        if key == "v", let editor, !editor.hasMarkedText() {
+            let pasted: String? = {
+                #if DEBUG
+                if let clipboard = model.e2eClipboard { return clipboard.text }
+                #endif
+                return NSPasteboard.general.string(forType: .string)
+            }()
+            if let pasted, let matrix = Reading.matrixPaste(pasted) {
+                switch matrix {
+                case .input(let text): editor.insertText(text, replacementRange: editor.selectedRange())
+                case .error(let message): model.rejectPaste(message)
+                }
+                return true
+            }
+        }
         if key == "c", (editor?.selectedRange().length ?? 0) == 0, model.copyAnswer() { return true }
         if key == ".", model.stop() { return true }
         let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)),

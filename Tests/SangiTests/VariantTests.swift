@@ -27,7 +27,7 @@ func explicitLogBasesStayIntact(_ input: String, _ expected: String) async {
     ("100 C to F", "212 °F"), ("100 °C to °F", "212 °F"), ("100 c in f", "212 °F"),
     ("expand (x+1)^2", "x² + 2x + 1"), ("expand((x+1)^2)", "x² + 2x + 1"), ("(x+1)^2 to expanded", "x² + 2x + 1"),
     ("simplify sin(x)^2+cos(x)^2", "1"),
-    ("solve x^2=4", "x = 2 || x = −2"), ("solve(x^2=4)", "x = 2 || x = −2"), ("x^2=4", "x = 2 || x = −2"), ("solve 2x+1=5", "x = 2"),
+    ("solve x^2=4", "x = −2, 2"), ("solve(x^2=4)", "x = −2, 2"), ("x^2=4", "x = −2, 2"), ("solve 2x+1=5", "x = 2"),
     ("int x^2", "x³ ∕ 3 + C"), ("integrate x^2", "x³ ∕ 3 + C"), ("integrate(x^2)", "x³ ∕ 3 + C"),
     ("int 0..1 x^2", "1 ∕ 3"), ("∫ 0..1 x^2", "1 ∕ 3"), ("∫0..1 x^2", "1 ∕ 3"), ("integral(x^2, 0, 1)", "1 ∕ 3"), ("int(2.5)", "2"),
     ("10 mod 3", "1"), ("mod(10, 3)", "1"), ("15% of 80", "12"),
@@ -301,7 +301,7 @@ func unitsMismatch(_ input: String) async {
         ("fib(0.5)", "√(10 + 10 ⋅ √(5)) ∕ 10"), ("nCr(3, 5)", "0"), ("nCr(5.5, 2)", "99 ∕ 8"), ("nCr(-5, 2)", "15"),
         ("5 choose 2.5", "10.864977"), ("gcd(4.5, 3)", "3 ∕ 2"), ("nPr(3, 5)", "0"), ("inv(2)", "1 ∕ 2"),
         ("pow(2, 3, 5)", "3"), ("sqrt(-4)", "2i"), ("ln(0)", "−∞"), ("ln(-1)", "iπ"),
-        ("asin(2)", "(1.5707963 − 1.3169579i) rad"), ("2 & 3", "2"), ("2 | 3", "3"), ("2 xor 3", "1"), ("3 and 4", "1"),
+        ("asin(2)", "1.5707963 − 1.3169579i"), ("2 & 3", "2"), ("2 | 3", "3"), ("2 xor 3", "1"), ("3 and 4", "1"),
         ("not 1", "0"), ("-5 to hex", "−5"), ("-128 to binary", "−128"), ("0xff.f", "4095 ∕ 16"), ("0X1F", "31"),
         ("0xff + 0b1", "256"), ("255h", "10 d + 15 h"), ("1E3 to hex", "1000"),
         ("1e400", "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
@@ -354,7 +354,7 @@ func unitsMismatch(_ input: String) async {
 
     @Test func scientificAndCodeKeepTheMagnitude() async {
         let engine = Engine()
-        #expect(await engine.evaluate("-2^64", form: .scientific).text == "−1.8446744E19")
+        #expect(await engine.evaluate("-2^64", form: .scientific).text == "−1.845E19")
         #expect(await engine.evaluate("0.000001234", form: .scientific).text == "1.234E−6")
         let exact = await engine.evaluate("1e-20")
         #expect(!exact.text.contains("E") && exact.text.contains("10"))

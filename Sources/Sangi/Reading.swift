@@ -6,6 +6,27 @@ import Foundation
 struct Reading: Equatable {
     static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
+    static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring, Substring?)> {
+        /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?/
+    }
+    static var integralBounds: Regex<(Substring, Substring, Substring, Substring)> {
+        /^(?:∫\s*|(?:int|integral|integrate)\s+)(\S+?)\s*\.\.\s*(\S+)\s+(.+)/.ignoresCase()
+    }
+
+    static func differential(_ source: Substring) -> (integrand: Substring, variable: Substring) {
+        guard let end = source.firstMatch(of: /\s+d(\p{L})$/) else { return (source, "x") }
+        return (source[..<end.range.lowerBound], end.1)
+    }
+
+    private static func calculus(_ source: Substring, variable: Substring) -> String {
+        guard !["x", "y", "z"].contains(variable) else { return String(source) }
+        return String(source).replacing(Self.token) { $0.0 == variable ? "\"\(variable)\"" : String($0.0) }
+    }
+
+    static func plotVariable(in source: Substring) -> String {
+        let letters = names(in: String(source)).filter { $0.count == 1 && !["e", "i", "π"].contains($0) }
+        return letters.count == 1 ? letters.first ?? "x" : "x"
+    }
 
     static func assignment(in input: String) -> (name: String, source: String)? {
         guard let match = input.wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*=(?!=)([\s\S]*)/) else { return nil }
@@ -41,6 +62,11 @@ struct Reading: Equatable {
     var unfinished = false
     var baseTitle: String?
     var solving = false
+    var solveVariable: String?
+    var calculusVariable: String?
+    var complex = false
+    var factorField = false
+    var plotLabels: [String] = []
 
     static let unitAliases = ["lbs": "lb", "kgs": "kg", "mins": "min", "yrs": "yr",
                               "sec": "s", "secs": "s", "mo": "month", "sqft": "ft^2", "degc": "°C", "degf": "°F"]
@@ -92,6 +118,102 @@ struct Reading: Equatable {
         let start = text.firstIndex { !$0.isWhitespace } ?? text.endIndex
         guard let last = text.lastIndex(where: { !$0.isWhitespace }) else { return text[start...] }
         return text[start...last]
+    }
+
+    static func openMatrix(_ input: String) -> Bool {
+        var depth = 0
+        for token in input.matches(of: Self.token) {
+            if token.0 == "[" { depth += 1 }
+            if token.0 == "]" { depth -= 1 }
+        }
+        return depth > 0
+    }
+
+    enum MatrixPaste {
+        case input(String)
+        case error(String)
+    }
+
+    static func matrixPaste(_ input: String) -> MatrixPaste? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let latex = text.replacingOccurrences(of: #"\left["#, with: "").replacingOccurrences(of: #"\right]"#, with: "")
+        let cells: [[Substring]]
+        let groupedNumber = /[+−-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[Ee][+−-]?\d+)?/
+        var determinant = false
+        var spreadsheet = false
+        var symbolic = false
+        if let m = latex.wholeMatch(of: #/\\begin\{([bBpPvV]?matrix|array)\}(?:\{[lcr|]+\})?([\s\S]+?)\\end\{([bBpPvV]?matrix|array)\}/#),
+           m.1 == m.3 {
+            determinant = m.1 == "vmatrix"
+            symbolic = true
+            let body = m.2.replacing(#/\\frac\{([^{}]+)\}\{([^{}]+)\}/#) { "(\($0.1))/(\($0.2))" }
+                .replacing(#/\\sqrt\{([^{}]+)\}/#) { "√(\($0.1))" }
+                .replacingOccurrences(of: #"\pi"#, with: "π")
+            var rows = body.components(separatedBy: #"\\"#)
+            if rows.last?.allSatisfy(\.isWhitespace) == true { rows.removeLast() }
+            cells = rows.map { $0.split(separator: "&", omittingEmptySubsequences: false) }
+        } else {
+            let numpy = text.wholeMatch(of: /(?:(?:np\.)?array)\(\s*(\[[\s\S]*\])\s*(?:,\s*dtype\s*=\s*[^)]+)?\s*\)/)
+            let array = numpy?.1 ?? text[...]
+            if let m = array.wholeMatch(of: /\[(\s*\[[^\[\]]+\](?:\s*,?\s*\[[^\[\]]+\])*\s*)\]/) {
+                cells = m.1.matches(of: /\[([^\[\]]+)\]/).map { $0.1.split { $0.isWhitespace || $0 == "," } }
+            } else if numpy != nil {
+                cells = [Self.split(array.dropFirst().dropLast(), on: ",")]
+            } else {
+                let rows = input.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                let sheet = input.contains("\t") || rows.count > 1 && rows.allSatisfy {
+                    let cell = Self.trimmed($0)
+                    return cell.isEmpty || cell.wholeMatch(of: groupedNumber) != nil
+                        || cell.wholeMatch(of: /[+−-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+−-]?\d+)?/) != nil
+                }
+                guard sheet else { return nil }
+                spreadsheet = true
+                cells = rows.map { $0.split(separator: "\t", omittingEmptySubsequences: false) }
+            }
+        }
+        guard let width = cells.first?.count, width > 0 else { return .error("Empty pasted matrix") }
+        var rows: [String] = []
+        for (row, columns) in cells.enumerated() {
+            if let empty = columns.firstIndex(where: { Self.trimmed($0).isEmpty }) {
+                return .error("Empty cell in the pasted matrix (row \(row + 1), column \(empty + 1))")
+            }
+            if columns.count != width { return .error("Pasted matrix rows have different lengths") }
+            var entries: [String] = []
+            for (column, cell) in columns.enumerated() {
+                let entry = Self.trimmed(cell)
+                if spreadsheet, entry.wholeMatch(of: groupedNumber) != nil {
+                    entries.append(entry.replacingOccurrences(of: ",", with: ""))
+                } else if entry.wholeMatch(of: /\p{L}+/) != nil, !["π", "pi", "e", "i", "infinity"].contains(entry) {
+                    guard symbolic else { return .error("Text in the pasted matrix (row \(row + 1), column \(column + 1))") }
+                    entries.append("\"\(entry)\"")
+                } else {
+                    entries.append(String(entry))
+                }
+            }
+            rows.append(entries.joined(separator: ", "))
+        }
+        let matrix = width == 1 && rows.count > 1
+            ? "[" + rows.map { "[\($0)]" }.joined(separator: ", ") + "]"
+            : "[" + rows.joined(separator: "; ") + "]"
+        return .input(determinant ? "det(\(matrix))" : matrix)
+    }
+
+    static func split(_ source: Substring, on separator: Character) -> [Substring] {
+        var depth = 0
+        var parts: [Substring] = []
+        var start = source.startIndex
+        for token in source.matches(of: Self.token) {
+            switch token.0 {
+            case "(", "[", "{": depth += 1
+            case ")", "]", "}": depth -= 1
+            case String(separator) where depth == 0:
+                parts.append(Self.trimmed(source[start..<token.range.lowerBound]))
+                start = token.range.upperBound
+            default: break
+            }
+        }
+        parts.append(Self.trimmed(source[start...]))
+        return parts
     }
 
     private static func startsNumber(_ index: String.Index, in source: String) -> Bool {
@@ -210,6 +332,12 @@ struct Reading: Equatable {
          arity: (String) -> Int? = { _ in nil }) {
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         expression = s
+        if Self.openMatrix(s) { unfinished = true; return }
+        if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
+           s.firstMatch(of: /->|→|\bas\b/) != nil {
+            diagnostic = .issue("Write limit(f, x, a)", in: typed)
+            return
+        }
         let cuts = Self.conversions(in: typed, isFunction: isFunction)
         if let issue = InputDiagnostic.check(typed, cuts: cuts, hasAns: hasAns, arity: arity) {
             diagnostic = issue
@@ -257,7 +385,22 @@ struct Reading: Equatable {
             return
         }
         s = normalized.0
+        if let call = s.wholeMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s+(\[.+\])/.ignoresCase()),
+           isFunction(String(call.1)) {
+            s = "\(call.1)(\(call.2))"
+        }
+        let clauses = Self.split(s[...], on: ",")
+        let congruences = clauses.compactMap { clause -> (Substring, String)? in
+            guard let m = clause.wholeMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*≡\s*(.+?)(?:\s*\(\s*(?:mod\s+)?(.+?)\s*\)|\s+mod\s+(.+))/.ignoresCase()) else { return nil }
+            return (m.1, "\(m.2), \(m.3 ?? m.4 ?? "")")
+        }
+        if let first = congruences.first, congruences.count == clauses.count,
+           congruences.allSatisfy({ $0.0 == first.0 }) {
+            let rows = congruences.map(\.1).joined(separator: "; ")
+            s = congruences.count == 1 ? "crt([[\(rows)]])" : "crt([\(rows)])"
+        }
         s = Self.unitWords(s)
+        s = s.replacing(/Δ\s*°\s*([CF])/) { "delta\($0.1)" }
         // A temperature pair supplies the context for bare C/F, including parenthesized quantities.
         if let m = s.wholeMatch(of: /(.*?)(°?[CFK])(\s*\)*\s*) to (°?[CFK])/.ignoresCase()),
            m.1.last.map({ $0.isWhitespace || $0.isNumber || $0 == ")" }) == true,
@@ -283,6 +426,28 @@ struct Reading: Equatable {
             form = form ?? target
         }
 
+        if let suffix = s.firstMatch(of: /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()) {
+            complex = ["ℂ", "c", "complex"].contains(suffix.1.lowercased())
+            factorField = complex || ["ℝ", "r", "reals"].contains(suffix.1.lowercased())
+            s.removeSubrange(suffix.range)
+        }
+        let plotSource = s.wholeMatch(of: /plot\s*\((.*)\)/.ignoresCase())?.1
+            ?? s.prefixMatch(of: /plot\s+/.ignoresCase()).map { s[$0.range.upperBound...] }
+        if let plotSource {
+            let curves = Self.split(plotSource, on: ",")
+            if curves.contains(where: \.isEmpty) { unfinished = true; return }
+            if curves.count > 6 {
+                diagnostic = .issue("Plot up to six functions", in: typed)
+                return
+            }
+            plotLabels = curves.map(String.init)
+            calculusVariable = "x"
+            s = "[" + curves.map { curve in
+                let variable = Self.plotVariable(in: curve)
+                let expression = curve.replacing(Self.token) { $0.0 == variable ? "x" : String($0.0) }
+                return "(\(expression))"
+            }.joined(separator: ", ") + "]"
+        }
         // Verbs at the front, each with every spelling.
         if let command = s.prefixMatch(of: Self.expressionVerb), let rest = Self.verb(Self.expressionVerb, in: s) {
             let name = command.0.lowercased()
@@ -290,12 +455,20 @@ struct Reading: Equatable {
             if name.hasPrefix("factor") { factor = true }
             else if name == "expand" { expand = true }
             else if name == "solve" { solving = true }
+        } else if let derivative = s.wholeMatch(of: Self.derivative) {
+            let variable = derivative.2 ?? derivative.3 ?? "x"
+            let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
+                .map(String.init).joined() ?? ""
+            s = "diff(\(Self.calculus(derivative.4, variable: variable)), \(Self.calculus(variable, variable: variable)), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
+            calculusVariable = String(variable)
+        } else if let bounds = s.wholeMatch(of: Self.integralBounds) {
+            let (integrand, variable) = Self.differential(bounds.3)
+            s = "integrate(\(Self.calculus(integrand, variable: variable)), \(bounds.1), \(bounds.2), \(Self.calculus(variable, variable: variable)))"
+            calculusVariable = String(variable)
         } else if let rest = s.hasPrefix("∫") ? s.dropFirst().trimmingCharacters(in: .whitespaces)
             : Self.verb(/integrate|integral/, in: s) ?? Self.verb(/int/, in: s, parens: false) {
-            if let b = rest.wholeMatch(of: /(\S+?)\s*\.\.\s*(\S+)\s+(.+)/) {
-                s = "integrate(\(b.3), \(b.1), \(b.2))"
-            } else if s.prefixMatch(of: /int\s/.ignoresCase()) != nil,
-                      Self.names(in: rest).isDisjoint(with: ["x", "y", "z"]) {
+            if s.prefixMatch(of: /int\s/.ignoresCase()) != nil,
+               Self.names(in: rest).isDisjoint(with: ["x", "y", "z"]) {
                 s = "int(\(rest))"
             } else { s = "integrate(\(rest))" }
         }
@@ -307,8 +480,29 @@ struct Reading: Equatable {
             diagnostic = .issue("Pick one: factors or \(other)", in: typed, on: last.indicesRange, error: false)
         }
         factor = form == .factors || (factor && form == nil && !expand)
-        if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
-        solving = solving || s.firstMatch(of: /(?:^|[^<>=!])=(?!=)/) != nil
+        if solving, let suffix = s.firstMatch(of: /\s+for\s+([\p{L}_][\p{L}\p{Nd}_]*)$/) {
+            solveVariable = String(suffix.1)
+            s.removeSubrange(suffix.range)
+        }
+        if let m = s.wholeMatch(of: /solve\s*\((.+),\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*\)/.ignoresCase()) {
+            solving = true
+            solveVariable = String(m.2)
+        } else if let equation = s.firstMatch(of: /(?:^|[^<>=!])(=)(?!=)/) {
+            let lhs = Self.trimmed(s[..<equation.1.startIndex])
+            let candidates = Self.names(in: s)
+            let variable = ["x", "y", "z"].first(where: candidates.contains)
+            if solving || variable != nil {
+                let name = solveVariable ?? lhs.wholeMatch(of: Self.name).map { String($0.0) } ?? variable ?? "x"
+                solveVariable = name
+                solving = true
+                let left: String
+                let operand = String(lhs)
+                if let mod = InputDiagnostic.modulus(in: operand) {
+                    left = "mod(\(Self.trimmed(operand[..<mod.keyword.lowerBound])), \(Self.trimmed(operand[mod.operand])))"
+                } else { left = String(lhs) }
+                s = "solve(\(left)\(s[equation.1.startIndex...]), \(name))"
+            }
+        }
         if let issue = InputDiagnostic.emptySlot(in: s) {
             s = issue.expression
             if diagnostic == nil, let original = InputDiagnostic.emptySlot(in: typed) { diagnostic = original.issue }
@@ -319,12 +513,19 @@ struct Reading: Equatable {
         if let mod = InputDiagnostic.modulus(in: s) {
             let operand = s[mod.operand].trimmingCharacters(in: .whitespaces)
             missingModulus = operand.isEmpty
-            // Modular combinations take the modulus as a whole, including the sum in the suggested fix.
-            if !operand.isEmpty, Self.usesWholeModulus(s[..<mod.keyword.lowerBound]) {
-                s = String(s[..<mod.operand.lowerBound]) + " (\(operand))"
+            // Keep the existing left-associative reading of an explicit chain.
+            if !operand.isEmpty, InputDiagnostic.modulus(in: operand) == nil {
+                let left = Self.trimmed(s[..<mod.keyword.lowerBound])
+                if let inverse = left.wholeMatch(of: /inv\s*\((.+)\)/.ignoresCase()),
+                   Self.split(inverse.1, on: ",").count == 1 {
+                    s = "modinv(\(inverse.1), \(operand))"
+                } else { s = "mod(\(left), \(operand))" }
             }
         }
-        let source = Self.rewriteCalls(s)
+        if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
+        let source = Self.rewriteCalls(s).replacing(Self.token) {
+            $0.0 == "⊕" ? " xor " : String($0.0)
+        }
         var usesCommonLog = false
         expression = source.replacing(Self.token) { match in
             guard match.0.lowercased() == "log" else { return String(match.0) }
@@ -333,6 +534,10 @@ struct Reading: Equatable {
                   next != "(" || Self.singleArgument(tail, separators: ",;") != nil else { return String(match.0) }
             usesCommonLog = true
             return "log10"
+        }
+        if let m = expression.wholeMatch(of: /lim(?:it)?\s*\((.+),\s*(\p{L})\s*,\s*([^,]+)\)/.ignoresCase()) {
+            expression = "limit(\(Self.calculus(m.1, variable: m.2)), \(m.3), \(Self.calculus(m.2, variable: m.2)))"
+            calculusVariable = String(m.2)
         }
         if usesCommonLog { logReading = "log₁₀" }
     }
@@ -377,10 +582,12 @@ struct Reading: Equatable {
             | (?<left>\([^()]+\)|\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+choose\s+
               (?<right>\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
             | (?<overload>\b(?:inv|pow))\s*(?=\()
+            | (?<divisor>\b(?:σ|sigma|tau|d))\s*(?=\()
             | (?<prefix>\b|\d)factor(?:s|ize|ise)?\s*\(
             /#.ignoresCase()) { match in
             if let degrees = match.degrees { return "\(degrees)°" }
             if match.percent != nil { return "% × " }
+            if let divisor = match.divisor { return ["σ", "sigma"].contains(divisor.lowercased()) ? "dsum" : "dcount" }
             if let left = match.left, let right = match.right {
                 let operand = right.hasPrefix("(") && !right.hasSuffix(")") ? "\(right))" : String(right)
                 return "binomial(\(left), \(operand))"

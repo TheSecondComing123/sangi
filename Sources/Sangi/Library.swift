@@ -92,6 +92,15 @@ struct LibraryEntry: Sendable {
         .init("popcount n", "count set bits", "popcount(255)"),
         .init("bitcmp n width", "flip bits at a given width", "bitcmp(5, 4)"),
         .init("nounit quantity", "strip units from a quantity", "nounit(5 kg)"),
+        .init("atan2 y x", "angle in the correct quadrant", "atan2(1, -1)"),
+        .init("egcd a b", "greatest common divisor and Bézout coefficients", "egcd(30, 12)"),
+        .init("crt pairs", "combine congruences", "crt([2, 3; 3, 5])"),
+        .init("clz n width", "count leading zero bits", "clz(12, 8)"),
+        .init("ctz n width", "count trailing zero bits", "ctz(12, 8)"),
+        .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])"),
+        .init("null matrix", "a basis for the null space", "null([1, 2; 2, 4])"),
+        .init("eig matrix", "numeric eigenvalues", "eig([1, 2; 3, 4])"),
+        .init("plot", "graph one or more functions of x", "plot sin(x)/x, cos(x)"),
     ]
 
     static let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.name.lowercased(), $0) })

@@ -18,12 +18,23 @@ struct BarView: View {
         VStack(alignment: .leading, spacing: 0) {
             inputRow(showResult: showResult)
             if showResult {
-                if isLong && !model.answer.isEmpty { longRow }
+                if let curves = model.plot {
+                    MathView.Plot(curves: curves)
+                } else if isLong && !model.answer.isEmpty { longRow }
                 if let status = model.status { statusLine(status) }
                 if !model.forms.isEmpty { formsLine }
             }
             if !model.variables.isEmpty { scopeLine }
-            if let hint {
+            if Reading.openMatrix(model.input) {
+                let semicolon = Text(";").font(Theme.mono(Theme.hintSize))
+                let bracket = Text("]").font(Theme.mono(Theme.hintSize))
+                Text("space or comma between entries · \(semicolon) new row · \(bracket) to finish")
+                    .font(.system(size: Theme.hintSize))
+                    .foregroundStyle(Theme.ink3)
+                    .frame(minHeight: Theme.hit)
+                    .padding(.leading, Theme.textColumn)
+                    .padding(.bottom, Theme.rowInset)
+            } else if let hint {
                 argumentHint(hint)
             } else if !suggestions.isEmpty {
                 suggestionList(suggestions)
@@ -32,6 +43,9 @@ struct BarView: View {
             }
         }
         .frame(width: BarController.width)
+        #if DEBUG
+        .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
+        #endif
         .background {
             answerView.hidden().accessibilityHidden(true)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
@@ -62,18 +76,33 @@ struct BarView: View {
     }
 
     /// Wide or tall answers take their own lines under the input.
-    private var isLong: Bool { answerSize.width > 380 || answerSize.height > Theme.longAnswerHeight }
+    private var isLong: Bool {
+        model.answerTooLarge == nil && (answerSize.width > 380 || answerSize.height > Theme.longAnswerHeight)
+    }
 
     private var answerLabel: String {
+        if let summary = model.answerTooLarge { return summary }
+        if answerOwnsRelation { return model.tree?.spoken ?? model.answer }
         let value = model.tree?.spoken ?? model.answer
+        if model.canKeepGoing, let digits = model.partialDigits {
+            return "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
+        }
         return (model.approximate ? "Approximately " : "Equals ") + value
+    }
+
+    private var answerOwnsRelation: Bool {
+        if model.answerTooLarge != nil { return true }
+        if case .solutions = model.tree { return true }
+        return false
     }
 
     private var answerFont: Font { model.shownForm.isCode ? Theme.mono(Theme.inputSize) : Theme.math(Theme.answerSize) }
 
     private var answerView: some View {
         Group {
-            if let tree = model.tree { MathView(node: tree) }
+            if model.plot != nil { EmptyView() }
+            else if let summary = model.answerTooLarge { Text(summary).font(.system(size: Theme.bodySize)) }
+            else if let tree = model.tree { MathView(node: tree) }
             else { Text(model.answer).font(answerFont) }
         }
         .foregroundStyle(Theme.ink)
@@ -83,7 +112,7 @@ struct BarView: View {
     /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
     private var longRow: some View {
         HStack(alignment: .top, spacing: Theme.rowGap) {
-            Text(model.approximate ? "≈" : "=")
+            Text(answerOwnsRelation ? "" : model.approximate ? "≈" : "=")
                 .font(Theme.math(Theme.relationSize))
                 .foregroundStyle(Theme.fnc)
                 .frame(width: Theme.gutterWidth, height: Theme.longAnswerLine)
@@ -122,12 +151,16 @@ struct BarView: View {
                 .frame(height: Theme.hit)
                 .accessibilityHidden(true)
             inputField
-            if showResult && !model.answer.isEmpty && !isLong {
+            if showResult, model.plot != nil {
+                copyButton
+            } else if showResult && !model.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
-                    Text(model.approximate ? "≈" : "=")
-                        .font(Theme.math(Theme.relationSize))
-                        .foregroundStyle(Theme.fnc)
-                        .padding(.horizontal, Theme.relationSize * Theme.relationSpace)
+                    if !answerOwnsRelation {
+                        Text(model.approximate ? "≈" : "=")
+                            .font(Theme.math(Theme.relationSize))
+                            .foregroundStyle(Theme.fnc)
+                            .padding(.horizontal, Theme.relationSize * Theme.relationSpace)
+                    }
                     answerView
                 }
                 .fixedSize()   // the answer never gives way to the text field: = included
@@ -152,7 +185,7 @@ struct BarView: View {
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(Theme.inputSize)]).width : 0
         let visible = candidate && max(previewWidth, rawWidth) <= fieldWidth && previewWidth > 0
         return TextField("", text: $model.input, selection: $model.inputSelection)
-            .accessibilityLabel(wave == nil ? "Expression" : "Expression, error")
+            .accessibilityLabel(Reading.openMatrix(source) ? "Expression, open matrix" : wave == nil ? "Expression" : "Expression, error")
             .textFieldStyle(.plain)
             .font(Theme.math(Theme.inputSize))
             .foregroundStyle(visible ? Color.clear : Theme.ink2)
@@ -168,7 +201,8 @@ struct BarView: View {
             .overlay(alignment: .leading) {
                 if candidate {
                     HStack(spacing: 0) {
-                        InputMath(source: String(source.dropLast(rawTail.count)), logReading: model.logReading, variables: names, wave: wave)
+                        InputMath(source: String(source.dropLast(rawTail.count)), logReading: model.logReading,
+                                  variables: names, wave: wave)
                             .foregroundStyle(Theme.ink2)
                         if !rawTail.isEmpty {
                             Text(rawTail).font(Theme.math(Theme.inputSize)).foregroundStyle(Theme.ink)
@@ -281,12 +315,16 @@ struct BarView: View {
     }
 
     private func previewValue(_ answer: Answer, size: CGFloat = Theme.buttonSize) -> some View {
-        ViewThatFits(in: .horizontal) {
-            if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: true) }
-            Text(answer.text).font(Theme.math(size))
+        let summary = BarModel.largeAnswerSummary(answer.text, digits: answer.decimalDigitCount)
+        return ViewThatFits(in: .horizontal) {
+            if let summary { Text(summary).font(.system(size: size)) }
+            else {
+                if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: true) }
+                Text(answer.text).font(Theme.math(size))
+            }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(answer.tree?.spoken ?? answer.text)
+        .accessibilityLabel(summary ?? answer.tree?.spoken ?? answer.text)
     }
 
     private func signatureText(_ name: String) -> AttributedString {
@@ -478,11 +516,16 @@ struct BarView: View {
                 .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
                 .accessibilityLabel("\(fix.label) \(fix.spokenExample)")
                 .accessibilityHint("Command Return")
-            } else if status == .working {
-                Button { _ = model.stop() } label: {
+            } else if status == .working || model.canKeepGoing {
+                let continuing = model.canKeepGoing
+                let label = continuing ? "Keep going" : "Stop"
+                let key = continuing ? "⌘↩" : "⌘."
+                Button {
+                    if continuing { model.applyFix() } else { _ = model.stop() }
+                } label: {
                     HStack(spacing: 6) {
-                        Text("Stop").font(.system(size: Theme.buttonSize)).foregroundStyle(Theme.ink2)
-                        Text("⌘.").font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
+                        Text(label).font(.system(size: Theme.buttonSize)).foregroundStyle(Theme.ink2)
+                        Text(key).font(.system(size: Theme.hintSize)).foregroundStyle(Theme.ink3)
                     }
                     .padding(.horizontal, 8)
                     .frame(minWidth: Theme.hit, minHeight: Theme.hit)
@@ -490,9 +533,9 @@ struct BarView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, -8)
-                .help("Stop (⌘.)")
-                .accessibilityLabel("Stop calculation")
-                .accessibilityHint("Command period")
+                .help("\(label) (\(key))")
+                .accessibilityLabel(continuing ? "Keep going" : "Stop calculation")
+                .accessibilityHint(continuing ? "Command Return" : "Command period")
             }
         }
         .padding(.horizontal, Theme.barInset)
@@ -518,7 +561,7 @@ struct BarView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Insert \(variable.name)")
-                    .accessibilityValue(variable.answer.text)
+                    .accessibilityValue(BarModel.largeAnswerSummary(variable.answer.text, digits: variable.answer.decimalDigitCount) ?? variable.answer.text)
                 }
             }
         }
@@ -598,7 +641,8 @@ struct BarView: View {
 
     /// The one copy button: just the icon; ⌘C lives in its tooltip. Copied: the icon snaps into a check.
     private var copyButton: some View {
-        Button { model.copyAnswer() } label: {
+        let label = model.plot != nil ? "Copy graph as image" : model.canKeepGoing ? "Copy partial answer" : "Copy answer"
+        return Button { model.copyAnswer() } label: {
             ZStack {
                 if model.copied {
                     Glyph.check.stroke(Theme.ink2, style: Glyph.stroke(2.2))
@@ -615,8 +659,8 @@ struct BarView: View {
         }
         .buttonStyle(.plain)
         .padding(.trailing, -6)   // pulled right by its inset so the icon's edge meets the right line
-        .help("Copy (⌘C)")
-        .accessibilityLabel("Copy answer")
+        .help("\(label) (⌘C)")
+        .accessibilityLabel(label)
         .accessibilityHint("Command C")
         .accessibilitySortPriority(-1)
     }

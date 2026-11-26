@@ -1,11 +1,22 @@
 #include "qalc.h"
 #include <libqalculate/qalculate.h>
+#include <gmpxx.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <chrono>
+#include <complex>
+#include <functional>
 #include <cstring>
 #include <mutex>
 #include <map>
+#include <memory>
+#include <limits>
 #include <set>
+#include <tuple>
 #include <vector>
+
+static void registerMathFunctions(Calculator *c);
 
 static Calculator *shared() {
     static Calculator *c = [] {
@@ -18,15 +29,24 @@ static Calculator *shared() {
         }
         // Names people type that libqalculate knows by others.
         for (auto [name, alias] : {std::pair{"mean", "avg"}, {"mean", "average"}, {"factorial", "fact"}, {"binomial", "nCr"},
-                                   {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"}, {"stdevp", "pstdev"}}) {
+                                   {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"}, {"stdevp", "pstdev"},
+                                   {"rk", "rank"}}) {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
-        for (auto [name, formula] : {std::pair{"modinv", R"(powmod(\x,-1,\y))"},
-                                     {"normcdf", R"(normdist(\x,\y,\z,1))"},
-                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"},
-                                     {"dsum", R"(total(divisors(\x)))"},
-                                     {"dcount", R"(dimension(divisors(\x)))"}}) {
+        for (auto [name, formula] : {std::pair{"normcdf", R"(normdist(\x,\y,\z,1))"},
+                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
+        }
+        registerMathFunctions(c);
+        if (auto kelvin = c->getActiveUnit("K")) {
+            for (auto [name, symbol, scale] : {std::tuple{"deltaC", "Δ°C", "1"}, {"deltaF", "Δ°F", "5/9"}}) {
+                auto unit = new AliasUnit("", name, "", "", symbol, kelvin, scale, 1, "", false);
+                ExpressionName display(symbol);
+                display.unicode = true;
+                display.abbreviation = true;
+                unit->addName(display);
+                c->addUnit(unit);
+            }
         }
         if (Unit *knot = c->getActiveUnit("knot")) { knot->addName("kn"); c->nameChanged(knot); }
         return c;
@@ -34,12 +54,22 @@ static Calculator *shared() {
     return c;
 }
 
-struct QalcValue { MathStructure exact; };
+struct FactorWork {
+    std::vector<mpz_class> pending, found;
+    mpz_class x = 2, y = 2, seed = 1;
+};
+
+struct QalcValue {
+    MathStructure exact;
+    std::shared_ptr<const FactorWork> factors;
+};
 
 struct QalcRequest {
     std::mutex mutex;
     bool cancelled = false;
     Calculator *active = nullptr;
+    std::chrono::steady_clock::time_point deadline;
+    const QalcValue *previous = nullptr;
     std::vector<std::pair<std::string, const QalcValue *>> bindings;
 };
 
@@ -51,6 +81,8 @@ void qalc_value_destroy(QalcValue *value) { delete value; }
 void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *value) {
     request->bindings.emplace_back(name, value);
 }
+
+void qalc_request_resume(QalcRequest *request, const QalcValue *previous) { request->previous = previous; }
 
 void qalc_cancel(QalcRequest *request) {
     std::lock_guard lock(request->mutex);
@@ -144,6 +176,7 @@ static const MathStructure *symbolic(const MathStructure &m) {
 static const MathStructure *failedInverse(const MathStructure &m) {
     if (m.isFunction() && m.function()->id() == FUNCTION_ID_POWER_MOD && m.size() == 3
         && m[0].isInteger() && m[1].isMinusOne() && m[2].isInteger()) return &m;
+    if (m.isFunction() && m.function()->referenceName() == "modinv" && m.size() == 2) return &m;
     for (size_t i = 0; i < m.size(); i++) if (const MathStructure *call = failedInverse(m[i])) return call;
     return nullptr;
 }
@@ -249,6 +282,942 @@ static bool isCall(const MathStructure &expression, int id) {
     return expression.isFunction() && expression.function()->id() == id;
 }
 
+static mpz_srcptr integer(const Number &n) {
+    return mpq_numref(n.internalRational());
+}
+
+static Number number(const mpz_class &n) {
+    Number result;
+    result.setInternal(n.get_mpz_t());
+    return result;
+}
+
+static bool prime(mpz_srcptr n) {
+    if (mpz_cmp_ui(n, 2) < 0) return false;
+    if (!mpz_fits_ulong_p(n)) return mpz_probab_prime_p(n, 25) != 0;
+    const unsigned long p = mpz_get_ui(n);
+    if (p % 2 == 0) return p == 2;
+    unsigned long d = p - 1;
+    const int s = __builtin_ctzl(d);
+    d >>= s;
+    // These witnesses cover every unsigned 64-bit integer.
+    for (unsigned long a : {2UL, 325UL, 9375UL, 28178UL, 450775UL, 9780504UL, 1795265022UL}) {
+        if (a % p == 0) continue;
+        mpz_class x, base(a), exponent(d), modulus(p);
+        mpz_powm(x.get_mpz_t(), base.get_mpz_t(), exponent.get_mpz_t(), modulus.get_mpz_t());
+        if (x == 1 || x == p - 1) continue;
+        for (int i = 1; i < s && x != p - 1; ++i) x = (x * x) % modulus;
+        if (x != p - 1) return false;
+    }
+    return true;
+}
+
+static void factorInteger(Calculator *c, FactorWork &work,
+                          std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) {
+    while (!work.pending.empty() && !c->aborted() && std::chrono::steady_clock::now() < deadline) {
+        auto &remaining = work.pending.back();
+        if (work.x == 2 && work.y == 2 && work.seed == 1) {
+            for (unsigned long p = 2; p < 1000 && remaining > 1; ++p) {
+                while (mpz_divisible_ui_p(remaining.get_mpz_t(), p)) {
+                    work.found.emplace_back(p);
+                    remaining /= p;
+                }
+            }
+            if (remaining == 1 || prime(remaining.get_mpz_t())) {
+                if (remaining > 1) work.found.push_back(remaining);
+                work.pending.pop_back();
+                continue;
+            }
+            if (mpz_perfect_power_p(remaining.get_mpz_t())) {
+                mpz_class root;
+                const auto bits = mpz_sizeinbase(remaining.get_mpz_t(), 2);
+                for (unsigned long exponent = 2; exponent < bits && !c->aborted(); ++exponent) {
+                    if (!mpz_root(root.get_mpz_t(), remaining.get_mpz_t(), exponent)) continue;
+                    work.pending.pop_back();
+                    work.pending.insert(work.pending.end(), exponent, root);
+                    break;
+                }
+                continue;
+            }
+        }
+        // Pollard rho with batched gcd. Keep the walk across time slices.
+        auto next = [&](mpz_class &n) {
+            n *= n;
+            n += work.seed;
+            n %= remaining;
+        };
+        auto step = [&] { next(work.x); next(work.y); next(work.y); };
+        const mpz_class previous_x = work.x, previous_y = work.y;
+        mpz_class gcd, product = 1;
+        for (int i = 0; i < 128; ++i) {
+            step();
+            product *= work.x - work.y;
+            product %= remaining;
+        }
+        mpz_gcd(gcd.get_mpz_t(), product.get_mpz_t(), remaining.get_mpz_t());
+        if (gcd == remaining) {
+            work.x = previous_x;
+            work.y = previous_y;
+            do {
+                step();
+                const mpz_class difference = work.x - work.y;
+                mpz_gcd(gcd.get_mpz_t(), difference.get_mpz_t(), remaining.get_mpz_t());
+            } while (gcd == 1);
+        }
+        if (gcd == 1) continue;
+        work.x = work.y = 2;
+        if (gcd == remaining) { ++work.seed; continue; }
+        remaining /= gcd;
+        work.pending.push_back(gcd);
+        work.seed = 1;
+    }
+}
+
+static MathStructure factorProduct(const std::vector<mpz_class> &factors, bool negative) {
+    std::map<mpz_class, int> powers;
+    for (const auto &factor : factors) ++powers[factor];
+    MathStructure result;
+    for (const auto &[factor, exponent] : powers) {
+        MathStructure term(number(factor));
+        if (exponent > 1) term.raise(exponent);
+        if (result.isZero()) result = term;
+        else result.multiply(term, true);
+    }
+    if (negative) result.negate();
+    return result;
+}
+
+static MathStructure evaluated(const MathStructure &m, const EvaluationOptions &eo) {
+    MathStructure result(m);
+    result.eval(eo);
+    return result;
+}
+
+static bool exactInteger(const MathStructure &m) {
+    return m.isInteger() && m.number().isRational();
+}
+
+static bool numericEigenvalues(const MathStructure &polynomial, const MathStructure &x, size_t degree,
+                               const EvaluationOptions &eo, MathStructure &result) {
+    using Complex = std::complex<double>;
+    std::vector<Complex> coefficients(degree + 1);
+    for (size_t i = 0; i <= degree; ++i) {
+        MathStructure term;
+        polynomial.coefficient(x, Number(static_cast<long>(i)), term);
+        term.eval(eo);
+        if (!term.isNumber()) return false;
+        coefficients[i] = {term.number().realPart().floatValue(), term.number().imaginaryPart().floatValue()};
+        if (!std::isfinite(std::abs(coefficients[i]))) return false;
+    }
+    if (coefficients.back() == Complex{}) return false;
+    const auto leading = coefficients.back();
+    double scale = 0;
+    for (size_t i = 0; i < degree; ++i) {
+        coefficients[i] /= leading;
+        scale = std::max(scale, std::pow(std::abs(coefficients[i]), 1.0 / (degree - i)));
+    }
+    if (!std::isfinite(scale) || scale == 0) return false;
+    for (size_t i = 0; i < degree; ++i) {
+        for (size_t power = i; power < degree; ++power) coefficients[i] /= scale;
+    }
+    coefficients.back() = 1;
+
+    std::vector<Complex> roots;
+    for (size_t i = 0; i < degree; ++i) roots.push_back(std::polar(1.5, 2 * std::acos(-1.0) * (i + 0.25) / degree));
+    // Aberth iteration finds all roots together and repels iterations converging to the same root.
+    for (int iteration = 0; iteration < 1200 && !shared()->aborted(); ++iteration) {
+        double max_step = 0;
+        for (size_t i = 0; i < degree; ++i) {
+            const auto z = roots[i];
+            Complex value = 1, derivative = 0, repulsion = 0;
+            for (size_t j = degree; j-- > 0;) {
+                derivative = derivative * z + value;
+                value = value * z + coefficients[j];
+            }
+            if (value == Complex{}) continue;
+            for (size_t j = 0; j < degree; ++j) if (i != j) repulsion += 1.0 / (z - roots[j]);
+            const auto step = value / (derivative - value * repulsion);
+            if (!std::isfinite(std::abs(step))) return false;
+            roots[i] -= step;
+            max_step = std::max(max_step, std::abs(step));
+        }
+        if (max_step > 1e-12) continue;
+        result.clearVector();
+        for (auto root : roots) {
+            Number value, imaginary;
+            value.setFloat(root.real() * scale);
+            if (std::abs(root.imag()) > 1e-12) {
+                imaginary.setFloat(root.imag() * scale);
+                value.setImaginaryPart(imaginary);
+            }
+            value.setApproximate();
+            result.addChild(MathStructure(value));
+        }
+        return true;
+    }
+    return false;
+}
+
+static MathStructure solveEigenPolynomial(Calculator *c, const MathStructure &polynomial,
+                                          const MathStructure &x, const EvaluationOptions &eo) {
+    MathStructure equation(polynomial);
+    equation.transform(COMPARISON_EQUALS, MathStructure(0));
+    MathStructure solve(c->getFunctionById(FUNCTION_ID_SOLVE), &equation, &x, nullptr);
+    return evaluated(solve, eo);
+}
+
+// Square-free decomposition over the rationals keeps multiplicity out of the numeric solver.
+static bool repeatedEigenvalues(Calculator *c, const MathStructure &polynomial,
+                                const MathStructure &x, size_t degree, const EvaluationOptions &eo,
+                                MathStructure &result) {
+    if (!polynomial.isRationalPolynomial()) return false;
+    auto exact = eo;
+    exact.approximation = APPROXIMATION_EXACT;
+    MathStructure derivative(polynomial), repeated, layer;
+    if (!derivative.differentiate(x, exact)) return false;
+    derivative.eval(exact);
+    if (!MathStructure::gcd(polynomial, derivative, repeated, exact) || !repeated.degree(x).isPositive()
+        || !MathStructure::polynomialQuotient(polynomial, repeated, x, layer, exact)) return false;
+    MathStructure roots;
+    roots.clearVector();
+    for (size_t multiplicity = 1; layer.degree(x).isPositive() && multiplicity <= degree && !c->aborted(); ++multiplicity) {
+        MathStructure next, factor, remaining;
+        if (!MathStructure::gcd(layer, repeated, next, exact) ||
+            !MathStructure::polynomialQuotient(layer, next, x, factor, exact) ||
+            !MathStructure::polynomialQuotient(repeated, next, x, remaining, exact)) return false;
+        const auto size = factor.degree(x).intValue();
+        if (size > 0) {
+            const auto solved = solveEigenPolynomial(c, factor, x, exact);
+            const bool complete = !solved.isApproximate() && !solved.contains(x) &&
+                (solved.isVector() ? solved.size() == static_cast<size_t>(size) : size == 1 && solved.representsNumber());
+            for (long i = 0; i < size; ++i) {
+                MathStructure index(Number(i + 1));
+                const auto root = complete ? (solved.isVector() ? solved[i] : solved)
+                    : MathStructure(c->getActiveFunction("RootOf"), &factor, &x, &index, nullptr);
+                for (size_t copy = 0; copy < multiplicity; ++copy) roots.addChild(root);
+            }
+        }
+        layer = next;
+        repeated = remaining;
+    }
+    if (roots.size() != degree) return false;
+    result = roots;
+    return true;
+}
+
+// A short budget keeps routine number-theory queries responsive on hard inputs.
+static bool divisorFunction(const MathStructure &input, int operation, MathStructure &result) {
+    if (!exactInteger(input)) return false;
+    const mpz_class n = abs(mpz_class(integer(input.number())));
+    if (n == 0) {
+        if (operation != 2) return false;
+        result.set(0);
+        return true;
+    }
+    if (mpz_sizeinbase(n.get_mpz_t(), 2) > 65) return false;
+    FactorWork work;
+    work.pending.push_back(n);
+    factorInteger(shared(), work, std::chrono::steady_clock::now() + std::chrono::milliseconds(200));
+    if (!work.pending.empty()) return false;
+    std::map<mpz_class, unsigned long> multiplicities;
+    for (const auto &prime : work.found) ++multiplicities[prime];
+    mpz_class value = operation == 2 ? n : mpz_class(1);
+    for (const auto &[prime, exponent] : multiplicities) {
+        if (operation == 2) value = (value / prime) * (prime - 1);
+        else if (operation == 1) {
+            mpz_class power;
+            mpz_pow_ui(power.get_mpz_t(), prime.get_mpz_t(), exponent + 1);
+            value *= (power - 1) / (prime - 1);
+        } else value *= exponent + 1;
+    }
+    result.set(number(value));
+    return true;
+}
+
+static std::string divisorError(const MathStructure &argument, const std::string &name) {
+    if (!exactInteger(argument)) return name + " needs a whole number";
+    if (argument.isZero()) return name + "(0) is undefined";
+    if (mpz_sizeinbase(integer(argument.number()), 2) > 65) return "Integer too large to factor for " + name;
+    return "Couldn't factor this integer for " + name + " within the time limit";
+}
+
+class MathCommand final : public MathFunction {
+    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, algebraicRoot };
+    Operation operation;
+
+    MathCommand(const char *name, Operation op, int count, int maximum = 0)
+        : MathFunction(name, count, maximum), operation(op) {}
+
+public:
+    MathCommand(const MathCommand *source) : MathFunction(source), operation(source->operation) {}
+
+    ExpressionItem *copy() const override { return new MathCommand(this); }
+
+    static void install(Calculator *c) {
+        c->addFunction(new MathCommand("egcd", egcd, 2));
+        c->addFunction(new MathCommand("dsum", divisorSum, 1));
+        c->addFunction(new MathCommand("dcount", divisorCount, 1));
+        c->addFunction(new MathCommand("crt", crt, 1));
+        for (auto [name, op] : {std::pair{"clz", clz}, {"ctz", ctz}}) {
+            auto f = new MathCommand(name, op, 1, 2);
+            f->setDefaultValue(2, "64");
+            c->addFunction(f);
+        }
+        c->addFunction(new MathCommand("null", nullspace, 1));
+        c->addFunction(new MathCommand("eig", eigenvalues, 1));
+        c->addFunction(new MathCommand("RootOf", algebraicRoot, 3));
+        c->addFunction(new MathCommand("modinv", modularInverse, 2));
+    }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        if (operation == algebraicRoot) return 0;  // Exact root, indexed with real roots first, then complex roots.
+        auto a = evaluated(args[0], eo);
+        if (operation == eigenvalues && (a.isNumber() || (a.isVector() && a.size() == 1 && a[0].isNumber()))) {
+            result = a;
+            return 1;
+        }
+        if (operation == divisorSum || operation == divisorCount) {
+            return divisorFunction(a, operation == divisorSum ? 1 : 0, result);
+        }
+        if (a.isVector() && !a.isMatrix() &&
+            (operation == nullspace || (operation == eigenvalues && a.size() == 1))) {
+            MathStructure row(a);
+            a.clearVector();
+            a.addChild(row);
+        }
+        if (operation == nullspace) {
+            if (!a.isMatrix() || !a.rows() || !a.columns()) return 0;
+            auto rref = evaluated(MathStructure(shared()->getFunctionById(FUNCTION_ID_RREF), &a, nullptr), eo);
+            if (rref.isVector() && !rref.isMatrix()) {
+                MathStructure row(rref);
+                rref.clearVector();
+                rref.addChild(row);
+            }
+            if (!rref.isMatrix()) return 0;
+            std::map<size_t, size_t> pivots;
+            for (size_t r = 0; r < rref.rows(); ++r) {
+                for (size_t col = 0; col < rref.columns(); ++col) {
+                    if (!rref[r][col].isZero()) { pivots[col] = r; break; }
+                }
+            }
+            result.clearVector();
+            for (size_t col = 0; col < rref.columns(); ++col) {
+                if (pivots.count(col)) continue;
+                MathStructure vector;
+                vector.clearVector();
+                for (size_t i = 0; i < rref.columns(); ++i) {
+                    auto pivot = pivots.find(i);
+                    if (pivot == pivots.end()) vector.addChild(MathStructure(i == col ? 1 : 0));
+                    else {
+                        MathStructure coefficient(rref[pivot->second][col]);
+                        coefficient.negate();
+                        coefficient.eval(eo);
+                        vector.addChild(coefficient);
+                    }
+                }
+                result.addChild(vector);
+            }
+            return 1;
+        }
+        if (operation == eigenvalues) {
+            if (!a.isMatrix() || !a.rows() || a.rows() != a.columns()) return 0;
+            bool upper = true, lower = true;
+            for (size_t r = 0; r < a.rows(); ++r) {
+                for (size_t col = 0; col < a.columns(); ++col) {
+                    if (a[r][col].isZero()) continue;
+                    if (col < r) upper = false;
+                    if (r < col) lower = false;
+                }
+            }
+            if (upper || lower) {
+                result.clearVector();
+                for (size_t i = 0; i < a.rows(); ++i) {
+                    auto entry = a[i][i];
+                    if (!entry.isNumber()) return 0;
+                    result.addChild(entry);
+                }
+                return 1;
+            }
+            MathStructure characteristic(a), polynomial;
+            Calculator *c = shared();
+            const MathStructure x(c->getActiveVariable("x"));
+            for (size_t i = 0; i < a.rows(); ++i) characteristic[i][i].subtract(x);
+            characteristic.determinant(polynomial, eo);
+            c->beginTemporaryStopMessages();
+            const bool exact = repeatedEigenvalues(c, polynomial, x, a.rows(), eo, result);
+            if (!exact) result = solveEigenPolynomial(c, polynomial, x, eo);
+            c->endTemporaryStopMessages(false);
+            if (exact) return 1;
+            if (!result.isVector() || result.size() != a.rows()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
+            auto numeric = eo;
+            numeric.approximation = APPROXIMATION_APPROXIMATE;
+            for (size_t i = 0; i < result.size(); ++i) {
+                result[i].eval(numeric);
+                if (!result[i].isNumber()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
+                result[i].number().setApproximate();
+                result.childUpdated(i + 1);
+            }
+            return 1;
+        }
+        if (operation == crt) {
+            if (a.isVector() && !a.isMatrix() && a.size() == 2) {
+                MathStructure row(a);
+                a.clearVector();
+                a.addChild(row);
+            }
+            if (!a.isMatrix() || a.columns() != 2) return 0;
+            mpz_class residue = 0, modulus = 1;
+            for (size_t row = 0; row < a.rows(); ++row) {
+                const auto &r = a[row][0], &m = a[row][1];
+                if (!exactInteger(r) || !exactInteger(m) || !m.number().isPositive()) return 0;
+                const mpz_class p(integer(m.number())), diff = mpz_class(integer(r.number())) - residue;
+                mpz_class gcd, coefficient;
+                mpz_gcdext(gcd.get_mpz_t(), coefficient.get_mpz_t(), nullptr, modulus.get_mpz_t(), p.get_mpz_t());
+                if (diff % gcd != 0) return 0;
+                residue += modulus * coefficient * (diff / gcd);
+                modulus *= p / gcd;
+                mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), modulus.get_mpz_t());
+            }
+            result.clearVector();
+            result.addChild(MathStructure(number(residue)));
+            result.addChild(MathStructure(number(modulus)));
+            return 1;
+        }
+        const auto b = evaluated(args[1], eo);
+        if (!exactInteger(b)) return 0;
+        const mpz_class right(integer(b.number()));
+        if (operation == modularInverse) {
+            if (right <= 1) return 0;
+            auto reduce = [&](MathStructure &value, bool invert) {
+                if (!value.isNumber() || !value.number().isRational()) return false;
+                const auto &rational = value.number().internalRational();
+                mpz_class residue;
+                if (!mpz_invert(residue.get_mpz_t(), invert ? mpq_numref(rational) : mpq_denref(rational), right.get_mpz_t()))
+                    return false;
+                if (!invert) residue *= mpz_class(mpq_numref(rational));
+                mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), right.get_mpz_t());
+                value.set(number(residue));
+                return true;
+            };
+            result = a;
+            if (!a.isMatrix()) return exactInteger(a) && reduce(result, true);
+            for (size_t r = 0; r < a.rows(); ++r)
+                for (size_t col = 0; col < a.columns(); ++col)
+                    if (!exactInteger(a[r][col])) return 0;
+            if (!result.invertMatrix(eo)) return 0;
+            for (size_t r = 0; r < result.rows(); ++r) {
+                for (size_t col = 0; col < result.columns(); ++col) {
+                    if (!reduce(result[r][col], false)) return 0;
+                }
+            }
+            return 1;
+        }
+        if (!exactInteger(a)) return 0;
+        const mpz_class left(integer(a.number()));
+        if (operation == egcd) {
+            mpz_class gcd, x, y;
+            mpz_gcdext(gcd.get_mpz_t(), x.get_mpz_t(), y.get_mpz_t(), left.get_mpz_t(), right.get_mpz_t());
+            result.clearVector();
+            for (const auto &n : {gcd, x, y}) result.addChild(MathStructure(number(n)));
+            return 1;
+        }
+        if (right <= 0 || right > 4096) return 0;
+        const auto width = right.get_ui();
+        if (left >= (mpz_class(1) << width) || left < -(mpz_class(1) << (width - 1)))
+            return 0;
+        mpz_class bits;
+        mpz_fdiv_r_2exp(bits.get_mpz_t(), left.get_mpz_t(), width);
+        const auto count = bits == 0 ? width : operation == clz ? width - mpz_sizeinbase(bits.get_mpz_t(), 2)
+            : mpz_scan1(bits.get_mpz_t(), 0);
+        result.set(Number(static_cast<long>(count)));
+        return 1;
+    }
+};
+
+static void registerMathFunctions(Calculator *c) { MathCommand::install(c); }
+
+static bool modular(Calculator *c, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result) {
+    const bool remainder = isCall(call, FUNCTION_ID_REM);
+    if ((!isCall(call, FUNCTION_ID_MOD) && !remainder) || call.size() != 2) return false;
+    const auto &left = call[0];
+    const bool fib = left.isFunction() && left.function()->referenceName() == "fibonacci" && left.size() == 1;
+    const bool choose = isCall(left, FUNCTION_ID_BINOMIAL) && left.size() == 2;
+    if (!fib && !choose) return false;
+    const MathStructure m = evaluated(call[1], eo);
+    const MathStructure n = evaluated(left[0], eo);
+    if (!m.isInteger() || !m.number().isRational() || m.isZero() ||
+        !n.isInteger() || !n.number().isRational() || !n.number().isNonNegative()) return false;
+    const mpz_class modulus(integer(m.number()));
+    const mpz_class index(integer(n.number()));
+    if (fib) {
+        if (index > 0 && mpz_sizeinbase(index.get_mpz_t(), 2) > 4096) return false;
+        // Fast doubling computes F(2k) and F(2k+1) from F(k) and F(k+1).
+        mpz_class a = 0, b = 1;
+        for (size_t bit = mpz_sizeinbase(index.get_mpz_t(), 2); bit-- > 0 && !c->aborted();) {
+            const mpz_class even = (a * (2 * b - a)) % modulus;
+            const mpz_class odd = (a * a + b * b) % modulus;
+            if (mpz_tstbit(index.get_mpz_t(), bit)) { a = odd; b = (even + odd) % modulus; }
+            else { a = even; b = odd; }
+        }
+        Number value = number(a);
+        if (remainder) { if (value.isNegative()) value.add(number(abs(modulus))); }
+        else value.mod(m.number());
+        result.set(value);
+        return true;
+    }
+    if (modulus <= 1 || !prime(modulus.get_mpz_t())) return false;
+    const MathStructure k = evaluated(left[1], eo);
+    if (!k.isInteger() || !k.number().isRational() || !k.number().isNonNegative()) return false;
+    mpz_class top = index, bottom(integer(k.number())), coefficient = 1;
+    // Lucas reduces a large combination to products of its base-p digits.
+    while (bottom > 0 && !c->aborted()) {
+        const mpz_class a = top % modulus, b = bottom % modulus;
+        if (b > a) { coefficient = 0; break; }
+        const mpz_class remaining = a - b;
+        const mpz_class count = std::min(b, remaining);
+        mpz_class numerator = 1, denominator = 1;
+        for (mpz_class i = 1; i <= count && !c->aborted(); ++i) {
+            numerator = (numerator * (a - count + i)) % modulus;
+            denominator = (denominator * i) % modulus;
+        }
+        if (!mpz_invert(denominator.get_mpz_t(), denominator.get_mpz_t(), modulus.get_mpz_t())) return false;
+        coefficient = (coefficient * numerator * denominator) % modulus;
+        top /= modulus;
+        bottom /= modulus;
+    }
+    result.set(number(coefficient));
+    return true;
+}
+
+static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo) {
+    for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo)) return true;
+    if (m.isPower() && m.size() == 2) {
+        const auto exponent = evaluated(m[1], eo);
+        if (!exponent.isZero() && !exponent.isInfinity()) return false;
+        const auto base = evaluated(m[0], eo);
+        return (base.isZero() && exponent.isZero()) || (base.isOne() && exponent.isInfinity());
+    }
+    if (!m.containsInfinity(true, true)) return false;
+    if (m.isAddition() || m.isMultiplication() || m.isDivision()) {
+        bool positive = false, negative = false, zero = false;
+        size_t infinities = 0;
+        for (size_t i = 0; i < m.size(); ++i) {
+            const auto term = evaluated(m[i], eo);
+            positive |= term.isNumber() && term.number().isPlusInfinity();
+            negative |= term.isNumber() && term.number().isMinusInfinity();
+            zero |= term.isZero();
+            infinities += term.isInfinity();
+        }
+        return (m.isAddition() && positive && negative) || (m.isMultiplication() && zero && infinities)
+            || (m.isDivision() && infinities == 2);
+    }
+    return false;
+}
+
+static unsigned temperature(Calculator *c, const MathStructure &m) {
+    if (m.isUnit()) {
+        if (m.unit() == c->getActiveUnit("celsius")) return 1;
+        if (m.unit() == c->getActiveUnit("fahrenheit")) return 2;
+    }
+    if (m.isMultiplication() && m.size() == 2) {
+        for (size_t i = 0; i < 2; ++i)
+            if (m[i].representsNumber() && !hasUnit(m[i])) return temperature(c, m[1 - i]);
+    }
+    return 0;
+}
+
+static bool thermalDenominator(Calculator *c, const MathStructure &m, bool denominator = false) {
+    if (m.isUnit()) return denominator && temperature(c, m);
+    if (m.isPower() && m.size() == 2 && m[1].representsNegative())
+        return thermalDenominator(c, m[0], !denominator);
+    for (size_t i = 0; i < m.size(); ++i)
+        if (thermalDenominator(c, m[i], denominator)) return true;
+    return false;
+}
+
+static std::string temperatureError(Calculator *c, const MathStructure &m) {
+    unsigned scales = 0, count = 0;
+    for (size_t i = 0; i < m.size(); ++i) {
+        const auto &term = m[i];
+        if (hasUnit(term)) {
+            if (auto error = temperatureError(c, term); !error.empty()) return error;
+        }
+        const auto &operand = term.isPower() && term.size() == 2 ? term[0] : term;
+        if (auto scale = temperature(c, operand)) {
+            if (&operand == &term || !operand.isUnit()) ++count;
+            const bool subtraction = i > 0 && term.isMultiplication() && term.size() == 2
+                && term[0].isMinusOne() && term[1].isMultiplication() && hasUnit(term[1]);
+            if (!subtraction && &operand == &term) scales |= scale;
+        }
+    }
+    if (m.isAddition() && scales == 3) return "Can’t add °C and °F temperatures";
+    if (((m.isMultiplication() || m.isDivision()) && count > 1)
+        || (m.isPower() && m.size() == 2 && !m[0].isUnit() && temperature(c, m[0]) && m[1].representsPositive())) {
+        return "Can’t multiply temperatures";
+    }
+    return {};
+}
+
+static bool sharedUnit(const MathStructure &m, const MathStructure *&unit) {
+    if (m.isUnit()) {
+        if (unit) return m.unit() == unit->unit() && m.prefix() == unit->prefix();
+        unit = &m;
+        return true;
+    }
+    if (m.isFunction() || m.isInverse() || (m.isPower() && !m[1].representsPositive())) return !hasUnit(m);
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!sharedUnit(m[i], unit)) return false;
+    return true;
+}
+
+static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOptions &eo) {
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (normalizeCalls(c, m[i], eo)) { m.childUpdated(i + 1); changed = true; }
+    }
+    if (isCall(m, FUNCTION_ID_FACTORIAL) && m.size() == 1 && !m[0].containsUnknowns()) {
+        auto n = evaluated(m[0], eo);
+        if (n.isNumber() && !n.isInteger()) {
+            n.number().add(1);
+            m.set(c->getFunctionById(FUNCTION_ID_GAMMA), &n, nullptr);
+            return true;
+        }
+    }
+    if (isCall(m, FUNCTION_ID_ATAN2) && m.size() == 2) {
+        auto x = evaluated(m[1], eo), y = evaluated(m[0], eo);
+        if (x.representsReal() && y.representsReal() && !(x.isZero() && y.isZero())) {
+            y.multiply(MathStructure(c->getActiveVariable("i")));
+            x.add(y);
+            MathStructure arg(c->getFunctionById(FUNCTION_ID_ARG), &x, nullptr);
+            auto radians = eo;
+            radians.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+            MathStructure angle = evaluated(arg, radians);
+            if (angle.containsType(STRUCT_FUNCTION)) {
+                radians.approximation = APPROXIMATION_APPROXIMATE;
+                angle = evaluated(arg, radians);
+            }
+            if (angle.representsReal() && !hasUnit(angle)) {
+                angle.multiply(MathStructure(c->getRadUnit()));
+                m.set(angle);
+                return true;
+            }
+        }
+    }
+    return changed;
+}
+
+static bool exactFibonacci(MathStructure &m, MathFunction *function, const EvaluationOptions &eo, bool &oversized) {
+    if (m.isFunction() && m.function() == function && m.size() == 1) {
+        const auto index = evaluated(m[0], eo);
+        if (!exactInteger(index)) return false;
+        const mpz_class n = abs(mpz_class(integer(index.number())));
+        if (n > 1000000) { oversized = true; return false; }
+        mpz_class value;
+        mpz_fib_ui(value.get_mpz_t(), n.get_ui());
+        if (index.number().isNegative() && n % 2 == 0) value = -value;
+        m.set(number(value));
+        return true;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size() && !oversized; ++i) {
+        if (exactFibonacci(m[i], function, eo, oversized)) { m.childUpdated(i + 1); changed = true; }
+    }
+    return changed;
+}
+
+static std::string domainFailure(const MathStructure &m) {
+    if (m.isFunction() && !m.containsUnknowns()) {
+        switch (m.function()->id()) {
+            case FUNCTION_ID_MOD: case FUNCTION_ID_REM:
+                if (m.size() == 2 && m[1].isZero()) return "Can't take mod 0";
+                break;
+            case FUNCTION_ID_ATAN2: return "atan2 is undefined at the origin";
+            case FUNCTION_ID_TAN: return "tan is undefined at this angle";
+            case FUNCTION_ID_ZETA: return "zeta is undefined at 1";
+            case FUNCTION_ID_FACTORIAL: return "Factorial is undefined here";
+            case FUNCTION_ID_GAMMA: return "Gamma is undefined here";
+            case FUNCTION_ID_LIMIT: return "Couldn't find this limit";
+            case FUNCTION_ID_TOTIENT:
+                if (m.size()) return divisorError(m[0], "phi");
+                break;
+        }
+        const auto &name = m.function()->referenceName();
+        if (name == "fibonacci") return "Couldn't calculate this Fibonacci number";
+        if ((name == "dsum" || name == "dcount") && m.size()) return divisorError(m[0], name == "dsum" ? "σ" : "d");
+        if (name == "crt") return "Couldn't solve these congruences";
+        if (name == "eig") return "Couldn't find the eigenvalues of this matrix";
+        if (name == "null") return "Couldn't find the null space of this matrix";
+        if (name == "clz" || name == "ctz") return name + " needs an integer that fits the bit width";
+        if (name == "egcd") return "egcd needs two integers";
+    }
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (auto error = domainFailure(m[i]); !error.empty()) return error;
+    }
+    return {};
+}
+
+static double sample(const MathStructure &expression, const MathStructure &variable, double x) {
+    Number point;
+    point.setFloat(x);
+    MathStructure value(expression);
+    value.replace(variable, MathStructure(point));
+    EvaluationOptions eo;
+    eo.approximation = APPROXIMATION_APPROXIMATE;
+    eo.allow_complex = false;
+    value.eval(eo);
+    if (!value.isNumber() || !value.number().isReal() || value.isInfinity()) return std::nan("");
+    return value.number().floatValue();
+}
+
+static constexpr int rootRange = 20;
+
+static MathStructure numericRoots(Calculator *c, const MathStructure &equation, const MathStructure &variable,
+                                  bool &identity) {
+    auto residual = [&](double x) {
+        return sample(equation[0], variable, x) - sample(equation[1], variable, x);
+    };
+    MathStructure roots;
+    roots.clearVector();
+    auto add = [&](double x) {
+        if (std::abs(x) > rootRange) return;
+        const double f = std::abs(residual(x));
+        const double local = std::min(std::abs(residual(x - 1e-6)), std::abs(residual(x + 1e-6)));
+        if (f != 0 && !(f < std::min(1e-9, local * 1e-4))) return;
+        for (size_t i = 0; i < roots.size(); ++i)
+            if (std::abs(roots[i].number().floatValue() - x) < 1e-8) return;
+        Number root;
+        root.setFloat(x);
+        root.setPrecision(10);
+        root.setApproximate();
+        roots.addChild(MathStructure(root));
+    };
+
+    constexpr int steps = rootRange * 16;  // Sample every 1/8 before refining brackets.
+    std::vector<double> values;
+    for (int i = 0; i <= steps && !c->aborted(); ++i) values.push_back(residual(-rootRange + i / 8.0));
+    if (c->aborted()) return roots;
+    const auto finite = std::count_if(values.begin(), values.end(), [](double f) { return std::isfinite(f); });
+    const auto zeros = std::count(values.begin(), values.end(), 0.0);
+    identity = finite > 0 && zeros == finite;
+    if (identity || zeros > 2 * rootRange) return roots;
+    for (int i = 0; i <= steps && !c->aborted(); ++i) {
+        const double x = -rootRange + i / 8.0;
+        if (values[i] == 0) add(x);
+        if (i == 0 || !std::isfinite(values[i - 1]) || !std::isfinite(values[i])) continue;
+        if (values[i] != 0 && values[i - 1] != 0 && std::signbit(values[i]) != std::signbit(values[i - 1])) {
+            double lo = x - 0.125, hi = x, low = values[i - 1];
+            for (int j = 0; j < 48 && !c->aborted(); ++j) {
+                const double mid = (lo + hi) / 2, f = residual(mid);
+                if (!std::isfinite(f)) break;
+                if (f == 0 || hi - lo < 1e-13) { add(mid); break; }
+                if (std::signbit(f) == std::signbit(low)) { lo = mid; low = f; }
+                else hi = mid;
+            }
+        }
+        if (i == steps || values[i] == 0 || !(std::abs(values[i]) < std::abs(values[i - 1]) &&
+                                             std::abs(values[i]) < std::abs(values[i + 1]))) continue;
+        // Refine local minima of the residual to catch roots that touch the axis.
+        double seed = x;
+        for (int j = 0; j < 48 && !c->aborted(); ++j) {
+            constexpr double h = 1e-5;
+            const double f = residual(seed);
+            if (f == 0) { add(seed); break; }
+            const double step = f * (2 * h) / (residual(seed + h) - residual(seed - h));
+            if (!std::isfinite(step) || std::abs(seed - step - x) > 0.125) break;
+            seed -= step;
+            if (std::abs(step) < 1e-12) { add(seed); break; }
+        }
+    }
+    return roots;
+}
+
+static std::string integrationError(double error, const std::string &shown) {
+    const auto e = shown.find('E');
+    const auto dot = shown.find('.');
+    const auto end = e == std::string::npos ? shown.size() : e;
+    const auto decimals = dot == std::string::npos ? 0 : static_cast<int>(end - dot - 1);
+    int scale = 0;
+    if (e != std::string::npos) {
+        const auto exponent = shown.substr(e + 1);
+        scale = exponent.rfind("−", 0) == 0
+            ? -std::atoi(exponent.c_str() + std::strlen("−")) : std::atoi(exponent.c_str());
+    }
+    // Account for both the evaluator's uncertainty and rounding to the last shown digit.
+    error += 0.5 * std::pow(10., scale - decimals);
+    if (!std::isfinite(error) || error <= 0) return {};
+    const auto exponent = std::to_string(static_cast<int>(std::floor(std::log10(error))) + 1);
+    std::string note = "error below 10";
+    const char *digits[] = {"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"};
+    for (char digit : exponent) note += digit == '-' ? "⁻" : digits[digit - '0'];
+    return note;
+}
+
+static MathStructure integrationVariable(Calculator *c, const MathStructure &call) {
+    if (call.size() > 3 && (call[3].isSymbolic() ||
+        (call[3].isVariable() && !call[3].variable()->isKnown()))) return call[3];
+    return MathStructure(c->getActiveVariable("x"));
+}
+
+static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result, double &error) {
+    if (call.size() < 3) return false;
+    const auto a = evaluated(call[1], eo), b = evaluated(call[2], eo);
+    if (!a.isNumber() || !b.isNumber() || a.number().hasImaginaryPart() || b.number().hasImaginaryPart()) return false;
+    const MathStructure variable = integrationVariable(c, call);
+    auto endpoint = [](const Number &n) {
+        if (n.isPlusInfinity()) return std::numeric_limits<double>::infinity();
+        if (n.isMinusInfinity()) return -std::numeric_limits<double>::infinity();
+        return n.floatValue();
+    };
+    const double a_value = endpoint(a.number()), b_value = endpoint(b.number());
+    const double lo = std::min(a_value, b_value), hi = std::max(a_value, b_value);
+    const bool infinite = !std::isfinite(lo) || !std::isfinite(hi);
+    auto f = [&](double t) {
+        double x = t, scale = 1;
+        if (!std::isfinite(lo) && !std::isfinite(hi)) {
+            const double pi = std::acos(-1.0);
+            x = std::tan(pi * (t - 0.5));
+            scale = pi * (1 + x * x);
+        } else if (infinite) {
+            const double shift = t / (1 - t);
+            x = std::isfinite(lo) ? lo + shift : hi - shift;
+            scale = 1 / ((1 - t) * (1 - t));
+        }
+        if (!infinite) {
+            // A cubic endpoint map smooths integrable log and root singularities.
+            const double u = t * t * (3 - 2 * t);
+            x = lo + (hi - lo) * u;
+            scale = (hi - lo) * 6 * t * (1 - t);
+            if (x == lo) x = std::nextafter(lo, hi);
+            if (x == hi) x = std::nextafter(hi, lo);
+        }
+        return scale * sample(call[0], variable, x);
+    };
+    // Five-point Gauss–Legendre panels stay away from singular endpoints.
+    auto panel = [&](double left, double right) {
+        const double m = (left + right) / 2, r = (right - left) / 2;
+        return r * (0.5688888888888889 * f(m)
+            + 0.4786286704993665 * (f(m - 0.5384693101056831 * r) + f(m + 0.5384693101056831 * r))
+            + 0.2369268850561891 * (f(m - 0.9061798459386640 * r) + f(m + 0.9061798459386640 * r)));
+    };
+    unsigned panels = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    std::function<double(double, double, double, double, int)> integrate;
+    integrate = [&](double left, double right, double coarse, double tolerance, int depth) {
+        if (c->aborted() || std::chrono::steady_clock::now() >= deadline ||
+            !std::isfinite(coarse) || ++panels > 100000) return std::nan("");
+        const double midpoint = (left + right) / 2;
+        const double first = panel(left, midpoint), second = panel(midpoint, right);
+        const double difference = std::abs(first + second - coarse);
+        if (difference <= tolerance || depth == 0) { error += difference; return first + second; }
+        if (!std::isfinite(first + second)) return std::nan("");
+        return integrate(left, midpoint, first, tolerance / 2, depth - 1)
+            + integrate(midpoint, right, second, tolerance / 2, depth - 1);
+    };
+    const double integral = integrate(0, 1, panel(0, 1), 1e-12, 32);
+    if (!std::isfinite(integral) || !std::isfinite(error) || error > 1e-9 * std::max(1., std::abs(integral))) return false;
+    Number estimate;
+    estimate.setFloat(a_value <= b_value ? integral : -integral);
+    estimate.setPrecision(12);
+    estimate.setApproximate();
+    result.set(estimate);
+    return true;
+}
+
+static std::string plot(Calculator *c, const MathStructure &parsed, const PrintOptions &po) {
+    if (parsed.isUndefined() || (parsed.isVector() && !parsed.size())) return {};
+    const MathStructure x(c->getActiveVariable("x"));
+    std::string json = "[\"plot\"";
+    for (size_t i = 0; i < (parsed.isVector() ? parsed.size() : 1) && !c->aborted(); ++i) {
+        const auto &expression = parsed.isVector() ? parsed[i] : parsed;
+        auto value = [&](double t) { return sample(expression, x, t); };
+        bool connected = false, has_curve = false;
+        json += ",[";
+        quote(json, expression.print(po));
+        auto append = [&](double x, double y) {
+            if (!std::isfinite(y) || std::abs(y) > 1e10) { connected = false; return; }
+            if (!connected) json += ",null";
+            else has_curve = true;
+            json += ",[" + std::to_string(x) + "," + std::to_string(y) + "]";
+            connected = true;
+        };
+        std::function<void(double, double, double, double, int)> refine;
+        refine = [&](double a, double fa, double b, double fb, int depth) {
+            if (c->aborted()) return;
+            const double mid = (a + b) / 2, fm = value(mid);
+            const double scale = std::max({1.0, std::abs(fa), std::abs(fb), std::abs(fm)});
+            const bool finite = std::isfinite(fa) && std::isfinite(fb) && std::isfinite(fm);
+            const auto error = std::abs(fm - (fa + fb) / 2);
+            if (depth > 0 && (!finite || error > 0.004 * scale)) {
+                // Skip wholly missing spans and break paths at unresolved poles.
+                if (!std::isfinite(fa) && !std::isfinite(fb) && !std::isfinite(fm)) { connected = false; return; }
+                refine(a, fa, mid, fm, depth - 1);
+                refine(mid, fm, b, fb, depth - 1);
+            } else {
+                if (!finite || error > 0.25 * scale) connected = false;
+                append(b, fb);
+            }
+        };
+        double a = -10, fa = value(a);
+        append(a, fa);
+        for (int k = 1; k <= 40 && !c->aborted(); ++k) {
+            const double b = -10 + 0.5 * k, fb = value(b);
+            refine(a, fa, b, fb, 6);
+            a = b;
+            fa = fb;
+        }
+        if (!has_curve) return {};
+        json += ']';
+    }
+    json += ']';
+    return json;
+}
+
+static void showImaginaryRadicals(Calculator *c, MathStructure &m) {
+    for (size_t i = 0; i < m.size(); ++i) showImaginaryRadicals(c, m[i]);
+    const bool square_root = isCall(m, FUNCTION_ID_SQRT) ||
+        (m.isPower() && m.size() == 2 && m[1].isNumber() && m[1].number().equals(Number(1, 2)));
+    if (square_root && m.size() && m[0].isNumber() && m[0].number().isNegative()) {
+        Number radicand(m[0].number());
+        radicand.abs();
+        m[0].set(radicand);
+        m.childUpdated(1);
+        m.multiply(MathStructure(c->getActiveVariable("i")), true);
+    }
+}
+
+static bool splitQuadratics(Calculator *c, MathStructure &polynomial, const EvaluationOptions &eo, bool complex) {
+    const MathStructure x(c->getActiveVariable("x"));
+    if (polynomial.isMultiplication() || polynomial.isPower()) {
+        bool changed = false;
+        for (size_t i = 0; i < (polynomial.isPower() ? 1 : polynomial.size()); ++i) {
+            if (splitQuadratics(c, polynomial[i], eo, complex)) { polynomial.childUpdated(i + 1); changed = true; }
+        }
+        return changed;
+    }
+    if (!polynomial.degree(x).equals(2)) return false;
+    MathStructure equation(polynomial);
+    equation.transform(COMPARISON_EQUALS, MathStructure(0));
+    const auto roots = evaluated(MathStructure(c->getFunctionById(FUNCTION_ID_SOLVE), &equation, &x, nullptr), eo);
+    if (!roots.isVector() || roots.size() != 2 || roots.isApproximate()) return false;
+    if (!complex && (roots[0].representsComplex() || roots[1].representsComplex())) return false;
+    MathStructure factor(x);
+    factor.subtract(roots[0]);
+    MathStructure other(x);
+    other.subtract(roots[1]);
+    factor.eval(eo);
+    other.eval(eo);
+    if (complex) {
+        showImaginaryRadicals(c, factor);
+        showImaginaryRadicals(c, other);
+    }
+    MathStructure coefficient;
+    polynomial.lcoefficient(x, coefficient);
+    polynomial = factor;
+    polynomial.multiply(other, true);
+    if (!coefficient.isOne()) polynomial.multiply(coefficient, true);
+    return true;
+}
+
 // A composite modulus is fine for ordinary remainder. The combination board flags it for modular combinatorics.
 static bool compositeBinomialModulus(Calculator *c, const MathStructure &parsed, const EvaluationOptions &eo) {
     if (!isCall(parsed, FUNCTION_ID_MOD) || parsed.size() != 2 || !isCall(parsed[0], FUNCTION_ID_BINOMIAL)) return false;
@@ -260,9 +1229,20 @@ static bool compositeBinomialModulus(Calculator *c, const MathStructure &parsed,
     return c->getFunctionById(FUNCTION_ID_IS_PRIME)->calculate(args, eo).isZero();
 }
 
-static char *evaluate(Calculator *c, const char *expression, int form, int *flags, int *decimal_digits,
-                      char **tree, char **message, QalcValue **value, bool approximate_binding) {
+static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int *flags, int *decimal_digits,
+                      char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
+                      const QalcValue *previous) {
+    auto fail = [&](const std::string &reason) -> char * {
+        *flags = 4;
+        if (message) *message = strdup(reason.c_str());
+        return nullptr;
+    };
     c->clearMessages();
+    const bool complex_roots = form & 512;
+    const bool plotting = form & 1024;
+    const bool factor_field = form & 2048;
+    std::string result_note, solve_variable;
+    double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     form &= 15;
@@ -290,7 +1270,104 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
     MathStructure parsed, target;
     target.setUndefined();
-    MathStructure result = c->calculate(preview ? from : input, eo, &parsed, &target);
+    c->beginTemporaryStopMessages();
+    c->parse(&parsed, from, eo.parse_options);
+    if (plotting) {
+        const auto graph = plot(c, parsed, po);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (graph.empty()) return fail("Couldn't plot a real-valued curve");
+        if (tree) *tree = strdup(graph.c_str());
+        *flags = 0;
+        return strdup("Plot");
+    }
+    struct IntegralContext {
+        Calculator *calculator;
+        int precision;
+        bool active;
+        ~IntegralContext() {
+            if (active) calculator->endTemporaryEnableIntervalArithmetic();
+            if (calculator->getPrecision() != precision) calculator->setPrecision(precision);
+        }
+    } integral_context{c, c->getPrecision(), isCall(parsed, FUNCTION_ID_INTEGRATE) && parsed.size() >= 3 &&
+        evaluated(parsed[1], eo).isNumber() && evaluated(parsed[2], eo).isNumber()};
+    if (integral_context.active) {
+        c->setPrecision(12);
+        c->beginTemporaryEnableIntervalArithmetic();
+    }
+    MathStructure prepared(parsed), result;
+    const bool undefined = indeterminate(parsed, eo);
+    const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
+    bool changed = !undefined && normalizeCalls(c, prepared, eo);
+    const bool zero_modulus = (isCall(prepared, FUNCTION_ID_MOD) || isCall(prepared, FUNCTION_ID_REM)) &&
+        prepared.size() == 2 && evaluated(prepared[1], eo).isZero();
+    const bool kept_modular = !undefined && units.empty() && modular(c, prepared, eo, result);
+    const auto fib_function = c->getActiveFunction("fibonacci");
+    bool oversized_fib = false;
+    if (!zero_modulus && !kept_modular && prepared.containsFunction(fib_function))
+        changed |= exactFibonacci(prepared, fib_function, eo, oversized_fib);
+    bool boolean = false;
+    if (!undefined && units.empty() && isCall(parsed, FUNCTION_ID_IS_PRIME) && parsed.size() == 1) {
+        const auto n = evaluated(parsed[0], eo);
+        if (n.isInteger() && n.number().isRational()) {
+            boolean = true;
+            result.set(prime(integer(n.number())) ? 1 : 0);
+        }
+    }
+    c->endTemporaryStopMessages(false);
+    if (c->aborted()) return nullptr;
+    if (undefined) return fail("Undefined");
+    if (zero_modulus) return fail("Can't take mod 0");
+    if (oversized_fib) return fail("Fibonacci index too large for exact evaluation");
+    if (parsed.isVector() && !parsed.isMatrix() && from.find(';') != std::string::npos && from.front() == '[')
+        return fail("Matrix rows have different lengths");
+    if (parsed.isFunction() && parsed.function()->referenceName() == "stdev" && parsed.size() == 1 &&
+        (!parsed[0].isVector() || parsed[0].size() < 2)) return fail("stdev needs at least two values");
+    if (!temperature_issue.empty()) return fail(temperature_issue);
+    if (to.empty() && hasUnit(parsed) && thermalDenominator(c, parsed)) {
+        eo.auto_post_conversion = POST_CONVERSION_NONE;
+        eo.sync_nonlinear_unit_relations = false;
+    }
+    const bool totient = isCall(parsed, FUNCTION_ID_TOTIENT) && parsed.size() == 1;
+    if (totient) {
+        const auto argument = evaluated(prepared[0], eo);
+        if (!divisorFunction(argument, 2, result)) return fail(divisorError(argument, "phi"));
+    } else if (integral_context.active) {
+        auto remaining = [&] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                request.deadline - std::chrono::steady_clock::now()).count();
+        };
+        {
+            std::lock_guard lock(request.mutex);
+            const auto time = remaining();
+            if (request.cancelled || time <= 0) return nullptr;
+            c->startControl(std::min(static_cast<int>(time), 300));
+        }
+        result = c->calculate(prepared, eo, units);
+        {
+            std::lock_guard lock(request.mutex);
+            const auto time = remaining();
+            if (request.cancelled || time <= 0) return nullptr;
+            if (c->aborted()) {
+                result.setUndefined();
+                c->clearMessages();
+                while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
+            }
+            c->startControl(static_cast<int>(time));
+        }
+    } else if (!kept_modular && !boolean) {
+        result = changed ? c->calculate(prepared, eo, preview ? "" : units)
+            : c->calculate(preview ? from : input, eo, &parsed, &target);
+    }
+    const MathStructure *typed_unit = nullptr;
+    if (to.empty() && !result.isAddition() && from.find('%') == std::string::npos && from.find(" per ") == std::string::npos &&
+        hasUnit(parsed) && sharedUnit(parsed, typed_unit) && typed_unit) {
+        eo.keep_prefixes = true;
+        eo.auto_post_conversion = POST_CONVERSION_NONE;
+        result = c->calculate(changed ? prepared : parsed, eo);
+        if (!typed_unit->prefix() && typed_unit->unit()->subtype() == SUBTYPE_BASE_UNIT)
+            po.prefix = c->getDecimalNullPrefix();
+    }
     if (c->aborted()) return nullptr;
     if ((isCall(parsed, FUNCTION_ID_GCD) || isCall(parsed, FUNCTION_ID_LCM)) && parsed.size() >= 2) {
         std::vector<Number> values;
@@ -316,17 +1393,193 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
             c->clearMessages();
         }
     }
-    if (result.containsType(STRUCT_FUNCTION)) {
+    if (!integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         c->clearMessages();
         eo.approximation = APPROXIMATION_TRY_EXACT;
         target.setUndefined();
-        result = c->calculate(preview ? from : input, eo, &parsed, &target);
+        result = changed ? c->calculate(prepared, eo, preview ? "" : units)
+            : c->calculate(preview ? from : input, eo, &parsed, &target);
         if (c->aborted()) return nullptr;
         if (const MathStructure *call = failedInverse(result)) {
-            *flags = 4;
-            if (message) *message = strdup(((*call)[0].print(po) + " has no inverse mod " + (*call)[2].print(po)).c_str());
-            return nullptr;
+            const auto operand = (*call)[0].isMatrix() ? "Matrix" : (*call)[0].print(po);
+            return fail(operand + " has no inverse mod " + (*call)[call->size() - 1].print(po));
         }
+    }
+    if (isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 && parsed[0].isComparison()
+        && parsed[0].comparisonType() == COMPARISON_EQUALS) {
+        const auto &variable = parsed[1];
+        solve_variable = variable.print(po);
+        c->beginTemporaryStopMessages();
+        const auto comparison = evaluated(parsed[0], eo);
+        c->endTemporaryStopMessages(false);
+        if (comparison.isOne()) return fail("Every " + solve_variable + " is a solution");
+        for (size_t side = 0; side < 2; ++side) {
+            const auto &term = parsed[0][side];
+            if (!parsed[0][1 - side].equals(variable) || term.size() != 1 || !term[0].equals(variable)) continue;
+            if (isCall(term, FUNCTION_ID_ABS)) return fail("Every " + solve_variable + " ≥ 0 is a solution");
+            if (isCall(term, FUNCTION_ID_FLOOR)) return fail("Every integer " + solve_variable + " is a solution");
+        }
+        if (!complex_roots && (isCall(parsed[0][0], FUNCTION_ID_SIN) || isCall(parsed[0][0], FUNCTION_ID_COS))) {
+            const auto right = evaluated(parsed[0][1], eo);
+            if (right.isNumber() && (right.number().isGreaterThan(1) || right.number().isLessThan(-1)))
+                return fail("Complex roots for " + solve_variable);
+        }
+        for (size_t side = 0; side < 2; ++side) {
+            const auto &term = parsed[0][side];
+            if (!isCall(term, FUNCTION_ID_MOD) || term.size() != 2 || !term[0].equals(variable)) continue;
+            const auto m = evaluated(term[1], eo), r = evaluated(parsed[0][1 - side], eo);
+            if (!m.isNumber() || !r.isNumber() || !m.number().isPositive() || !r.number().isReal()) continue;
+            if (r.number().isNegative() || !r.number().isLessThan(m.number())) return fail("No real solution");
+            return fail("Solutions repeat modulo " + m.print(po));
+        }
+        const bool domain_condition = isCall(result, FUNCTION_ID_SOLVE) && result.size() &&
+            result[0].isComparison() && result[0].comparisonType() == COMPARISON_NOT_EQUALS;
+        bool numeric = false;
+        if (result.containsUnknowns() && (isCall(result, FUNCTION_ID_SOLVE) || result.isComparison())) {
+            c->beginTemporaryStopMessages();
+            bool identity = false;
+            result = numericRoots(c, parsed[0], variable, identity);
+            c->endTemporaryStopMessages(false);
+            if (c->aborted()) return nullptr;
+            if (identity) {
+                auto defined = eo;
+                defined.assume_denominators_nonzero = true;
+                c->beginTemporaryStopMessages();
+                const auto proof = evaluated(parsed[0], defined);
+                c->endTemporaryStopMessages(false);
+                if (domain_condition || proof.isOne()) return fail("Every " + solve_variable + " where the equation is defined is a solution");
+                return fail("Equation holds at every sampled point in −20…20");
+            }
+            if (!result.size()) return fail(comparison.isZero() ? "No real solution" : "Couldn't find a real root");
+            numeric = true;
+        } else if (isCall(result, FUNCTION_ID_SOLVE) || result.isUndefined()) {
+            return fail("No real solution");
+        }
+        std::vector<MathStructure> roots;
+        bool has_complex = false;
+        auto append = [&](const MathStructure &root) {
+            MathStructure classified(root), shown(root);
+            std::function<void(MathStructure &)> removeParameter = [&](MathStructure &term) {
+                if ((term.isVariable() && term.variable()->referenceName() == "n") || (term.isSymbolic() && term.symbol() == "n")) {
+                    term.set(0);
+                } else for (size_t i = 0; i < term.size(); ++i) removeParameter(term[i]);
+            };
+            removeParameter(classified);
+            c->beginTemporaryStopMessages();
+            auto classify = eo;
+            classify.approximation = APPROXIMATION_APPROXIMATE;
+            classified.eval(classify);
+            c->endTemporaryStopMessages(false);
+            const bool complex = root.representsComplex() || classified.representsComplex() ||
+                (classified.isNumber() && classified.number().hasImaginaryPart());
+            if (shown.replace(MathStructure(c->getRadUnit()), MathStructure(1))) shown.eval(eo);
+            has_complex |= complex;
+            if (complex_roots || !complex) roots.push_back(shown);
+        };
+        if (result.isVector()) {
+            for (size_t i = 0; i < result.size(); ++i) append(result[i]);
+        } else append(result);
+        if (roots.empty()) return fail(has_complex ? "Complex roots for " + solve_variable : "No real solution");
+        if (std::all_of(roots.begin(), roots.end(), [](const auto &root) { return root.isNumber() && root.number().isReal(); })) {
+            std::sort(roots.begin(), roots.end(), [](const auto &a, const auto &b) { return a.number().isLessThan(b.number()); });
+        }
+        result.clearVector();
+        for (const auto &root : roots) result.addChild(root);
+        if (numeric) result_note = std::to_string(roots.size()) + (roots.size() == 1 ? " real root in −" : " real roots in −")
+            + std::to_string(rootRange) + "…" + std::to_string(rootRange);
+        c->clearMessages();
+    }
+    if (auto error = domainFailure(result); !error.empty()) return fail(error);
+    if (isCall(parsed, FUNCTION_ID_LIMIT) && result.containsUnknowns()) return fail("Couldn't find this limit");
+    constexpr std::array angleFunctions{FUNCTION_ID_ASIN, FUNCTION_ID_ACOS, FUNCTION_ID_ATAN, FUNCTION_ID_ARG, FUNCTION_ID_ATAN2};
+    const bool default_angle = !hasUnit(parsed) && std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) {
+        return parsed.containsFunction(c->getFunctionById(id));
+    });
+    if (units.empty() && (default_angle || isCall(parsed, FUNCTION_ID_DIFFERENTIATE))) {
+        if (result.replace(MathStructure(c->getRadUnit()), MathStructure(1))) result.eval(eo);
+        if (isCall(parsed, FUNCTION_ID_DIFFERENTIATE)) {
+            result.factorize(eo);
+            result.replace(MathStructure(c->getRadUnit()), MathStructure(1));
+        }
+    }
+    if (isCall(parsed, FUNCTION_ID_INTEGRATE) && parsed.size() >= 3 &&
+        !parsed[1].isUndefined() && !parsed[2].isUndefined()) {
+        const MathStructure variable = integrationVariable(c, parsed);
+        const auto lower = evaluated(parsed[1], eo), upper = evaluated(parsed[2], eo);
+        c->beginTemporaryStopMessages();
+        // libqalculate returns Si(x) + C when it cannot apply the improper bounds.
+        if (lower.isInfinity() || upper.isInfinity()) {
+            MathStructure integrand(parsed[0]);
+            integrand.multiply(variable);
+            auto simplify = eo;
+            simplify.approximation = APPROXIMATION_EXACT;
+            simplify.assume_denominators_nonzero = true;
+            integrand.eval(simplify);
+            if (isCall(integrand, FUNCTION_ID_SIN) && integrand.size() == 1) {
+                auto angle = integrand[0];
+                angle.replace(MathStructure(c->getRadUnit()), MathStructure(1));
+                angle.eval(eo);
+                if (angle.equals(variable) && ((lower.isZero() && upper.isInfinity()) ||
+                                               (lower.isInfinity() && upper.isZero()))) {
+                    result = MathStructure(c->getActiveVariable("pi"));
+                    result.divide(MathStructure(2));
+                    if ((lower.isNumber() && lower.number().isPlusInfinity()) ||
+                        (upper.isNumber() && upper.number().isMinusInfinity())) result.negate();
+                }
+            }
+        }
+        double error = 0;
+        const bool unfinished = result.contains(variable) || result.containsFunction(c->getFunctionById(FUNCTION_ID_INTEGRATE)) ||
+            result.isUndefined();
+        if (unfinished) {
+            if (!numericIntegral(c, parsed, eo, result, error)) {
+                c->endTemporaryStopMessages(false);
+                if (c->aborted()) return nullptr;
+                return fail("Couldn't calculate this integral");
+            }
+            error += std::numeric_limits<double>::epsilon() * std::abs(result.number().floatValue());
+        } else if (!result.isNumber() && result.containsType(STRUCT_FUNCTION)) {
+            auto numeric = eo;
+            numeric.approximation = APPROXIMATION_APPROXIMATE;
+            auto approximation = evaluated(result, numeric);
+            if (approximation.isNumber()) result = approximation;
+        }
+        if (!hasUnit(parsed[0]) && units.empty() && result.replace(MathStructure(c->getRadUnit()), MathStructure(1)))
+            result.eval(eo);
+        if (result.isNumber() && result.isApproximate() && !result.isInfinity() && error == 0) {
+            Number interval = result.number();
+            if (!interval.isInterval()) interval.precisionToInterval();
+            Number width = interval.upperEndPoint();
+            width.subtract(interval.lowerEndPoint());
+            error = width.floatValue();
+            if (result.number().isInterval()) result.number().intervalToMidValue();
+        }
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (result.isNumber() && result.number().isReal() && result.isApproximate() && !result.isInfinity())
+            integral_error = error;
+        if (integral_context.active) c->clearMessages();
+    }
+    if (result.isMatrix() && isCall(parsed, FUNCTION_ID_INVERSE) && parsed.size() == 1) {
+        c->beginTemporaryStopMessages();
+        const auto matrix = evaluated(parsed[0], eo);
+        if (matrix.isMatrix() && matrix.rows() == matrix.columns()) {
+            MathStructure det;
+            matrix.determinant(det, eo);
+            if (det.isNumber()) result_note = "determinant " + det.print(po);
+        }
+        c->endTemporaryStopMessages(false);
+    }
+    if (!boolean && (isCall(parsed, FUNCTION_ID_POWER_MOD) ||
+        (isCall(parsed, FUNCTION_ID_MOD) && parsed.size() == 2 && parsed[0].isPower())) && parsed.size()) {
+        c->beginTemporaryStopMessages();
+        const auto modulus = evaluated(parsed[parsed.size() - 1], eo);
+        if (exactInteger(modulus) && prime(integer(modulus.number()))) {
+            PrintOptions plain = po;
+            plain.min_exp = EXP_NONE;
+            result_note = modulus.print(plain) + " is prime";
+        }
+        c->endTemporaryStopMessages(false);
     }
     if (preview) {
         *flags = 4;
@@ -345,26 +1598,76 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
             || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
     }
-    const bool original_integer = result.isInteger() && !result.isApproximate();
-    const bool real = result.representsReal() && !result.containsUnknowns();
+    const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
+    const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
     std::string sanity_warning;
     const MathStructure exact = result;
     bool factored = false;
     if (factor || form == 4) {
         if (original_integer) {
             factored = true;
-            if (!canonical || !typed_factors || form == 4) result.integerFactorize();
+            if ((!canonical || !typed_factors || form == 4) && !result.isZero() &&
+                !result.isOne() && !result.isMinusOne()) {
+                const mpz_class original(integer(result.number()));
+                auto work = previous && previous->factors && previous->exact.equals(exact)
+                    ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
+                if (work->pending.empty()) work->pending.emplace_back(abs(original));
+                factorInteger(c, *work);
+                if (!work->pending.empty()) {
+                    mpz_class rest = 1;
+                    for (const auto &n : work->pending) rest *= n;
+                    if (note) *note = strdup(std::to_string(rest.get_str().size()).c_str());
+                    if (value) *value = new QalcValue{exact, work};
+                    *flags = 8 | 256;
+                    if (work->found.empty()) return nullptr;
+                    std::map<mpz_class, int> powers;
+                    for (const auto &n : work->found) ++powers[n];
+                    std::string partial = original < 0 ? "−" : "";
+                    std::string json = "[\"*\"";
+                    bool first = true;
+                    for (const auto &[n, exponent] : powers) {
+                        if (!first) partial += " ⋅ ";
+                        partial += n.get_str();
+                        if (exponent > 1) partial += "^" + std::to_string(exponent);
+                        if (first && original < 0) json += ",[\"-\"";
+                        else json += ',';
+                        if (exponent > 1) json += "[\"^\" ,";
+                        json += "[\"n\",\"" + n.get_str() + "\"]";
+                        if (exponent > 1) json += ",[\"n\",\"" + std::to_string(exponent) + "\"]]";
+                        if (first && original < 0) json += ']';
+                        first = false;
+                    }
+                    json += ",[\"x\",\"…\"]]";
+                    if (tree) *tree = strdup(json.c_str());
+                    return strdup((partial + " ⋅ …").c_str());
+                }
+                result = factorProduct(work->found, original < 0);
+            }
         } else if (result.containsUnknowns() && !hasUnit(result) && !result.isComparison() && !result.isVector()) {
             MathStructure trial(result);
             trial.factorize(eo);
+            if (factor_field) {
+                c->beginTemporaryStopMessages();
+                splitQuadratics(c, trial, eo, complex_roots);
+                c->endTemporaryStopMessages(false);
+            }
             factored = !trial.equals(result);
             if (factored && (!canonical || !typed_factors || form == 4)) result = trial;
         }
-        if (!factored) sanity_warning = "Factors needs a whole number";
+        if (!factored) {
+            if (result.containsUnknowns() && result.isRationalPolynomial()) {
+                const MathStructure x(c->getActiveVariable("x"));
+                const auto field = complex_roots ? "ℂ" : factor_field ? "ℝ" : "ℤ";
+                const bool higher_degree = factor_field && result.degree(x).isGreaterThan(2);
+                sanity_warning = std::string(higher_degree ? "Couldn’t factor this polynomial over " :
+                                             "Doesn’t factor further over ") + field;
+            } else sanity_warning = "Factors needs a whole number";
+        }
     }
     if (expand) result.expand(eo, false);
     if (c->aborted()) return nullptr;
-    int result_flags = ((original_integer && (!factor || typed_factors || form == 4)) || (result.isInteger() && !result.isApproximate())) ? 2 : 0;
+    int result_flags = !boolean && ((original_integer && (!factor || typed_factors || form == 4))
+        || (result.isInteger() && !result.isApproximate())) ? 2 : 0;
     if (hasUnit(result)) result_flags |= 16;
     if (real) result_flags |= 32;
     if (factored) result_flags |= 64;
@@ -407,7 +1710,7 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         }
     }
     if (unit_error.empty() && !units.empty() && !preview) {
-        MathStructure source = c->calculate(from, eo);
+        MathStructure source = changed ? c->calculate(prepared, eo) : c->calculate(from, eo);
         std::string rest;
         size_t target_index = 0;
         for (std::string segment = units; unit_error.empty() && !segment.empty(); segment = rest, ++target_index) {
@@ -474,7 +1777,8 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     const bool composite_modulus = compositeBinomialModulus(c, parsed, eo);
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
-    if (result.isInteger()) po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
+    if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
+        po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
     if (po.base != BASE_DECIMAL && form == 0) {
         if (po.base == BASE_ROMAN_NUMERALS && (!original_integer || !result.number().isGreaterThan(0) || result.number().isGreaterThan(9999))) {
             sanity_warning = "Roman needs a whole number from 1 to 9999";
@@ -518,20 +1822,26 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
             n.abs();
             n.setToFloatingPoint();
             n.setApproximate();
+            n.setPrecision(4);
             result.set(n);
         }
         po.base = BASE_DECIMAL;
         po.min_exp = EXP_PURE;
-        po.show_ending_zeroes = false;
+        po.show_ending_zeroes = true;
     }
     bool approx = false;
     po.is_approximate = &approx;
+    const int precision = c->getPrecision();
+    const bool precise_display = result.isApproximate() &&
+        (integral_error >= 0 || (!result_note.empty() && !solve_variable.empty()));
+    if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
-    display.format(po);
+    if (solve_variable.empty()) display.format(po);
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
-    std::string answer = display.print(text_options);
+    std::string answer = boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
+    if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()
         && answer.find('E') == std::string::npos) answer += "E0";
     if (negative_scientific) answer = "−" + answer;
@@ -544,7 +1854,7 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         decimal.number_fraction_format = FRACTION_DECIMAL;
         decimal.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
         MathStructure trial(result);
-        if (!trial.isNumber()) {
+        if (!trial.isNumber() && !(isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && trial.containsUnknowns())) {
             EvaluationOptions numeric = eo;
             numeric.approximation = APPROXIMATION_APPROXIMATE;
             numeric.keep_prefixes = true;
@@ -554,7 +1864,10 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
         if (trial.print(decimal) != display.print(po)) result_flags |= 128;
         c->endTemporaryStopMessages(false);
     }
-    if (c->aborted()) return nullptr;
+    if (c->aborted()) {
+        if (precise_display) c->setPrecision(precision);
+        return nullptr;
+    }
     std::string error, warning;
     for (CalculatorMessage *m = c->message(); m; m = c->nextMessage()) {
         if (m->type() == MESSAGE_ERROR && error.empty()) error = m->message();
@@ -562,17 +1875,38 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     }
     if (!unit_error.empty()) error = unit_error;
     if (warning.find("No unknown variable/symbol") != std::string::npos && !result.containsType(STRUCT_FUNCTION)) warning.clear();
+    if (isCall(parsed, FUNCTION_ID_LIMIT)) warning.clear();
     if (!sanity_warning.empty()) warning = sanity_warning;
     if (warning.empty() && composite_modulus) warning = "Composite modulus";
     if (approx || result.isApproximate()) result_flags |= 1;
     std::string json;
     if (tree) {
-        if (base_mark || form == 5 && result.isNumber()) {
-            json = base_mark ? "[\"x\"," : "[\"n\",";
+        if (isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && display.isMultiplication() && display.size() == 2 &&
+            display[0].isAddition() && display[1].isPower()) {
+            display.swapChildren(1, 2);
+            if (display[1].size() == 2 && display[1][0].isOne()) display[1].swapChildren(1, 2);
+        }
+        if (!solve_variable.empty()) {
+            json = "[\"solutions\",";
+            quote(json, solve_variable);
+            json += result.isApproximate() ? ",true" : ",false";
+            answer = solve_variable + (result.isApproximate() ? " ≈ " : " = ");
+            for (size_t i = 0; i < result.size(); ++i) {
+                MathStructure root(result[i]);
+                root.format(po);
+                if (i) answer += ", ";
+                answer += root.print(po);
+                json += ',';
+                write(json, root, po);
+            }
+            json += ']';
+        } else if (boolean || base_mark || form == 5 && result.isNumber()) {
+            json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
             json += ']';
         } else write(json, display, po);
     }
+    if (precise_display) c->setPrecision(precision);
     if (decimal_digits && (result_flags & 2) && form == 0) {
         std::string decimal = answer;
         if (po.base != BASE_DECIMAL || factored) {
@@ -588,17 +1922,19 @@ static char *evaluate(Calculator *c, const char *expression, int form, int *flag
     if (c->aborted()) return nullptr;
     if (!error.empty()) result_flags |= 4;
     *flags = result_flags;
+    if (note && !result_note.empty()) *note = strdup(result_note.c_str());
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
-    if (value && error.empty() && !answer.empty()) *value = new QalcValue{exact};
+    if (value && error.empty() && !answer.empty()) *value = new QalcValue{exact, nullptr};
     return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
 char *qalc_eval(QalcRequest *request, const char *expression, int form, int *flags, int *decimal_digits,
-                char **tree, char **message, QalcValue **value) {
+                char **tree, char **message, char **note, QalcValue **value) {
     *flags = 8;
     if (tree) *tree = nullptr;
     if (message) *message = nullptr;
+    if (note) *note = nullptr;
     if (value) *value = nullptr;
     if (decimal_digits) *decimal_digits = 0;
 
@@ -606,6 +1942,7 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int *fla
     {
         std::lock_guard lock(request->mutex);
         if (request->cancelled) return nullptr;
+        request->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         c->startControl(30000);
         request->active = c;
     }
@@ -615,7 +1952,7 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int *fla
         temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false));
         approximate_binding |= bound->exact.isApproximate();
     }
-    char *answer = evaluate(c, expression, form, flags, decimal_digits, tree, message, value, approximate_binding);
+    char *answer = evaluate(c, *request, expression, form, flags, decimal_digits, tree, message, note, value, approximate_binding, request->previous);
     for (Variable *variable : temporary) {
         if (variable) variable->destroy();
     }
@@ -623,6 +1960,8 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int *fla
         std::lock_guard lock(request->mutex);
         request->active = nullptr;
         c->stopControl();
+        // An interrupted library operation may leave a temporary message scope open.
+        while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
     }
     return answer;
 }

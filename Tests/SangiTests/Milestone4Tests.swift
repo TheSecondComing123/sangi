@@ -75,13 +75,13 @@ func equationsAreNotAssignments(_ input: String) {
     #expect(model.answer == "10")
     let engine = Engine()
     #expect(!(await engine.evaluate("5 m to ft")).isError)
-    #expect(await engine.evaluate("solve x^2 = 4").text == "x = 2 || x = −2")
+    #expect(await engine.evaluate("solve x^2 = 4").text == "x = −2, 2")
     #expect(await engine.evaluate("integrate(x^2, 0, 1)").text == "1 ∕ 3")
     model.input = "solv"
     model.inputSelection = nil
     let example = try #require(model.exampleExpression)
     await model.loadExample(example)
-    #expect(model.exampleAnswer?.text == "[2  −2]")
+    #expect(model.exampleAnswer?.text == "x = −2, 2")
 }
 
 @Test @MainActor func scopeSubstitutesApproximateAndImplicitProducts() async {

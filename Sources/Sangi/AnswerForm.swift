@@ -49,6 +49,9 @@ extension MathNode {
                 if case .vector(let cells) = item { cells.map(\.latex).joined(separator: " & ") } else { item.latex }
             }
             return "\\begin{bmatrix} " + rows.joined(separator: " \\\\ ") + " \\end{bmatrix}"
+        case .solutions(let name, let approximate, let roots):
+            return name + (approximate ? " \\approx " : " = ") + roots.map(\.latex).joined(separator: ", ")
+        case .plot: return ""
         case .parens(let x): return "\\left(\(x.latex)\\right)"
         }
     }
@@ -67,7 +70,7 @@ extension MathNode {
         case .variable(let v):
             if let constant = ["π": "math.pi", "e": "math.e", "i": "1j", "∞": "math.inf"][v] { return constant }
             return v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
-        case .unit, .text: return nil
+        case .unit, .text, .plot: return nil
         case .add(let terms): return Self.pythonList(terms).map(Self.signed)
         case .multiply(let factors): return Self.pythonList(factors, asFactors: true)?.joined(separator: "*")
         case .divide(let a, let b):
@@ -95,6 +98,7 @@ extension MathNode {
             }
             return Self.pythonList(args).map { call + "(" + $0.joined(separator: ", ") + ")" }
         case .vector(let items): return Self.pythonList(items).map { "[" + $0.joined(separator: ", ") + "]" }
+        case .solutions(_, _, let roots): return Self.pythonList(roots).map { "[" + $0.joined(separator: ", ") + "]" }
         case .parens(let x): return x.python.map { "(" + $0 + ")" }
         }
     }

@@ -20,6 +20,8 @@ struct Answer: Sendable {
     var isReal = false
     var isFactored = false
     var isSolve = false
+    var note: String?
+    var resumable = false
     var hasDecimal = false
     var unfinished = false
 }
@@ -41,7 +43,7 @@ final class Engine: Sendable {
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
-                  diagnosticInput: String? = nil, canonical: Bool = false) async -> Answer {
+                  diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
@@ -63,6 +65,7 @@ final class Engine: Sendable {
                     var digits: Int32 = 0
                     var tree: UnsafeMutablePointer<CChar>?
                     var message: UnsafeMutablePointer<CChar>?
+                    var note: UnsafeMutablePointer<CChar>?
                     var value: OpaquePointer?
                     let reading = Reading(expression, hasAns: bindings["ans"] != nil,
                                           isFunction: { qalc_is_function($0) != 0 },
@@ -89,15 +92,21 @@ final class Engine: Sendable {
                                                               diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression)))
                         return
                     }
-                    let (boundSource, aliases) = Self.bind(reading.expression, values: bindings, request: request)
+                    var values = bindings
+                    if let variable = reading.solveVariable ?? reading.calculusVariable { values.removeValue(forKey: variable) }
+                    let (boundSource, aliases) = Self.bind(reading.expression, values: values, request: request)
                     let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
-                    let text = withExtendedLifetime(bindings) {
+                        | (reading.complex ? 512 : 0)
+                        | (!reading.plotLabels.isEmpty ? 1024 : 0)
+                        | (reading.factorField ? 2048 : 0)
+                    if let resuming { qalc_request_resume(request.handle, resuming.handle) }
+                    let text = withExtendedLifetime((bindings, resuming)) {
                         withUnsafeMutablePointer(to: &value) {
-                            qalc_eval(request.handle, boundSource, Int32(options), &flags, &digits, &tree, &message, captureValue ? $0 : nil)
+                            qalc_eval(request.handle, boundSource, Int32(options), &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
                     }
-                    defer { free(text); free(tree); free(message) }
+                    defer { free(text); free(tree); free(message); free(note) }
                     let engineMessage = message.map { raw in
                         String(cString: raw).replacing(/\bSangiScope_+\d+\b/) { token in
                             aliases.first { $0.value == token.0 }?.key ?? String(token.0)
@@ -106,17 +115,27 @@ final class Engine: Sendable {
                     let isError = flags & 4 != 0
                     let issue = isError ? nil : reading.diagnostic?.offset(by: offset)
                     let diagnostic = issue?.message ?? engineMessage
-                    continuation.resume(returning: Answer(text: text.map { String(cString: $0) } ?? "",
+                    var node = tree.flatMap { MathNode(json: String(cString: $0)) }
+                    if case .plot(var curves) = node, curves.count == reading.plotLabels.count {
+                        for i in curves.indices { curves[i].label = reading.plotLabels[i] }
+                        node = .plot(curves)
+                    }
+                    var answerText = text.map { String(cString: $0) } ?? ""
+                    if let variable = reading.calculusVariable {
+                        answerText = answerText.replacingOccurrences(of: "'\(variable)'", with: variable)
+                    }
+                    continuation.resume(returning: Answer(text: answerText,
                                                           approximate: flags & 1 != 0, isInteger: flags & 2 != 0,
                                                           isError: flags & 4 != 0, stopped: flags & 8 != 0,
                                                           message: diagnostic,
-                                                          tree: tree.flatMap { MathNode(json: String(cString: $0)) },
+                                                          tree: node,
                                                           typed: reading.form, decimalDigitCount: Int(digits),
                                                           value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
                                                           isReal: flags & 32 != 0, isFactored: flags & 64 != 0,
-                                                          isSolve: reading.solving, hasDecimal: flags & 128 != 0))
+                                                          isSolve: reading.solving, note: note.map { String(cString: $0) }, resumable: flags & 256 != 0,
+                                                          hasDecimal: flags & 128 != 0))
                 }
             }
         } onCancel: {

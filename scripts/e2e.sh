@@ -8,6 +8,15 @@ if [[ ${1:-} == --update ]]; then
     update=true
     shift
 fi
+compare=true
+if [[ ${1:-} == --no-compare ]]; then
+    if $update; then
+        printf '%s\n' '--update and --no-compare cannot be combined' >&2
+        exit 2
+    fi
+    compare=false
+    shift
+fi
 suite=Tests/E2E
 scenarios=()
 for name in "$@"; do
@@ -25,7 +34,7 @@ if (( ${#scenarios[@]} == 0 )); then
     printf 'No E2E scenarios found\n' >&2
     exit 2
 fi
-if ! command -v magick >/dev/null; then
+if $compare && ! $update && ! command -v magick >/dev/null; then
     printf 'ImageMagick (magick) is required\n' >&2
     exit 2
 fi
@@ -51,7 +60,7 @@ for scenario in "${scenarios[@]}"; do
             >"$actual/run.log" 2>&1; then
             result=FAIL
             tail -n 4 "$actual/run.log" >&2
-        elif ! $update; then
+        elif $compare && ! $update; then
             for png in "$actual"/*.png; do
                 file=${png##*/}
                 if [[ ! -f $baseline/$file ]]; then

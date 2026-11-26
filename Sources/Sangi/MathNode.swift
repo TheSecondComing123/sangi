@@ -1,5 +1,28 @@
 import Foundation
 
+struct PlotSeries: Codable, Sendable {
+    struct Point: Codable, Sendable {
+        let x: Double
+        let y: Double
+    }
+    var label: String
+    let segments: [[Point]]
+
+    init?(json: Any) {
+        guard let line = json as? [Any], let label = line.first as? String else { return nil }
+        self.label = label
+        var paths: [[Point]] = []
+        for element in line.dropFirst() {
+            if element is NSNull { paths.append([]); continue }
+            if let coordinates = element as? [Double], coordinates.count == 2, !paths.isEmpty {
+                paths[paths.count - 1].append(Point(x: coordinates[0], y: coordinates[1]))
+            }
+        }
+        segments = paths.filter { $0.count > 1 }
+        if segments.isEmpty { return nil }
+    }
+}
+
 /// An answer's display structure, decoded from the engine's JSON.
 indirect enum MathNode: Codable, Sendable {
     case number(String)
@@ -13,6 +36,8 @@ indirect enum MathNode: Codable, Sendable {
     case negate(MathNode)
     case function(String, [MathNode])
     case vector([MathNode])
+    case solutions(String, approximate: Bool, [MathNode])
+    case plot([PlotSeries])
     case parens(MathNode)
 
     init?(json: String) {
@@ -37,6 +62,11 @@ indirect enum MathNode: Codable, Sendable {
         case ("-", 1): self = .negate(children[0])
         case ("f", _): self = .function(string, children)
         case ("[", _): self = .vector(children)
+        case ("solutions", _): self = .solutions(string, approximate: rest.dropFirst().first as? Bool == true, children)
+        case ("plot", _):
+            let curves = rest.compactMap(PlotSeries.init(json:))
+            guard curves.count == rest.count, !curves.isEmpty else { return nil }
+            self = .plot(curves)
         default: return nil
         }
     }

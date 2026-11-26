@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 /// Draws a MathNode as typeset math: stacked fractions, radicals, raised exponents, library names in purple.
 /// Spacing follows TeX: medium space around binary operators, none for implicit multiplication.
@@ -30,7 +31,8 @@ struct MathView: View {
         case .variable(let v): return glyph(Self.mathItalic(v), s)
         case .unit(let v): return inputLayout ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .text(let v):
-            if inputLayout, [" + ", " − ", " · "].contains(v) {
+            if v == "…" { return AnyView(glyph(v, s).foregroundStyle(Theme.ink3)) }
+            if inputLayout, [" + ", " − ", " · ", " ⊕ "].contains(v) {
                 return binary(v.trimmingCharacters(in: .whitespaces), s)
             }
             if inputLayout, v == " mod " {
@@ -39,15 +41,20 @@ struct MathView: View {
             if inputLayout, v == " to " {
                 return AnyView(glyph("to", s).padding(.horizontal, s * Theme.relationSpace))
             }
-            return glyph(v, s)
+            if inputLayout, v == " = " {
+                return AnyView(glyph("=", s).padding(.horizontal, s * Theme.relationSpace))
+            }
+            return glyph(inputLayout && v == "-" ? "−" : v, s)
         case .parens(let inner): return AnyView(row([glyph("(", s), render(inner, s), glyph(")", s)]))
         case .negate(let inner): return AnyView(row([glyph("−", s), render(inner.isSum ? .parens(inner) : inner, s)]))
         case .divide(.unit(let a), .unit(let b)):
             return render(.unit("\(a)/\(b)"), s)
         case .divide(let a, let b): return fraction(a, b, s)
         case .power(let base, let exponent):
+            let script: MathNode
+            if inputLayout, case .parens(let grouped) = exponent { script = grouped } else { script = exponent }
             return AnyView(row([render(inputLayout || base.isAtom ? base : .parens(base), s),
-                                AnyView(render(exponent, s * Theme.scriptScale).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
+                                AnyView(render(script, s * Theme.scriptScale).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
         case .add(let terms):
             return AnyView(row(terms.enumerated().map { i, term in
                 guard i > 0 else { return render(term, s) }
@@ -69,6 +76,16 @@ struct MathView: View {
             }
             return AnyView(row(views))
         case .function(let name, let args):
+            if inputLayout, name == "∫", args.count == 4 {
+                return AnyView(row([
+                    AnyView(glyph("∫", s * 1.3).foregroundStyle(Theme.fnc)),
+                    AnyView(VStack(spacing: 0) { render(args[1], s * Theme.scriptScale); render(args[0], s * Theme.scriptScale) }
+                        .padding(.trailing, 6)),
+                    render(args[2], s),
+                    AnyView(glyph("d", s).foregroundStyle(Theme.fnc).padding(.leading, 6)),
+                    render(args[3], s),
+                ]))
+            }
             if inputLayout, args.isEmpty { return functionHead(name, s) }
             if inputLayout, ["ncr", "binomial", "comb"].contains(name.lowercased()), args.count == 2 {
                 let inner = s * Theme.fractionScale
@@ -79,6 +96,9 @@ struct MathView: View {
             }
             if name == "√" || name == "sqrt", args.count == 1 { return radical(args[0], s) }
             if name == "abs", args.count == 1 { return AnyView(row([glyph("|", s), render(args[0], s), glyph("|", s)])) }
+            if !inputLayout, name == "ln", args.count == 1, case .variable = args[0] {
+                return AnyView(row([AnyView(functionHead(name, s).padding(.trailing, s * Theme.binarySpace)), render(args[0], s)]))
+            }
             var views = [functionHead(name, s), glyph("(", s)]
             for (i, arg) in args.enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
@@ -89,6 +109,129 @@ struct MathView: View {
         case .vector(let items):
             let rows = items.map { item -> [MathNode] in if case .vector(let cells) = item { cells } else { [item] } }
             return matrix(rows, s)
+        case .solutions(let name, let approximate, let roots):
+            var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
+                         AnyView(glyph(approximate ? "≈" : "=", Theme.relationSize).foregroundStyle(Theme.fnc)
+                            .padding(.horizontal, s * Theme.relationSpace))]
+            for (i, root) in roots.enumerated() {
+                if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
+                views.append(render(root, s))
+            }
+            return AnyView(row(views))
+        case .plot: return glyph("Plot", s)
+        }
+    }
+
+    struct Plot: View {
+        let curves: [PlotSeries]
+
+        private var dash: [[CGFloat]] { [[], [5, 4], [2, 3], [8, 3, 2, 3], [9, 5], [3, 5, 1, 5]] }
+
+        var body: some View {
+            let magnitudes = curves.flatMap(\.segments).flatMap { $0.map { abs($0.y) } }.sorted()
+            let extent = magnitudes.isEmpty ? 1 : magnitudes[magnitudes.count * 19 / 20]
+            let tick = extent <= 1.2 ? 1 : pow(10, ceil(log10(extent)))
+            VStack(alignment: .leading, spacing: 0) {
+                chart(tick)
+                legend.frame(minHeight: Theme.hit).padding(.top, 10).padding(.bottom, Theme.rowInset)
+                    .accessibilityHidden(true)
+            }
+            .padding(.leading, Theme.textColumn)
+            .padding(.trailing, Theme.barInset)
+        }
+
+        private func chart(_ tick: Double) -> some View {
+            Chart {
+                RuleMark(x: .value("x = 0", 0)).foregroundStyle(Theme.edge)
+                RuleMark(y: .value("y = 0", 0)).foregroundStyle(Theme.edge)
+                ForEach(curves.indices, id: \.self) { i in
+                    ForEach(curves[i].segments.indices, id: \.self) { path in
+                        ForEach(curves[i].segments[path], id: \.x) { point in
+                            line(point, curve: i, path: path)
+                        }
+                    }
+                }
+            }
+            .chartLegend(.hidden)
+            .chartXScale(domain: -10.0...10.0)
+            .chartYScale(domain: (-1.2 * tick)...(1.2 * tick))
+            .chartXAxis {
+                AxisMarks(values: [-10, -5, 5, 10]) { mark in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    let position = mark.as(Int.self)
+                    AxisValueLabel(anchor: position == -10 ? .leading : position == 10 ? .trailing : .center) {
+                        if let position { Text(tickLabel(Double(position))) }
+                    }.foregroundStyle(Theme.ink3)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: [-tick, tick]) {
+                    AxisGridLine().foregroundStyle(Theme.line)
+                }
+            }
+            .chartPlotStyle { $0.clipped() }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let frame = proxy.plotFrame {
+                        let plot = geometry[frame]
+                        ForEach([-tick, tick], id: \.self) { value in
+                            if let y = proxy.position(forY: value) {
+                                Text(tickLabel(value))
+                                    .font(.system(size: Theme.hintSize))
+                                    .foregroundStyle(Theme.ink3)
+                                    .position(x: plot.minX + Theme.barInset + 11 - Theme.textColumn, y: plot.minY + y)
+                            }
+                        }
+                    }
+                }
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            }
+            .frame(height: 214)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
+            .accessibilityLabel(accessibilitySummary)
+        }
+
+        var accessibilitySummary: String {
+            let lines = curves.enumerated().map { i, curve in
+                let parts = InputSyntax(curve.label).nodes
+                return parts.map(\.spoken).joined(separator: " ") + (i == 0 ? ", solid" : ", dashed")
+            }
+            let variables = Set(curves.map { Reading.plotVariable(in: $0.label[...]) })
+            let axis = variables.count == 1 ? variables.first ?? "x" : "the horizontal axis"
+            return "Graph of " + lines.joined(separator: "; ") + ", for \(axis) from minus 10 to 10"
+        }
+
+        private func tickLabel(_ value: Double) -> String {
+            value.formatted(.number.grouping(.never)).replacingOccurrences(of: "-", with: "−")
+        }
+
+        private func line(_ point: PlotSeries.Point, curve: Int, path: Int) -> some ChartContent {
+            let x = PlottableValue.value("x", point.x)
+            let y = PlottableValue.value(curves[curve].label, point.y)
+            let series = PlottableValue.value("Curve", "\(curve)-\(path)")
+            return LineMark(x: x, y: y, series: series)
+                .foregroundStyle(curve == 0 ? Theme.ink : Theme.ink3)
+                .lineStyle(StrokeStyle(lineWidth: curve == 0 ? 1.8 : 1.6, dash: dash[curve % dash.count]))
+        }
+
+        private var legend: some View {
+            HStack(spacing: 20) {
+                ForEach(curves.indices, id: \.self) { i in
+                    HStack(spacing: 6) {
+                        Path { p in
+                            p.move(to: CGPoint(x: 0, y: 2))
+                            p.addLine(to: CGPoint(x: 22, y: 2))
+                        }
+                        .stroke(i == 0 ? Theme.ink : Theme.ink3,
+                                style: StrokeStyle(lineWidth: i == 0 ? 1.8 : 1.6, dash: dash[i % dash.count]))
+                        .frame(width: 22, height: 4)
+                        InputMath(source: curves[i].label, size: Theme.bodySize, compact: true)
+                    }
+                }
+            }
+            .foregroundStyle(Theme.ink3)
         }
     }
 
@@ -113,6 +256,7 @@ struct MathView: View {
     }
 
     private static func needsTimes(between left: MathNode, and right: MathNode) -> Bool {
+        if case .text("…") = right { return true }
         if right.isNumeral {
             if case .power = left { return true }
             return left.isNumeral
@@ -161,7 +305,7 @@ struct MathView: View {
 
     private func matrix(_ rows: [[MathNode]], _ s: CGFloat) -> AnyView {
         let inner = s * 0.8
-        return AnyView(Grid(horizontalSpacing: s * 0.6, verticalSpacing: s * 0.15) {
+        return AnyView(Grid(horizontalSpacing: s * 0.6, verticalSpacing: s * 0.58) {
             ForEach(rows.indices, id: \.self) { r in
                 GridRow { ForEach(rows[r].indices, id: \.self) { c in render(rows[r][c], inner) } }
             }
@@ -241,6 +385,9 @@ extension MathNode {
                 if case .vector(let cells) = item { return cells.map(\.spoken).joined(separator: ", ") }
                 return item.spoken
             }.joined(separator: ", next row, ") + ", end matrix"
+        case .solutions(let name, let approximate, let roots):
+            return name + (approximate ? " approximately " : " equals ") + roots.map(\.spoken).joined(separator: ", ")
+        case .plot(let curves): return "Plot of " + curves.map(\.label).joined(separator: ", ")
         }
     }
 }

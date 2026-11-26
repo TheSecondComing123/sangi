@@ -7,6 +7,11 @@ enum Status: Equatable {
     case working
     case stopped(String)
 
+    static func timeout(remainingDigits: String?) -> String {
+        guard let remainingDigits else { return "Stopped after 30 s" }
+        return "Stopped after 30 s. The rest has \(remainingDigits) digits."
+    }
+
     private static let argumentRequirements = [
         "binomial": ("binomial", "two numbers"), "choose": ("binomial", "two numbers"),
         "ncr": ("binomial", "two numbers"), "comb": ("binomial", "two numbers"),
@@ -23,7 +28,10 @@ enum Status: Equatable {
             return .warning(AttributedString("\(operand) isn’t prime"))
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
+        if message.hasPrefix("Complex roots for ") { return .error(AttributedString("No real solution")) }
+        if message.hasPrefix("Every "), message.hasSuffix(" is a solution") { return .warning(AttributedString(message)) }
         if !isError, message == "Integral assumed real" || message.hasPrefix("No unknown variable/symbol") { return nil }
+        if message.contains("arguments in function normcdf()") { return .error(markdown("`normcdf` needs a value, mean, and standard deviation")) }
         if message.hasPrefix("Division by zero") { return .error(AttributedString("Division by zero")) }
         if let (kind, source, target) = InputDiagnostic.conversionIssue(message, in: input) {
             let text = switch kind {

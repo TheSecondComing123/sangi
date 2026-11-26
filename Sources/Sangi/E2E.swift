@@ -7,6 +7,7 @@ import CryptoKit
 @MainActor
 final class E2E {
     nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
+    static let snapshotScale: CGFloat = 2
 
     private let clipboard = Clipboard()
     private let model: BarModel
@@ -78,6 +79,9 @@ final class E2E {
                 switch (operation, value) {
                 case ("type", let string as String):
                     try withUndoGroup(if: testsUndo) { try type(string) }
+                case ("paste", let string as String):
+                    _ = clipboard.write(string)
+                    try withUndoGroup(if: testsUndo) { try press("cmd-v") }
                 case ("key", let key as String):
                     if key.contains("cmd"), key != "cmd-." {   // a shortcut acts on the settled answer (not Stop), as a person's would
                         _ = content.fittingSize
@@ -137,10 +141,17 @@ final class E2E {
     /// A process-local clipboard: never Alan's, and the same with or without a pasteboard service.
     final class Clipboard {
         private(set) var text: String?
+        private(set) var image: Data?
 
         func write(_ text: String) -> Bool {
             self.text = text
+            image = nil
             return true
+        }
+
+        func writeImage(_ data: Data) {
+            text = nil
+            image = data
         }
 
         /// Keep the real editor and target actions within this non-key window.
@@ -229,15 +240,29 @@ final class E2E {
         guard panel.isVisible else { throw Failure("cannot capture a closed panel") }
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
-                                            pixelsWide: Int(ceil(bounds.width * 2)), pixelsHigh: Int(ceil(bounds.height * 2)),
-                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+        let scale = Self.snapshotScale
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil,
+                                     width: Int(ceil(bounds.width * scale)),
+                                     height: Int(ceil(bounds.height * scale)),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw Failure("could not allocate snapshot")
         }
-        bitmap.size = bounds.size
-        view.cacheDisplay(in: bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+        bitmap.scaleBy(x: scale, y: scale)
+        bitmap.translateBy(x: -bounds.minX, y: -bounds.minY)
+        // Keep grayscale edges and pixel positions independent of the window backing.
+        bitmap.setAllowsFontSmoothing(false)
+        bitmap.setShouldSmoothFonts(false)
+        bitmap.setAllowsFontSubpixelPositioning(true)
+        bitmap.setShouldSubpixelPositionFonts(true)
+        bitmap.setAllowsFontSubpixelQuantization(false)
+        bitmap.setShouldSubpixelQuantizeFonts(false)
+        let context = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        view.displayIgnoringOpacity(bounds, in: context)
+
+        guard let image = bitmap.makeImage(),
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
             throw Failure("could not encode snapshot")
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -254,6 +279,9 @@ final class E2E {
             "recent": model.recent.count, "rows": model.recentRows.map(\.input),
             "selected": model.recentSelection.map { $0 as Any } ?? NSNull(),
             "clipboard": copied.map { $0 as Any } ?? NSNull(),
+            "clipboardImage": clipboard.image != nil,
+            "curves": model.plot?.count ?? 0,
+            "canKeepGoing": model.canKeepGoing,
             "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
             "visible": panel.isVisible, "copied": model.copied,
             "unfinished": model.isUnfinished,

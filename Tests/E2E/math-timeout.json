@@ -1,0 +1,16 @@
+[
+  {"type":"factor(2^512+1)"},
+  {"expect":{"status":"Calculating…","answer":""}},
+  {"wait":"idle"},
+  {"expect":{"status":"Stopped after 30 s. The rest has 148 digits.","answer":"2424833 ⋅ …","canKeepGoing":true}},
+  {"snap":"timed-out"},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"2424833 ⋅ …"}},
+  {"key":"cmd-return"},
+  {"expect":{"status":"Calculating…","canKeepGoing":false}},
+  {"key":"cmd-."},
+  {"expect":{"status":"Stopped"}},
+  {"key":"esc"},
+  {"type":"3+4"},
+  {"expect":{"answer":"7","status":null}}
+]
