@@ -47,7 +47,7 @@ final class BarModel {
     private(set) var answer = ""        // what ⌘C copies, in the form shown
     /// What the bar draws. The previous result is held until the new one lands (at most 150 ms), and Recent stays
     /// after the first key, so the bar resizes once instead of collapsing and regrowing on every keystroke.
-    struct Shown { var answer = "", approximate = false, tree: MathNode?, form = AnswerForm.exact, forms: [AnswerForm] = [] }
+    struct Shown { var answer = "", approximate = false, tree: MathNode?, form = AnswerForm.exact, forms: [AnswerForm] = [], long: String? }
     private(set) var held: Shown?
     private(set) var leavingEmpty = false
     var shown: Shown { held ?? Shown(answer: answer, approximate: approximate, tree: tree, form: shownForm, forms: forms) }
@@ -536,6 +536,7 @@ final class BarModel {
 
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
+        if let held { return held.long }
         if shownForm.isCode { return answer }
         if case .text(let numeral)? = tree, exact?.isInteger == true { return numeral }
         if case .number(let v)? = tree, !v.contains("/"), !v.contains("¯"),
@@ -596,7 +597,11 @@ final class BarModel {
         let source = assignment?.source ?? expression
         let end = source.last { !$0.isWhitespace }
         if expression != presentedInput {
-            if held == nil, !answer.isEmpty { held = shown }
+            if held == nil, !answer.isEmpty, plot == nil, answerTooLarge == nil {
+                var snapshot = shown
+                snapshot.long = longText
+                held = snapshot
+            }
             clear()
         }
         guard let end else {
@@ -612,6 +617,7 @@ final class BarModel {
         if isDraftPrefix {
             release()
             evaluationStatus = nil
+            submitWhenEvaluated = false
             return
         }
         // Leave an empty argument slot quiet while its hint is open. Engine checks actual arguments.
@@ -738,6 +744,7 @@ final class BarModel {
             tree = shown.tree
             lastGood = (shown, selected)
             progress.cancel()
+            release()
             if submitWhenEvaluated, typed == expression {
                 submitWhenEvaluated = false
                 keepAndClear(shownAnswer)
@@ -789,6 +796,7 @@ final class BarModel {
 
     private func restoreLastGood() {
         clear()
+        if lastGood == nil { release() }
         if let lastGood {
             answer = lastGood.answer.text
             approximate = lastGood.answer.approximate
@@ -850,6 +858,7 @@ final class BarModel {
     func rejectPaste(_ message: String) {
         evaluation?.cancel()
         progress?.cancel()
+        release()
         evaluationDiagnostic = nil
         statusInput = input
         evaluationStatus = .error(AttributedString(message))
