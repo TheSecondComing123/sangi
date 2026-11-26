@@ -43,6 +43,10 @@ final class BarPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
 
+    #if DEBUG
+    override var backingScaleFactor: CGFloat { E2E.enabled ? E2E.snapshotScale : super.backingScaleFactor }
+    #endif
+
     override var canBecomeKey: Bool {
         #if DEBUG
         if E2E.enabled { return false }   // e2e must never take the keyboard from whoever is at the Mac

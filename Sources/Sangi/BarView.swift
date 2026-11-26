@@ -47,6 +47,7 @@ struct BarView: View {
             }
         }
         .frame(width: BarController.width)
+        .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
         #if DEBUG
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif

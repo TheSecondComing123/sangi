@@ -29,6 +29,8 @@ final class E2E {
         let scenario = URL(fileURLWithPath: args[1])
         let output = URL(fileURLWithPath: args[3], isDirectory: true)
         let appearance: NSAppearance.Name = args.last == "dark" && args.count == 6 ? .darkAqua : .aqua
+        // One scroller style whether or not a mouse is attached.
+        UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"], forName: UserDefaults.argumentDomain)
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.prohibited)
         Task {
@@ -213,7 +215,7 @@ final class E2E {
             view = AnyView(SangiSettingsView(model: model, delegate: delegate).paneForm(pane))
         }
         let host = NSHostingController(rootView: view)
-        let window = NSWindow(contentViewController: host)
+        let window = SnapshotWindow(contentViewController: host)
         if name.hasPrefix("first-launch") {
             window.styleMask = [.titled, .fullSizeContentView]
             window.titleVisibility = .hidden
@@ -232,6 +234,11 @@ final class E2E {
         try await Task.sleep(for: .milliseconds(175))
         guard !NSApp.isActive, !window.isKeyWindow else { throw Failure("snapshot window took system focus") }
         try snapshot(window.contentView?.superview ?? host.view, to: url)
+    }
+
+    /// Off screen, AppKit takes the main display's backing scale, and SwiftUI draws glyphs for it.
+    private final class SnapshotWindow: NSWindow {
+        override var backingScaleFactor: CGFloat { E2E.snapshotScale }
     }
 
     private func withUndoGroup(if enabled: Bool, _ send: () throws -> Void) rethrows {
@@ -350,11 +357,14 @@ final class E2E {
         guard panel.isVisible else { throw Failure("cannot capture a closed panel") }
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
+        // The window server rounds the bar up to the main display's pixels; clip that rounding off the top.
+        let bar = view === panel.contentView ? panel.contentViewController as? NSHostingController<BarView> : nil
+        let height = bar.map { min(bounds.height, $0.sizeThatFits(in: bounds.size).height) } ?? bounds.height
         let scale = Self.snapshotScale
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let bitmap = CGContext(data: nil,
                                      width: Int(ceil(bounds.width * scale)),
-                                     height: Int(ceil(bounds.height * scale)),
+                                     height: Int(ceil(height * scale)),
                                      bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw Failure("could not allocate snapshot")
