@@ -1,3 +1,4 @@
+import CQalc
 import Foundation
 
 /// The forms an answer can be shown and copied in. Raw values 0–5 are the engine's; LaTeX and Code are written here from the exact tree.
@@ -45,9 +46,7 @@ extension MathNode {
             let head = known.contains(tex) ? "\\" + tex : "\\operatorname{\(tex)}"
             return head + "\\left(" + args.map(\.latex).joined(separator: ", ") + "\\right)"
         case .vector(let items):
-            let rows = items.map { item in
-                if case .vector(let cells) = item { cells.map(\.latex).joined(separator: " & ") } else { item.latex }
-            }
+            let rows = Self.rows(of: items).map { $0.map(\.latex).joined(separator: " & ") }
             return "\\begin{bmatrix} " + rows.joined(separator: " \\\\ ") + " \\end{bmatrix}"
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return lower.latex + (closedLower ? " \\le " : " < ") + name
@@ -199,43 +198,14 @@ extension MathNode {
                                     ">": "greater than", "≥": "greater than or equal to", "≠": "not equal to",
                                     "<": "less than", "≤": "less than or equal to"]
 
-    func code(_ language: CodeLanguage) -> String? {
-        if let code = source(.code(language)) { return code }
-        let (magnitude, unit) = quantityParts
-        guard let unit, let value = magnitude.source(.code(language)) else { return nil }
-        let literal = unit.debugDescription
-        return language == .cpp ? "std::pair{\(value), \(literal)}" : "(\(value), \(literal))"
-    }
+    func code(_ language: CodeLanguage) -> String? { source(.code(language)) }
 
-    private var quantityParts: (MathNode, String?) {
-        if let unit = unitExpression?.source(.plain) { return (.number("1"), unit) }
-        switch self {
-        case .multiply(let factors):
-            let parts = factors.map(\.quantityParts)
-            let values = parts.filter { $0.1 == nil || $0.0 != .number("1") }.map(\.0)
-            let units = parts.compactMap(\.1)
-            let magnitude: MathNode = values.count > 1 ? .multiply(values) : values.first ?? .number("1")
-            return (magnitude, units.isEmpty ? nil : units.joined(separator: "*"))
-        case .divide(let a, let b):
-            let (top, numerator) = a.quantityParts, (bottom, denominator) = b.quantityParts
-            let value = bottom == .number("1") ? top : .divide(top, bottom)
-            let units = denominator.map {
-                (numerator ?? "1") + "/" + ($0.contains("*") || $0.contains("/") ? "(\($0))" : $0)
-            } ?? numerator
-            return (value, units)
-        case .negate(let node):
-            let (value, unit) = node.quantityParts
-            return (.negate(value), unit)
-        case .parens(let node):
-            return node.quantityParts
-        default: return (self, nil)
-        }
+    func exactCopy(_ style: ExactCopy, caretIsXOR: Bool = false) -> String? {
+        source(style == .unicode ? .unicode : caretIsXOR ? .plainPower : .plain)
     }
-
-    func exactCopy(_ style: ExactCopy) -> String? { source(style == .plain ? .plain : .unicode) }
 
     private enum SourceStyle: Equatable {
-        case plain, unicode, code(CodeLanguage)
+        case plain, plainPower, unicode, code(CodeLanguage)
 
         var floatingPoint: Bool { self == .code(.cpp) || self == .code(.swift) }
         var isCode: Bool { if case .code = self { true } else { false } }
@@ -243,7 +213,7 @@ extension MathNode {
         func function(_ name: String) -> String? {
             let name = name == "√" ? "sqrt" : name
             switch self {
-            case .plain, .unicode: return name
+            case .plain, .plainPower, .unicode: return name
             case .code(let language):
                 let math: Set = ["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
                                  "log", "log2", "log10", "exp", "floor", "ceil", "gamma", "erf"]
@@ -303,10 +273,26 @@ extension MathNode {
                 return scientific.0 == "1" ? "10**\(power)" : "(\(scientific.0)*10**\(power))"
             }
             guard n.wholeMatch(of: /-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?/) != nil else { return nil }
-            return style.floatingPoint && n.wholeMatch(of: /-?[0-9]+/) != nil ? n + ".0" : n
+            if n.utf8.allSatisfy({ $0 == 45 || (48...57).contains($0) }) {
+                if style.floatingPoint {
+                    guard let integer = Int64(n), integer.magnitude <= 1 << 53 else { return nil }
+                    return n + ".0"
+                }
+                if n.count > 4_000 {
+                    guard let hex = qalc_decimal_hex(n) else { return nil }
+                    defer { free(hex) }
+                    return String(cString: hex)
+                }
+            } else if style.floatingPoint || style == .code(.python) {
+                guard let value = Double(n), value.isFinite,
+                      value != 0 || n.split(whereSeparator: { "Ee".contains($0) })[0].allSatisfy({ "-0.".contains($0) }) else {
+                    return nil
+                }
+            }
+            return n
         case .variable(let v):
             switch style {
-            case .plain: return ["π": "pi", "∞": "inf"][v] ?? v
+            case .plain, .plainPower: return ["π": "pi", "∞": "inf"][v] ?? v
             case .unicode: return v
             case .code(let lang):
                 let constants: [String: String] = switch lang {
@@ -318,8 +304,8 @@ extension MathNode {
                 return v == "i" || v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
             }
         case .unit(let value):
-            return style.isCode ? nil : style == .plain ? Self.plain(value) : value
-        case .text("…") where !style.isCode: return style == .plain ? "..." : "…"
+            return style.isCode ? nil : style == .unicode ? value : Self.plain(value)
+        case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
         case .text, .plot: return nil
         case .add(let terms):
             return list(terms).map(Self.signed)
@@ -345,11 +331,15 @@ extension MathNode {
                let fraction = Self.vulgarFractions[n + "/" + d] { return fraction }
             guard let numerator = operand(a, wrap: a.needsProductParens),
                   let denominator = operand(b, wrap: !b.isAtom) else { return nil }
-            // Integer denominators of this size can underflow under Python's true division.
-            if style == .code(.python), case .number(let n) = b,
-               ((Self.scientificParts(Self.plain(n)).flatMap { Int($0.1) } ?? 0) > 308
-                || n.count > 308 && n.allSatisfy(\.isNumber)) {
-                return "__import__(\"fractions\").Fraction(\(numerator), \(denominator))"
+            if style.isCode {
+                let integers = a.integerLiteral && b.integerLiteral
+                if style == .code(.python), integers {
+                    return "__import__(\"fractions\").Fraction(\(numerator), \(denominator))"
+                }
+                if style.floatingPoint, integers {
+                    guard let divisor = UInt64(denominator.dropLast(2)), divisor.nonzeroBitCount == 1 else { return nil }
+                }
+                if style == .code(.python), b.hugeInteger || a.hugeInteger { return nil }
             }
             let slash = style == .unicode && unitExpression == nil ? "⁄" : "/"
             return numerator + slash + denominator
@@ -357,6 +347,7 @@ extension MathNode {
             guard let a = operand(base, wrap: !base.isAtom), let b = operand(exponent, wrap: !exponent.isAtom) else { return nil }
             switch style {
             case .plain: return a + "^" + b
+            case .plainPower: return a + "**" + b
             case .unicode:
                 let digits = Dictionary(uniqueKeysWithValues: zip("0123456789−-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁻"))
                 if let n = exponent.source(style), n.allSatisfy({ digits[$0] != nil }) {
@@ -369,6 +360,10 @@ extension MathNode {
             }
         case .negate(let x): return operand(x, wrap: x.isSum).map { (style == .unicode ? "−" : "-") + $0 }
         case .function(let name, let args):
+            if style.isCode, ["√", "sqrt"].contains(name), args.count == 1, let positive = args[0].unsignedTerm {
+                guard style == .code(.python), let argument = positive.source(style) else { return nil }
+                return "(math.sqrt(\(argument))*1j)"
+            }
             if style == .unicode, ["√", "sqrt"].contains(name), let value = args.first, args.count == 1 {
                 return operand(value, wrap: !value.isAtom).map { "√" + $0 }
             }
@@ -380,12 +375,35 @@ extension MathNode {
             return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
         case .solutions(let name, let approximate, let roots) where !style.isCode:
             return list(roots).map { name + (approximate ? " ≈ " : " = ") + $0.joined(separator: ", ") }
+        case .solutions where style.isCode: return nil
         case .vector(let items), .solutions(_, _, let items):
+            if items.isEmpty, style.floatingPoint { return nil }
             guard let parts = list(items) else { return nil }
             if style == .code(.cpp) { return "std::vector{" + parts.joined(separator: ", ") + "}" }
             return "[" + parts.joined(separator: ", ") + "]"
         case .parens(let x):
             return operand(x, wrap: true)
+        }
+    }
+
+    private var integerLiteral: Bool {
+        switch self {
+        case .number(let n):
+            if n.wholeMatch(of: /[−-]?[0-9]+/) != nil { return true }
+            if let parts = Self.scientificParts(Self.plain(n)), !parts.0.contains("."),
+               let exponent = Int(parts.1), exponent >= 0 { return true }
+            return false
+        case .negate(let value), .parens(let value): return value.integerLiteral
+        default: return false
+        }
+    }
+
+    private var hugeInteger: Bool {
+        switch self {
+        case .number(let n):
+            return integerLiteral && (n.count > 308 || (Self.scientificParts(Self.plain(n)).flatMap { Int($0.1) } ?? 0) > 308)
+        case .negate(let value), .parens(let value): return value.hugeInteger
+        default: return false
         }
     }
 

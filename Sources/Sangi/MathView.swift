@@ -104,8 +104,7 @@ struct MathView: View {
             views.append(glyph(")", s))
             return AnyView(row(views))
         case .vector(let items):
-            let rows = items.map { item -> [MathNode] in if case .vector(let cells) = item { cells } else { [item] } }
-            return matrix(rows, s)
+            return matrix(MathNode.rows(of: items), s)
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
@@ -129,14 +128,16 @@ struct MathView: View {
         private var dash: [[CGFloat]] { [[], [5, 4], [2, 3], [8, 3, 2, 3], [9, 5], [3, 5, 1, 5]] }
 
         var body: some View {
-            let magnitudes = curves.flatMap(\.segments).flatMap { $0.map { abs($0.y) } }.sorted()
+            let values = curves.flatMap(\.segments).flatMap { $0.map(\.y) }
+            let magnitudes = values.map(abs).sorted()
             let extent = magnitudes.isEmpty ? 1 : magnitudes[magnitudes.count * 19 / 20]
-            let tick = extent <= 1.2 ? 1 : pow(10, ceil(log10(extent)))
+            let tick = extent > 0 ? pow(10, ceil(log10(extent / 1.2))) : 1
+            let positiveMaximum = tick > 1 && values.allSatisfy { $0 >= 0 } ? values.max() : nil
             VStack(alignment: .leading, spacing: 0) {
-                chart(tick)
+                chart(tick, positiveMaximum: positiveMaximum)
                 Group {
                     if scale == 1 { legend }
-                    else { ScrollView(.horizontal) { legend } }
+                    else { ScrollView(.horizontal) { legend }.scrollIndicators(.never) }
                 }
                 .frame(minHeight: Theme.hit).padding(.top, 10).padding(.bottom, Theme.rowInset)
                 .accessibilityHidden(true)
@@ -145,8 +146,11 @@ struct MathView: View {
             .padding(.trailing, Theme.barInset)
         }
 
-        private func chart(_ tick: Double) -> some View {
-            Chart {
+        private func chart(_ tick: Double, positiveMaximum: Double?) -> some View {
+            let ticks = positiveMaximum == nil ? [-tick, tick] : [0, tick]
+            let domain = if let positiveMaximum { (-0.08 * tick)...max(1.2 * tick, 1.05 * positiveMaximum) }
+                else { (-1.2 * tick)...(1.2 * tick) }
+            return Chart {
                 RuleMark(x: .value("x = 0", 0)).foregroundStyle(Theme.edge)
                 RuleMark(y: .value("y = 0", 0)).foregroundStyle(Theme.edge)
                 ForEach(curves.indices, id: \.self) { i in
@@ -159,7 +163,7 @@ struct MathView: View {
             }
             .chartLegend(.hidden)
             .chartXScale(domain: -10.0...10.0)
-            .chartYScale(domain: (-1.2 * tick)...(1.2 * tick))
+            .chartYScale(domain: domain)
             .chartXAxis {
                 AxisMarks(values: [-10, -5, 5, 10]) { mark in
                     AxisGridLine().foregroundStyle(Theme.line)
@@ -170,7 +174,7 @@ struct MathView: View {
                 }
             }
             .chartYAxis {
-                AxisMarks(position: .leading, values: [-tick, tick]) {
+                AxisMarks(position: .leading, values: ticks) {
                     AxisGridLine().foregroundStyle(Theme.line)
                 }
             }
@@ -179,7 +183,7 @@ struct MathView: View {
                 GeometryReader { geometry in
                     if let frame = proxy.plotFrame {
                         let plot = geometry[frame]
-                        ForEach([-tick, tick], id: \.self) { value in
+                        ForEach(ticks, id: \.self) { value in
                             if let y = proxy.position(forY: value) {
                                 Text(tickLabel(value))
                                     .font(.system(size: Theme.hintSize * scale))
@@ -210,7 +214,14 @@ struct MathView: View {
         }
 
         private func tickLabel(_ value: Double) -> String {
-            value.formatted(.number.grouping(.never)).replacingOccurrences(of: "-", with: "−")
+            let magnitude = abs(value)
+            let locale = Locale(identifier: "en_US_POSIX")
+            if magnitude >= 100_000 || magnitude > 0 && magnitude < 0.001 {
+                return String(format: "%.0E", locale: locale, value)
+                    .replacing(/E([+-])0*(\d+)/) { "E" + ($0.1 == "-" ? "−" : "") + $0.2 }
+                    .replacingOccurrences(of: "-", with: "−")
+            }
+            return value.formatted(.number.grouping(.never).locale(locale)).replacingOccurrences(of: "-", with: "−")
         }
 
         private func line(_ point: PlotSeries.Point, curve: Int, path: Int) -> some ChartContent {
@@ -327,18 +338,19 @@ struct MathView: View {
         let sign = numeral.hasPrefix("−") ? "−" : ""
         let body = numeral.dropFirst(sign.count)
         let integer = body.prefix { $0.isASCII && $0.isNumber }
-        guard integer.count >= 5 else { return numeral }
+        let count = integer.count
+        guard count >= 5 else { return numeral }
         var out = ""
         for (i, digit) in integer.enumerated() {
-            if i > 0 && (integer.count - i) % 3 == 0 { out.append("\u{2009}") }
+            if i > 0 && (count - i) % 3 == 0 { out.append("\u{2009}") }
             out.append(digit)
         }
-        return sign + out + body.dropFirst(integer.count)
+        return sign + out + body.dropFirst(count)
     }
 
     /// Single Latin letters in math italic (𝑥, 𝑦, ℎ), as TeX sets variables; everything else upright.
     static func mathItalic(_ name: String) -> String {
-        guard name.count == 1, let scalar = name.unicodeScalars.first, scalar.isASCII, scalar.properties.isAlphabetic else { return name }
+        guard name.utf8.count == 1, let scalar = name.unicodeScalars.first, scalar.properties.isAlphabetic else { return name }
         if scalar == "h" { return "ℎ" }
         let base: UInt32 = scalar.value >= 97 ? 0x1D44E - 97 : 0x1D434 - 65
         return Unicode.Scalar(base + scalar.value).map { String($0) } ?? name

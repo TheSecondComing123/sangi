@@ -54,8 +54,9 @@ for scenario in "${scenarios[@]}"; do
         baseline=$suite/baselines/$name/$appearance
         mkdir -p "$actual"
         result=PASS
+        # Leave headroom for loaded AppKit rendering and scenarios with a real 30-second factor timeout.
         # exec preserves the alarm, so a stuck app cannot block the suite indefinitely.
-        if ! /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' 45 \
+        if ! /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' 90 \
             .build/debug/Sangi --e2e "$scenario" --out "$actual" --appearance "$appearance" \
             >"$actual/run.log" 2>&1; then
             result=FAIL

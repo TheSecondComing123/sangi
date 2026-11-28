@@ -9,8 +9,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <fcntl.h>
+#include <cerrno>
 #include <cstring>
 #include <mutex>
+#include <pthread.h>
 #include <map>
 #include <memory>
 #include <limits>
@@ -20,16 +23,17 @@
 
 static void registerMathFunctions(Calculator *c);
 
+static bool definitionsLoaded;
+
 static Calculator *shared() {
     static Calculator *c = [] {
         auto c = new Calculator();
-        const bool loaded = c->loadGlobalDefinitions();
+        definitionsLoaded = c->loadGlobalDefinitions();
         const char *logData = std::getenv("SANGI_LOG_DATA");
         if (logData && std::strcmp(logData, "1") == 0) {
             const char *path = std::getenv("QALCULATE_DEFINITIONS_DIR");
-            std::fprintf(stderr, "qalculate definitions %s: %s\n", loaded ? "loaded" : "failed", path ? path : "(default)");
+            std::fprintf(stderr, "qalculate definitions %s: %s\n", definitionsLoaded ? "loaded" : "failed", path ? path : "(default)");
         }
-        c->loadLocalDefinitions();
         // The bar evaluates pasted expressions immediately. Keep file I/O and external processes out of it.
         for (int id : {FUNCTION_ID_COMMAND, FUNCTION_ID_LOAD, FUNCTION_ID_EXPORT, FUNCTION_ID_PLOT}) {
             if (MathFunction *f = c->getFunctionById(id)) f->setActive(false);
@@ -41,7 +45,7 @@ static Calculator *shared() {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
         for (auto [name, formula] : {std::pair{"normcdf", R"(normdist(\x,\y,\z,1))"},
-                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}}) {
+                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
         registerMathFunctions(c);
@@ -62,7 +66,8 @@ static Calculator *shared() {
 }
 
 struct FactorWork {
-    std::vector<mpz_class> pending, found;
+    std::vector<mpz_class> pending;
+    std::map<mpz_class, unsigned long> found;
     mpz_class x = 2, y = 2, seed = 1;
 };
 
@@ -77,6 +82,8 @@ struct QalcRequest {
     Calculator *active = nullptr;
     std::chrono::steady_clock::time_point deadline;
     const QalcValue *previous = nullptr;
+    const QalcValue *formatted = nullptr;
+    std::string percent_start;
     std::vector<std::pair<std::string, const QalcValue *>> bindings;
 };
 
@@ -90,6 +97,15 @@ void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *
 }
 
 void qalc_request_resume(QalcRequest *request, const QalcValue *previous) { request->previous = previous; }
+
+void qalc_request_format(QalcRequest *request, const QalcValue *value) { request->formatted = value; }
+
+void qalc_request_percent_start(QalcRequest *request, const char *expression) { request->percent_start = expression; }
+
+int qalc_request_cancelled(QalcRequest *request) {
+    std::lock_guard lock(request->mutex);
+    return request->cancelled;
+}
 
 void qalc_cancel(QalcRequest *request) {
     std::lock_guard lock(request->mutex);
@@ -295,6 +311,27 @@ static mpz_srcptr integer(const Number &n) {
     return mpq_numref(n.internalRational());
 }
 
+int qalc_lock_instance(int descriptor) {
+    while (true) {
+        struct flock lock{};
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        if (fcntl(descriptor, F_SETLK, &lock) == 0) return 0;
+        if (errno == EINTR) continue;
+        if (errno != EACCES && errno != EAGAIN) return -1;
+        if (fcntl(descriptor, F_GETLK, &lock) != 0) return -1;
+        if (lock.l_type != F_UNLCK) return lock.l_pid;
+    }
+}
+
+char *qalc_decimal_hex(const char *digits) {
+    mpz_class value;
+    if (value.set_str(digits, 10) != 0) return nullptr;
+    mpz_class magnitude = abs(value);
+    const auto hex = (value < 0 ? "-0x" : "0x") + magnitude.get_str(16);
+    return strdup(hex.c_str());
+}
+
 static Number number(const mpz_class &n) {
     Number result;
     result.setInternal(n.get_mpz_t());
@@ -323,24 +360,26 @@ static bool prime(mpz_srcptr n) {
 
 static void factorInteger(Calculator *c, FactorWork &work,
                           std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) {
-    while (!work.pending.empty() && !c->aborted() && std::chrono::steady_clock::now() < deadline) {
+    auto running = [&] { return !c->aborted() && std::chrono::steady_clock::now() < deadline; };
+    while (!work.pending.empty() && running()) {
         auto &remaining = work.pending.back();
         if (work.x == 2 && work.y == 2 && work.seed == 1) {
-            for (unsigned long p = 2; p < 1000 && remaining > 1; ++p) {
-                while (mpz_divisible_ui_p(remaining.get_mpz_t(), p)) {
-                    work.found.emplace_back(p);
-                    remaining /= p;
-                }
+            for (unsigned long p = 2; p < 1000 && remaining > 1 && running(); ++p) {
+                if (!mpz_divisible_ui_p(remaining.get_mpz_t(), p)) continue;
+                const mpz_class divisor(p);
+                const auto count = mpz_remove(remaining.get_mpz_t(), remaining.get_mpz_t(), divisor.get_mpz_t());
+                work.found[divisor] += count;
             }
+            if (!running()) return;
             if (remaining == 1 || prime(remaining.get_mpz_t())) {
-                if (remaining > 1) work.found.push_back(remaining);
+                if (remaining > 1) ++work.found[remaining];
                 work.pending.pop_back();
                 continue;
             }
             if (mpz_perfect_power_p(remaining.get_mpz_t())) {
                 mpz_class root;
                 const auto bits = mpz_sizeinbase(remaining.get_mpz_t(), 2);
-                for (unsigned long exponent = 2; exponent < bits && !c->aborted(); ++exponent) {
+                for (unsigned long exponent = 2; exponent < bits && running(); ++exponent) {
                     if (!mpz_root(root.get_mpz_t(), remaining.get_mpz_t(), exponent)) continue;
                     work.pending.pop_back();
                     work.pending.insert(work.pending.end(), exponent, root);
@@ -359,6 +398,7 @@ static void factorInteger(Calculator *c, FactorWork &work,
         const mpz_class previous_x = work.x, previous_y = work.y;
         mpz_class gcd, product = 1;
         for (int i = 0; i < 128; ++i) {
+            if (!running()) return;
             step();
             product *= work.x - work.y;
             product %= remaining;
@@ -371,7 +411,8 @@ static void factorInteger(Calculator *c, FactorWork &work,
                 step();
                 const mpz_class difference = work.x - work.y;
                 mpz_gcd(gcd.get_mpz_t(), difference.get_mpz_t(), remaining.get_mpz_t());
-            } while (gcd == 1);
+            } while (gcd == 1 && running());
+            if (!running()) return;
         }
         if (gcd == 1) continue;
         work.x = work.y = 2;
@@ -382,13 +423,11 @@ static void factorInteger(Calculator *c, FactorWork &work,
     }
 }
 
-static MathStructure factorProduct(const std::vector<mpz_class> &factors, bool negative) {
-    std::map<mpz_class, int> powers;
-    for (const auto &factor : factors) ++powers[factor];
+static MathStructure factorProduct(const std::map<mpz_class, unsigned long> &powers, bool negative) {
     MathStructure result;
     for (const auto &[factor, exponent] : powers) {
         MathStructure term(number(factor));
-        if (exponent > 1) term.raise(exponent);
+        if (exponent > 1) term.raise(MathStructure(number(mpz_class(exponent))));
         if (result.isZero()) result = term;
         else result.multiply(term, true);
     }
@@ -529,10 +568,8 @@ static bool divisorFunction(const MathStructure &input, int operation, MathStruc
     work.pending.push_back(n);
     factorInteger(shared(), work, std::chrono::steady_clock::now() + std::chrono::milliseconds(200));
     if (!work.pending.empty()) return false;
-    std::map<mpz_class, unsigned long> multiplicities;
-    for (const auto &prime : work.found) ++multiplicities[prime];
     mpz_class value = operation == 2 ? n : mpz_class(1);
-    for (const auto &[prime, exponent] : multiplicities) {
+    for (const auto &[prime, exponent] : work.found) {
         if (operation == 2) value = (value / prime) * (prime - 1);
         else if (operation == 1) {
             mpz_class power;
@@ -878,6 +915,8 @@ static bool sharedUnit(const MathStructure &m, const MathStructure *&unit) {
     return true;
 }
 
+static constexpr std::array angleFunctions{FUNCTION_ID_ASIN, FUNCTION_ID_ACOS, FUNCTION_ID_ATAN, FUNCTION_ID_ARG, FUNCTION_ID_ATAN2};
+
 static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOptions &eo) {
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
@@ -910,6 +949,12 @@ static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOpti
             return true;
         }
     }
+    if (isCall(m, FUNCTION_ID_CIS) && m.size() == 1 &&
+        eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !hasUnit(m[0])) {
+        m[0].multiply(MathStructure(c->getDegUnit()));
+        m.childUpdated(1);
+        return true;
+    }
     if (isCall(m, FUNCTION_ID_ATAN2) && m.size() == 2) {
         auto x = evaluated(m[1], eo), y = evaluated(m[0], eo);
         if (x.representsReal() && y.representsReal() && !(x.isZero() && y.isZero())) {
@@ -917,14 +962,16 @@ static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOpti
             x.add(y);
             MathStructure arg(c->getFunctionById(FUNCTION_ID_ARG), &x, nullptr);
             auto radians = eo;
-            radians.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+            if (eo.parse_options.angle_unit != ANGLE_UNIT_DEGREES)
+                radians.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
             MathStructure angle = evaluated(arg, radians);
             if (angle.containsType(STRUCT_FUNCTION)) {
                 radians.approximation = APPROXIMATION_APPROXIMATE;
                 angle = evaluated(arg, radians);
             }
             if (angle.representsReal() && !hasUnit(angle)) {
-                angle.multiply(MathStructure(c->getRadUnit()));
+                if (eo.parse_options.angle_unit != ANGLE_UNIT_DEGREES)
+                    angle.multiply(MathStructure(c->getRadUnit()));
                 m.set(angle);
                 return true;
             }
@@ -991,6 +1038,7 @@ static double sample(const MathStructure &expression, const MathStructure &varia
     eo.approximation = APPROXIMATION_APPROXIMATE;
     eo.allow_complex = false;
     value.eval(eo);
+    if (hasUnit(value) && value.replace(MathStructure(CALCULATOR->getRadUnit()), MathStructure(1))) value.eval(eo);
     if (!value.isNumber() || !value.number().isReal() || value.isInfinity()) return std::nan("");
     return value.number().floatValue();
 }
@@ -1149,28 +1197,35 @@ static bool numericIntegral(Calculator *c, const MathStructure &call, const Eval
     return true;
 }
 
-static std::string plot(Calculator *c, const MathStructure &parsed, const PrintOptions &po, const EvaluationOptions &eo) {
+static std::string plot(Calculator *c, const MathStructure &parsed, const EvaluationOptions &eo,
+                        bool &out_of_range, bool &dropped) {
     if (parsed.isUndefined() || (parsed.isVector() && !parsed.size())) return {};
     const MathStructure x(c->getActiveVariable("x"));
     std::string json = "[\"plot\"";
     for (size_t i = 0; i < (parsed.isVector() ? parsed.size() : 1) && !c->aborted(); ++i) {
-        const auto &expression = parsed.isVector() ? parsed[i] : parsed;
+        auto expression = parsed.isVector() ? parsed[i] : parsed;
+        normalizeCalls(c, expression, eo);
+        const auto start = json.size();
+        bool too_large = false;
         auto value = [&](double t) { return sample(expression, x, t, eo); };
         bool connected = false, has_curve = false;
         json += ",[";
-        quote(json, expression.print(po));
+        quote(json, std::to_string(i));
         auto append = [&](double x, double y) {
+            if (std::abs(y) > 1e10) too_large = true;
             if (!std::isfinite(y) || std::abs(y) > 1e10) { connected = false; return; }
             if (!connected) json += ",null";
             else has_curve = true;
-            json += ",[" + std::to_string(x) + "," + std::to_string(y) + "]";
+            char point[96];
+            std::snprintf(point, sizeof(point), ",[%.17g,%.17g]", x, y);
+            json += point;
             connected = true;
         };
         std::function<void(double, double, double, double, int)> refine;
         refine = [&](double a, double fa, double b, double fb, int depth) {
             if (c->aborted()) return;
             const double mid = (a + b) / 2, fm = value(mid);
-            const double scale = std::max({1.0, std::abs(fa), std::abs(fb), std::abs(fm)});
+            const double scale = std::max({1e-300, std::abs(fa), std::abs(fb), std::abs(fm)});
             const bool finite = std::isfinite(fa) && std::isfinite(fb) && std::isfinite(fm);
             const auto error = std::abs(fm - (fa + fb) / 2);
             if (depth > 0 && (!finite || error > 0.004 * scale)) {
@@ -1191,9 +1246,15 @@ static std::string plot(Calculator *c, const MathStructure &parsed, const PrintO
             a = b;
             fa = fb;
         }
-        if (!has_curve) return {};
+        if (!has_curve) {
+            json.resize(start);
+            out_of_range |= too_large;
+            dropped = true;
+            continue;
+        }
         json += ']';
     }
+    if (json == "[\"plot\"") return {};
     json += ']';
     return json;
 }
@@ -1268,15 +1329,72 @@ static bool invalidXOR(const MathStructure &parsed, const EvaluationOptions &eo)
     return false;
 }
 
-static bool roundsToZero(const MathStructure &value, const Number &half_step) {
-    if (value.isNumber()) {
-        Number magnitude(value.number());
-        return !magnitude.isZero() && magnitude.abs() && magnitude.isLessThanOrEqualTo(half_step);
+static PrintOptions decimalOptions(const Number &part, PrintOptions options) {
+    Number magnitude(part);
+    const auto places = options.max_decimals;
+    if (!part.isZero() && magnitude.abs() && magnitude.isLessThanOrEqualTo(Number(1, 2, -places))) {
+        options.max_decimals = std::max(0, places - 1);
+        options.min_exp = EXP_PURE;
+    } else if (part.isRational() && !part.isInteger()) {
+        auto repeating = options;
+        repeating.use_max_decimals = false;
+        repeating.is_approximate = nullptr;
+        const auto decimal = part.print(repeating);
+        const auto point = decimal.find('.');
+        const auto repeat = decimal.find("¯");
+        if (point != std::string::npos && repeat != std::string::npos && point < repeat &&
+            decimal.size() - point - 1 - strlen("¯") <= static_cast<size_t>(places))
+            options.use_max_decimals = false;
     }
-    for (size_t i = 0; i < value.size(); ++i) {
-        if (roundsToZero(value[i], half_step)) return true;
+    return options;
+}
+
+static std::string decimalVector(const MathStructure &m, const PrintOptions &po, std::string &json) {
+    if (m.isVector()) {
+        std::string text = "[";
+        json += "[\"[\"";
+        const bool matrix = m.size() && m[0].isVector();
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (i) text += matrix ? "; " : "  ";
+            json += ',';
+            auto cell = decimalVector(m[i], po, json);
+            text += matrix && m[i].isVector() ? cell.substr(1, cell.size() - 2) : cell;
+        }
+        json += ']';
+        return text + ']';
     }
-    return false;
+    if (!m.isNumber()) {
+        write(json, m, po);
+        return m.print(po);
+    }
+    auto number = [&](const Number &n) {
+        auto text = n.print(decimalOptions(n, po));
+        json += "[\"n\",";
+        quote(json, text);
+        json += ']';
+        return text;
+    };
+    if (!m.number().isComplex()) return number(m.number());
+    const auto real = m.number().realPart();
+    auto imaginary = m.number().imaginaryPart();
+    const bool negative = imaginary.isNegative();
+    imaginary.abs();
+    std::string text;
+    if (!real.isZero()) {
+        json += "[\"+\",";
+        text = number(real) + (negative ? " − " : " + ");
+    } else if (negative) text = "−";
+    if (negative) json += "[\"-\",";
+    if (imaginary.isOne()) {
+        json += "[\"v\",\"i\"]";
+    } else {
+        json += "[\"*\",";
+        text += number(imaginary);
+        json += ",[\"v\",\"i\"]]";
+    }
+    if (negative) json += ']';
+    if (!real.isZero()) json += ']';
+    return text + "i";
 }
 
 static const MathStructure *roundingCall(const MathStructure &term, const MathStructure &variable) {
@@ -1373,6 +1491,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (message) *message = strdup(reason.c_str());
         return nullptr;
     };
+    if (!definitionsLoaded) return fail("Sangi's math data is missing. Reinstall Sangi.");
     c->clearMessages();
     const bool complex_roots = form & 512;
     const bool plotting = form & 1024;
@@ -1384,6 +1503,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
     const bool validate_xor = form & 8192;
+    const bool check_xor = form & 16384;
     form &= 15;
 
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
@@ -1413,16 +1533,41 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     MathStructure parsed, target;
     target.setUndefined();
     c->beginTemporaryStopMessages();
-    c->parse(&parsed, from, eo.parse_options);
+    if (request.formatted) parsed = request.formatted->exact;
+    else if (plotting) {
+        parsed.clearVector();
+        size_t start = 0;
+        do {
+            const auto end = from.find('\x1e', start);
+            parsed.addChild(c->parse(from.substr(start, end - start), eo.parse_options));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        } while (start < from.size());
+    } else c->parse(&parsed, from, eo.parse_options);
+    if (!request.percent_start.empty() && evaluated(c->parse(request.percent_start, eo.parse_options), eo).isZero()) {
+        c->endTemporaryStopMessages(false);
+        return fail("Percent change needs a nonzero starting value");
+    }
+    if (validate_xor && invalidXOR(parsed, eo)) {
+        c->endTemporaryStopMessages(false);
+        return c->aborted() ? nullptr : fail("XOR needs whole numbers");
+    }
+    if (check_xor) {
+        c->endTemporaryStopMessages(false);
+        *flags = 0;
+        return nullptr;
+    }
+    if (validate_xor && units.find(" xor ") != std::string::npos && invalidXOR(c->parse(units, eo.parse_options), eo)) {
+        c->endTemporaryStopMessages(false);
+        return c->aborted() ? nullptr : fail("XOR needs whole numbers");
+    }
     if (plotting) {
-        if (validate_xor && invalidXOR(parsed, eo)) {
-            c->endTemporaryStopMessages(false);
-            return c->aborted() ? nullptr : fail("XOR needs whole numbers");
-        }
-        const auto graph = plot(c, parsed, po, eo);
+        bool out_of_range = false, dropped = false;
+        const auto graph = plot(c, parsed, eo, out_of_range, dropped);
         c->endTemporaryStopMessages(false);
         if (c->aborted()) return nullptr;
-        if (graph.empty()) return fail("Couldn't plot a real-valued curve");
+        if (graph.empty()) return fail(out_of_range ? "Values too large to plot" : "Couldn't plot a real-valued curve");
+        if (dropped && note) *note = strdup(out_of_range ? "Some values are too large to plot" : "Some curves could not be plotted");
         if (tree) *tree = strdup(graph.c_str());
         *flags = 0;
         return strdup("Plot");
@@ -1444,7 +1589,15 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     MathStructure prepared(parsed), result;
     const bool undefined = indeterminate(parsed, eo);
     const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
-    bool changed = !undefined && normalizeCalls(c, prepared, eo);
+    bool changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo));
+    if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
+        std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
+        const auto target = c->getActiveUnit(units);
+        if (target && target->baseUnit() == c->getRadUnit()->baseUnit()) {
+            prepared.multiply(MathStructure(c->getDegUnit()));
+            changed = true;
+        }
+    }
     const bool zero_modulus = (isCall(prepared, FUNCTION_ID_MOD) || isCall(prepared, FUNCTION_ID_REM)) &&
         prepared.size() == 2 && evaluated(prepared[1], eo).isZero();
     const bool kept_modular = !undefined && units.empty() && modular(c, prepared, eo, result);
@@ -1567,21 +1720,37 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 bounds.max_decimals = max_decimals;
                 bounds.is_approximate = &rounded;
             }
-            const auto low = lower.print(bounds), high = upper.print(bounds);
-            const auto interval = low + (closedLower ? " ≤ " : " < ") + solve_variable
-                + (closedUpper ? " ≤ " : " < ") + high;
+            auto exactBounds = [&](const Number &bound) {
+                auto options = bounds;
+                rounded = false;
+                if (form == 1) {
+                    auto repeating = options;
+                    repeating.use_max_decimals = false;
+                    const auto text = bound.print(repeating);
+                    const auto point = text.find('.');
+                    if (!rounded && point != std::string::npos && text.find("¯") != std::string::npos &&
+                        text.size() - point - 1 - strlen("¯") <= static_cast<size_t>(max_decimals))
+                        return repeating;
+                    rounded = false;
+                    bound.print(options);
+                }
+                return rounded ? po : options;
+            };
+            const auto lowOptions = exactBounds(lower), highOptions = exactBounds(upper);
+            const auto interval = lower.print(lowOptions) + (closedLower ? " ≤ " : " < ") + solve_variable
+                + (closedUpper ? " ≤ " : " < ") + upper.print(highOptions);
             if (tree) {
                 std::string json = "[\"interval\",";
                 quote(json, solve_variable);
                 json += ',';
-                write(json, MathStructure(lower), bounds);
+                write(json, MathStructure(lower), lowOptions);
                 json += ',';
-                write(json, MathStructure(upper), bounds);
+                write(json, MathStructure(upper), highOptions);
                 json += closedLower ? ",true" : ",false";
                 json += closedUpper ? ",true]" : ",false]";
                 *tree = strdup(json.c_str());
             }
-            *flags = (lower.isInteger() && upper.isInteger() ? 0 : 128) | (rounded ? 1 : 0);
+            *flags = lower.isInteger() && upper.isInteger() ? 0 : 128;
             return strdup(interval.c_str());
         }
         if (!complex_roots && (isCall(parsed[0][0], FUNCTION_ID_SIN) || isCall(parsed[0][0], FUNCTION_ID_COS))) {
@@ -1656,7 +1825,6 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     }
     if (auto error = domainFailure(result); !error.empty()) return fail(error);
     if (isCall(parsed, FUNCTION_ID_LIMIT) && result.containsUnknowns()) return fail("Couldn't find this limit");
-    constexpr std::array angleFunctions{FUNCTION_ID_ASIN, FUNCTION_ID_ACOS, FUNCTION_ID_ATAN, FUNCTION_ID_ARG, FUNCTION_ID_ATAN2};
     const bool default_angle = !hasUnit(parsed) && std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) {
         return parsed.containsFunction(c->getFunctionById(id));
     });
@@ -1784,13 +1952,13 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (factor || form == 4) {
         if (original_integer) {
             factored = true;
-            if ((!canonical || !typed_factors || form == 4) && !result.isZero() &&
+            if ((!canonical || form == 4) && !result.isZero() &&
                 !result.isOne() && !result.isMinusOne()) {
                 const mpz_class original(integer(result.number()));
                 auto work = previous && previous->factors && previous->exact.equals(exact)
                     ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
                 if (work->pending.empty()) work->pending.emplace_back(abs(original));
-                factorInteger(c, *work);
+                factorInteger(c, *work, request.deadline);
                 if (!work->pending.empty()) {
                     mpz_class rest = 1;
                     for (const auto &n : work->pending) rest *= n;
@@ -1798,12 +1966,10 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                     if (value) *value = new QalcValue{exact, work};
                     *flags = 8 | 256;
                     if (work->found.empty()) return nullptr;
-                    std::map<mpz_class, int> powers;
-                    for (const auto &n : work->found) ++powers[n];
                     std::string partial = original < 0 ? "−" : "";
                     std::string json = "[\"*\"";
                     bool first = true;
-                    for (const auto &[n, exponent] : powers) {
+                    for (const auto &[n, exponent] : work->found) {
                         if (!first) partial += " ⋅ ";
                         partial += n.get_str();
                         if (exponent > 1) partial += "^" + std::to_string(exponent);
@@ -1844,7 +2010,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     }
     if (expand) result.expand(eo, false);
     if (c->aborted()) return nullptr;
-    int result_flags = !boolean && ((original_integer && (!factor || typed_factors || form == 4))
+    int result_flags = !boolean && (original_integer
         || (result.isInteger() && !result.isApproximate())) ? 2 : 0;
     if (hasUnit(result)) result_flags |= 16;
     if (real) result_flags |= 32;
@@ -1980,23 +2146,10 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             result.eval(eo);
         }
         po.base = BASE_DECIMAL;
-        const bool scientific = roundsToZero(result, Number(1, 2, -max_decimals));
-        po.max_decimals = scientific ? std::max(0, max_decimals - 1) : max_decimals;
-        if (scientific) po.min_exp = EXP_PURE;
+        po.max_decimals = max_decimals;
         po.number_fraction_format = FRACTION_DECIMAL;
         po.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
-        // Keep a repeating period when it fits within the requested places.
-        if (!scientific && result.isNumber() && result.number().isRational() && !result.isInteger()) {
-            PrintOptions repeating = po;
-            repeating.use_max_decimals = false;
-            const std::string decimal = result.number().print(repeating);
-            const auto point = decimal.find('.');
-            const auto repeat = decimal.find("¯");
-            if (point != std::string::npos && repeat != std::string::npos && point < repeat
-                && decimal.size() - point - 1 - strlen("¯") <= static_cast<size_t>(max_decimals)) {
-                po.use_max_decimals = false;
-            }
-        }
+        if (result.isNumber() && !result.number().isComplex()) po = decimalOptions(result.number(), po);
     } else if (form == 2 || form == 3) {
         po.base = form == 2 ? BASE_HEXADECIMAL : BASE_BINARY;
         po.base_display = BASE_DISPLAY_NORMAL;   // 0x168, 1 0110 1000
@@ -2024,6 +2177,32 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         po.min_exp = EXP_PURE;
         po.show_ending_zeroes = true;
     }
+    if (exactInteger(result) && po.base >= 2 && po.base <= 36 && form != 5) {
+        const auto n = integer(result.number());
+        const auto size = mpz_sizeinbase(n, po.base);
+        if (size > 2'000'001) return fail("Answer has too many digits to format");
+        if (size > (po.base == BASE_DECIMAL ? 1'000'000 : 100'000)) {
+            std::string digits = mpz_class(n).get_str(po.base == 16 ? -16 : po.base);
+            const bool negative = digits.front() == '-';
+            if (negative) digits.erase(0, 1);
+            if (form == 2) digits = "0x" + digits;
+            if (form == 3) digits = "0b" + digits;
+            if (negative) digits = "−" + digits;
+            if (form == 8 || (form == 0 && po.base != BASE_DECIMAL)) digits = markedBase(digits, po.base);
+            if (tree) {
+                std::string json = po.base == BASE_DECIMAL ? "[\"n\"," : "[\"x\",";
+                quote(json, digits);
+                *tree = strdup((json + "]").c_str());
+            }
+            if (decimal_digits && form == 0)
+                *decimal_digits = static_cast<int>(mpz_class(n).get_str().size() - negative);
+            if (value) *value = new QalcValue{exact, nullptr};
+            *flags = result_flags;
+            return strdup(digits.c_str());
+        }
+    }
+    if (result.isNumber() && result.isApproximate() && result.number().isReal() && !result.isInfinity())
+        result_flags |= 128;
     bool approx = false;
     po.is_approximate = &approx;
     const int precision = c->getPrecision();
@@ -2035,7 +2214,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
-    std::string answer = boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
+    std::string componentTree;
+    const bool decimalComponents = form == 1 && solve_variable.empty() &&
+        (result.isVector() || (result.isNumber() && result.number().isComplex()));
+    std::string answer = decimalComponents ? decimalVector(result, po, componentTree)
+        : boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()
         && answer.find('E') == std::string::npos) answer += "E0";
@@ -2073,6 +2256,18 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (isCall(parsed, FUNCTION_ID_LIMIT)) warning.clear();
     if (!sanity_warning.empty()) warning = sanity_warning;
     if (warning.empty() && composite_modulus) warning = "Composite modulus";
+    if (warning.empty() && result.isApproximate() && !request.formatted) {
+        for (size_t i = 1; i + 1 < from.size(); ++i) {
+            if ((from[i] != 'e' && from[i] != 'E') || from[i - 1] < '0' || from[i - 1] > '9') continue;
+            const char *digits = from.c_str() + i + 1;
+            if (*digits == '-' || *digits == '+') ++digits;
+            else if (std::strncmp(digits, "−", strlen("−")) == 0) digits += strlen("−");
+            if (std::strtoul(digits, nullptr, 10) >= 1'000'000) {
+                warning = "Result lost precision at the calculation limit";
+                break;
+            }
+        }
+    }
     if (approx || result.isApproximate()) result_flags |= 1;
     std::string json;
     if (tree) {
@@ -2095,6 +2290,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 write(json, root, po);
             }
             json += ']';
+        } else if (decimalComponents) {
+            json = std::move(componentTree);
         } else if (boolean || base_mark || form == 5 && result.isNumber()) {
             json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
@@ -2124,15 +2321,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
-char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
-                char **tree, char **message, char **note, QalcValue **value) {
-    *flags = 8;
-    if (tree) *tree = nullptr;
-    if (message) *message = nullptr;
-    if (note) *note = nullptr;
-    if (value) *value = nullptr;
-    if (decimal_digits) *decimal_digits = 0;
-
+static char *runEvaluation(QalcRequest *request, const char *expression, int form, int max_decimals,
+                           int *flags, int *decimal_digits, char **tree, char **message, char **note, QalcValue **value) {
     Calculator *c = shared();
     {
         std::lock_guard lock(request->mutex);
@@ -2142,7 +2332,7 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_
         request->active = c;
     }
     std::vector<Variable *> temporary;
-    bool approximate_binding = false;
+    bool approximate_binding = request->formatted && request->formatted->exact.isApproximate();
     for (const auto &[name, bound] : request->bindings) {
         temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false));
         approximate_binding |= bound->exact.isApproximate();
@@ -2161,5 +2351,42 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_
         // An interrupted library operation may leave a temporary message scope open.
         while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
     }
+    return answer;
+}
+
+char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
+                char **tree, char **message, char **note, QalcValue **value) {
+    *flags = 8;
+    if (tree) *tree = nullptr;
+    if (message) *message = nullptr;
+    if (note) *note = nullptr;
+    if (value) *value = nullptr;
+    if (decimal_digits) *decimal_digits = 0;
+
+    // libqalculate recurses while parsing. The dispatch worker's default stack is too small.
+    // Join before releasing the request, bindings and output pointers or starting another calculation.
+    char *answer = nullptr;
+    std::function<void()> work = [&] {
+        answer = runEvaluation(request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value);
+    };
+    pthread_attr_t attributes;
+    pthread_t thread;
+    int error = pthread_attr_init(&attributes);
+    if (error == 0) {
+        error = pthread_attr_setstacksize(&attributes, size_t(512) << 20);
+        if (error == 0) {
+            error = pthread_create(&thread, &attributes, [](void *body) -> void * {
+                (*static_cast<std::function<void()> *>(body))();
+                return nullptr;
+            }, &work);
+        }
+        pthread_attr_destroy(&attributes);
+    }
+    if (error != 0) {
+        *flags = 4;
+        if (message) *message = strdup("Couldn't start the calculator");
+        return nullptr;
+    }
+    pthread_join(thread, nullptr);
     return answer;
 }

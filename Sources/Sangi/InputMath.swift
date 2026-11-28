@@ -7,6 +7,7 @@ struct InputMath: View {
     var logReading: String?
     var variables: Set<String> = []
     var wave: NSRange?
+    var waveVisible = true
     var compact = false
     var caretIsXOR = false
 
@@ -21,6 +22,7 @@ struct InputMath: View {
                     .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                         Wave().stroke(Theme.red, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                             .frame(height: 4)
+                            .opacity(waveVisible ? 1 : 0)
                             .alignmentGuide(.firstTextBaseline) { $0[.top] - 4 }
                     }
                 render(makeSyntax(String(source[range.upperBound...])))
@@ -91,8 +93,8 @@ struct SpokenLabel: View {
     ]
 
     init(_ source: String, logReading: String? = nil, variables: Set<String> = [], caretIsXOR: Bool = false) {
-        guard source.utf16.count <= 512 else { nodes = [.text(source)]; normalized = false; return }
-        let read = Reading.numbers(source, display: true).0
+        guard source.utf16.count <= Reading.previewLimit else { nodes = [.text(source)]; normalized = false; return }
+        let read = Reading.numbers(Reading.normalizedCharacters(source), display: true).0
         func tokens(in text: Substring) -> [String] {
             text.matches(of: Reading.token).map { caretIsXOR && $0.0 == "^" ? "xor" : String($0.0) }
         }

@@ -6,54 +6,58 @@ struct BarView: View {
     @FocusState private var focused: Bool
     @State private var answerSize = CGSize.zero
     @State private var fieldWidth: CGFloat = 0
-    @State private var previewWidth: CGFloat = 0
+    @State private var previewFits = false
+    @State private var inputHeight: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let suggestions = model.suggestions
         let hint = model.argumentHint
-        let showResult = !model.isUnfinished
+        let shown = model.shown
+        let isLong = shown.summary == nil && (answerSize.width > 380 || answerSize.height > longHeight)
         VStack(alignment: .leading, spacing: 0) {
-            inputRow(showResult: showResult && !model.helpIsOpen)
+            inputRow(shown, isLong: isLong)
             if model.helpIsOpen {
                 HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
             } else {
-                if showResult {
-                    if let curves = model.plot {
+                if shown.showsResult {
+                    if let curves = shown.plot {
                         MathView.Plot(curves: curves, scale: scale)
-                    } else if isLong && !model.shown.answer.isEmpty { longRow }
-                    if let status = model.status { statusLine(status) }
-                    if !model.shown.forms.isEmpty { formsLine }
+                        if let note = shown.plotNote { statusLine(.warning(AttributedString(note))) }
+                    } else if isLong && !shown.answer.isEmpty { longRow(shown) }
+                    if let status = shown.status {
+                        let hidden = model.held != nil || model.status == nil
+                        statusLine(status, fix: shown.fix, canContinue: shown.canContinue, modulus: shown.modulus)
+                            .opacity(hidden ? 0 : 1)
+                            .disabled(hidden)
+                            .allowsHitTesting(!hidden)
+                            .accessibilityHidden(hidden)
+                    }
+                    if !shown.forms.isEmpty { formsLine(shown) }
                 }
-                if !model.variables.isEmpty && suggestions.isEmpty { scopeLine }
-                if Reading.openMatrix(model.input) {
-                    let semicolon = Text(";").font(Theme.mono(hintSize))
-                    let bracket = Text("]").font(Theme.mono(hintSize))
-                    Text("space or comma between entries · \(semicolon) new row · \(bracket) to finish")
-                        .font(.system(size: hintSize))
-                        .foregroundStyle(Theme.ink3)
-                        .frame(minHeight: Theme.hit)
-                        .padding(.leading, Theme.textColumn)
-                        .padding(.bottom, Theme.rowInset)
-                } else if let hint {
-                    argumentHint(hint)
-                } else if !suggestions.isEmpty {
-                    suggestionList(suggestions)
-                } else if model.input.isEmpty || model.leavingEmpty {
-                    recentList
+                if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
+                if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
+                    scopeLine(shown.variables)
+                        .disabled(model.held != nil)
                 }
+                footer(shown.footer)
+                    .disabled(model.held != nil)
+                    .allowsHitTesting(model.held == nil)
+                    .accessibilityHidden(model.held != nil)
             }
         }
         .frame(width: BarController.width)
         .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
+        // Reserve the old paper size through a burst without retaining its old answer after the hold ends.
+        .frame(height: model.reservedCardHeight, alignment: .top)
+        .clipped()
         #if DEBUG
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif
         .background {
-            if showResult, !model.helpIsOpen, !model.shown.answer.isEmpty, model.plot == nil {
-                answerView.hidden().accessibilityHidden(true)
+            if shown.showsResult, !model.helpIsOpen, !shown.answer.isEmpty, shown.plot == nil {
+                answerView(shown).hidden().accessibilityHidden(true)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
             }
         }
@@ -79,6 +83,12 @@ struct BarView: View {
         }
     }
 
+    private struct PreviewFit: Equatable, Sendable {
+        let source: String
+        let held: Bool
+        let fits: Bool
+    }
+
     private struct ExampleRequest: Equatable {
         let expression: String?
         let math: MathOptions
@@ -96,61 +106,58 @@ struct BarView: View {
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
-    /// Wide or tall answers take their own lines under the input.
-    private var isLong: Bool {
-        model.answerTooLarge == nil && (answerSize.width > 380 || answerSize.height > longHeight)
-    }
-
-    private var answerLabel: String {
-        if let summary = model.answerTooLarge { return summary }
-        let value = model.spokenAnswer
-        if answerOwnsRelation { return value }
+    private func answerLabel(_ shown: BarModel.Shown) -> String {
+        if let summary = shown.summary { return summary }
+        let value = model.held == nil ? model.spokenAnswer : (shown.tree?.spoken ?? shown.answer)
+        if answerOwnsRelation(shown) { return value }
         if model.canKeepGoing, let digits = model.partialDigits {
             return "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
         }
-        return model.shown.approximate ? value : "Equals " + value
+        return shown.approximate ? value : "Equals " + value
     }
 
-    private var answerOwnsRelation: Bool {
-        if model.answerTooLarge != nil { return true }
-        if case .solutions = model.shown.tree { return true }
-        if case .interval = model.shown.tree { return true }
+    private func answerOwnsRelation(_ shown: BarModel.Shown) -> Bool {
+        if shown.summary != nil { return true }
+        if case .solutions = shown.tree { return true }
+        if case .interval = shown.tree { return true }
         return false
     }
 
-    private var answerFont: Font { model.shown.form.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
+    private func answerFont(_ shown: BarModel.Shown) -> Font { shown.form.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
 
-    private var answerView: some View {
+    private func answerView(_ shown: BarModel.Shown) -> some View {
         Group {
-            if model.plot != nil { EmptyView() }
-            else if let summary = model.answerTooLarge { Text(summary).font(.system(size: bodySize)) }
-            else if let tree = model.shown.tree { MathView(node: tree, size: Theme.answerSize * scale) }
-            else { Text(model.shown.answer).font(answerFont) }
+            if shown.plot != nil { EmptyView() }
+            else if let summary = shown.summary { Text(summary).font(.system(size: bodySize)) }
+            else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale) }
+            else { Text(shown.answer).font(answerFont(shown)) }
         }
         .foregroundStyle(Theme.ink)
         .fixedSize()
     }
 
     /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
-    private var longRow: some View {
+    private func longRow(_ shown: BarModel.Shown) -> some View {
         HStack(alignment: .top, spacing: Theme.rowGap) {
-            Text(answerOwnsRelation ? "" : model.shown.approximate ? "≈" : "=")
+            Text(answerOwnsRelation(shown) ? "" : shown.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
                 .foregroundStyle(Theme.fnc)
                 .frame(width: Theme.gutterWidth * scale, height: longLine)
                 .accessibilityHidden(true)
             Group {
-                if let text = model.longText ?? (model.shown.tree == nil ? model.shown.answer : nil) {
+                if let text = (model.held == nil ? model.longText : shown.long) ?? (shown.tree == nil ? shown.answer : nil) {
                     ScrollView {
                         Text(text)
-                            .font(answerFont)
+                            .font(answerFont(shown))
                             .lineSpacing(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .scrollIndicators(.never)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ScrollView([.horizontal, .vertical]) { answerView }
+                    ScrollView([.horizontal, .vertical]) { answerView(shown) }
+                        .scrollIndicators(.never)
                         .defaultScrollAnchor(.topLeading)
                         .frame(height: min(max(answerSize.height, longLine), longHeight))
                 }
@@ -158,37 +165,41 @@ struct BarView: View {
             .foregroundStyle(Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(answerLabel)
-            if model.canCopy || model.held != nil { copyButton.frame(height: longLine) }
+            .accessibilityLabel(answerLabel(shown))
+            if shown.hasCopy {
+                copyButton.frame(height: longLine).disabled(model.held != nil).accessibilityHidden(model.held != nil)
+            }
         }
         .padding(.horizontal, Theme.barInset)
         .padding(.bottom, 10)
     }
 
-    private func inputRow(showResult: Bool) -> some View {
-        HStack(spacing: Theme.rowGap) {
+    private func inputRow(_ shown: BarModel.Shown, isLong: Bool) -> some View {
+        let showResult = shown.showsResult && !model.helpIsOpen
+        return HStack(spacing: Theme.rowGap) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
                 .frame(width: Theme.gutterWidth * scale, height: Theme.gutterWidth * scale)
                 .frame(height: Theme.hit * scale)
                 .accessibilityHidden(true)
-            inputField
-            if showResult, model.plot != nil {
-                copyButton
-            } else if showResult && !model.shown.answer.isEmpty && !isLong {
+            inputField(isLong: isLong)
+            if showResult, shown.plot != nil {
+                copyButton.disabled(model.held != nil || !model.canCopyResult)
+                    .accessibilityHidden(model.held != nil)
+            } else if showResult && !shown.answer.isEmpty && !isLong {
                 HStack(spacing: 0) {
-                    if !answerOwnsRelation {
-                        Text(model.shown.approximate ? "≈" : "=")
+                    if !answerOwnsRelation(shown) {
+                        Text(shown.approximate ? "≈" : "=")
                             .font(Theme.math(relationSize))
                             .foregroundStyle(Theme.fnc)
                             .padding(.horizontal, relationSize * Theme.relationSpace)
                     }
-                    answerView
+                    answerView(shown)
                 }
                 .fixedSize()   // the answer never gives way to the text field: = included
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(answerLabel)
-                if model.canCopy || model.held != nil { copyButton }
+                .accessibilityLabel(answerLabel(shown))
+                if shown.hasCopy { copyButton.disabled(model.held != nil).accessibilityHidden(model.held != nil) }
             }
         }
         .frame(minHeight: 46)
@@ -196,34 +207,42 @@ struct BarView: View {
         .padding(.horizontal, Theme.barInset)
     }
 
-    private var inputField: some View {
-        let wave = model.diagnostic?.range
+    private func inputField(isLong: Bool) -> some View {
+        let wave = model.layoutDiagnostic?.range
+        let waveVisible = model.diagnostic?.range != nil
         let ghost = model.ghost
         let rawTail = ghost.isEmpty || wave != nil ? "" : model.completionPrefix
         let source = model.input
         let names = Set(model.variables.map(\.name))
-        let candidate = !source.isEmpty && model.isAppending && !model.isComposing
+        let candidate = !source.isEmpty && source.utf16.count <= Reading.previewLimit && model.isAppending && !model.isComposing
             && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR).hasFormatting)
+        let held = model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
-        let visible = candidate && max(previewWidth, rawWidth) <= fieldWidth && previewWidth > 0
-        return TextField("", text: $model.input, selection: $model.inputSelection)
-            .accessibilityLabel(Reading.openMatrix(source) ? "Expression, open matrix" : wave == nil ? "Expression" : "Expression, error")
-            .textFieldStyle(.plain)
-            .font(Theme.math(inputSize))
-            .foregroundStyle(visible ? Color.clear : Theme.ink2)
-            .tint(Theme.accent)
-            .focused($focused)
-            .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
-            .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
-                if source.isEmpty {
-                    Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+        let visible = candidate && previewFits && rawWidth <= fieldWidth
+        let heldHeight = held && inputHeight > 0 ? inputHeight : nil
+        return ZStack(alignment: .leading) {
+            TextField("", text: $model.input, selection: $model.inputSelection)
+                .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
+                .textFieldStyle(.plain)
+                .font(Theme.math(inputSize))
+                .foregroundStyle(visible ? Color.clear : Theme.ink2)
+                .tint(Theme.accent)
+                .focused($focused)
+                .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
+                .onChange(of: isLong) { model.keepCaretVisible?() }
+                .onChange(of: model.reservedCardHeight != nil) { _, reserved in
+                    if !reserved { model.keepCaretVisible?() }
                 }
-            }
-            .overlay(alignment: .leading) {
-                if candidate {
+                .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                    if source.isEmpty {
+                        Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                    }
+                }
+            if candidate {
+                ViewThatFits(in: heldHeight == nil ? .horizontal : [.horizontal, .vertical]) {
                     HStack(spacing: 0) {
-                        InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading, variables: names, wave: wave, caretIsXOR: model.math.caretIsXOR)
+                        InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading,
+                                  variables: names, wave: wave, waveVisible: waveVisible, caretIsXOR: model.math.caretIsXOR)
                             .foregroundStyle(Theme.ink2)
                         if !rawTail.isEmpty {
                             Text(rawTail).font(Theme.math(inputSize)).foregroundStyle(Theme.ink)
@@ -236,16 +255,49 @@ struct BarView: View {
                         }
                     }
                     .fixedSize()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { previewWidth = $0 }
-                    .opacity(visible ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .frame(minWidth: rawWidth, alignment: .leading)
+                    Color.clear.frame(width: 0, height: 0)
                 }
+                .onGeometryChange(for: PreviewFit.self) { frame in
+                    PreviewFit(source: source, held: held, fits: frame.size.height > 0)
+                } action: { fit in
+                    if fit.source == model.input, fit.held == (model.held != nil) { previewFits = fit.fits }
+                }
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
+        }
+        .frame(height: heldHeight)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if fieldWidth > 0 { model.keepCaretVisible?() }
+            fieldWidth = width
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if model.held == nil { inputHeight = height }
+        }
     }
 
-    private func suggestionList(_ rows: [Suggestion]) -> some View {
-        let selected = model.highlightedSuggestion?.id
+    @ViewBuilder private func footer(_ footer: BarModel.Footer) -> some View {
+        switch footer {
+        case .none: EmptyView()
+        case .matrix:
+            let semicolon = Text(";").font(Theme.mono(hintSize))
+            let bracket = Text("]").font(Theme.mono(hintSize))
+            Text("space or comma between entries · \(semicolon) new row · \(bracket) to finish")
+                .font(.system(size: hintSize))
+                .foregroundStyle(Theme.ink3)
+                .frame(minHeight: Theme.hit)
+                .padding(.leading, Theme.textColumn)
+                .padding(.bottom, Theme.rowInset)
+        case .hint(let hint): argumentHint(hint)
+        case .recent: recentList
+        case let .suggestions(rows, selected, source, answer, acceptsTab):
+            suggestionList(rows, selected: selected, source: source, answer: answer, acceptsTab: acceptsTab)
+        }
+    }
+
+    private func suggestionList(_ rows: [Suggestion], selected: String?, source: String?, answer: Answer?, acceptsTab: Bool) -> some View {
         let firstRecent = rows.first(where: \.isRecent)?.id
         return VStack(alignment: .leading, spacing: 2) {
             Rectangle().fill(Theme.line).frame(height: Theme.hairline)
@@ -265,10 +317,11 @@ struct BarView: View {
                     recentOption(entry, selected: row.id == selected) { model.acceptSuggestion(row) }
                 } else {
                     if row.id != rows.first?.id { suggestionRule }
-                    suggestionOption(row, selected: row.id == selected)
+                    suggestionOption(row, selected: row.id == selected, source: row.id == selected ? source : nil,
+                                     answer: row.id == selected ? answer : nil)
                 }
             }
-            Text(model.isUnfinished ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
+            Text(acceptsTab ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
                 .font(.system(size: hintSize))
                 .foregroundStyle(Theme.ink3)
                 .frame(minHeight: Theme.hit)
@@ -289,10 +342,8 @@ struct BarView: View {
             .accessibilityHidden(true)
     }
 
-    private func suggestionOption(_ row: Suggestion, selected: Bool) -> some View {
-        let answer = selected ? model.exampleAnswer : nil
-        let source: String? = if case .target(let left, _)? = model.targetQuery { left } else { model.exampleExpression }
-        return Button {
+    private func suggestionOption(_ row: Suggestion, selected: Bool, source: String?, answer: Answer?) -> some View {
+        Button {
             model.acceptSuggestion(row)
             focused = true
         } label: {
@@ -333,7 +384,7 @@ struct BarView: View {
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
-            .frame(minHeight: answer == nil ? recentHeight : recentHeight + 18)
+            .frame(minHeight: source == nil ? recentHeight : recentHeight + 18)
             .background(Theme.pick.opacity(selected ? 1 : 0), in: .rect(cornerRadius: Theme.recentRowRadius))
             .contentShape(.rect)
         }
@@ -473,17 +524,24 @@ struct BarView: View {
             focused = true
         } label: {
             HStack(spacing: 16) {
-                ViewThatFits(in: .horizontal) {
+                ViewThatFits {
                     InputMath(source: row.input, size: bodySize, logReading: row.logReading, compact: true)
                     Text(row.input)
                 }
-                    .foregroundStyle(selected ? Theme.ink : Theme.ink3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(selected ? Theme.ink : Theme.ink3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: recentHeight)
+                .clipped()
                 HStack(spacing: bodySize * Theme.relationSpace) {
                     if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
                     ViewThatFits {
                         if let tree = row.tree { MathView(node: tree, size: bodySize, inlineFractions: true).fixedSize() }
-                        Text(MathView.grouped(row.text))
+                        let text = row.text.count > 28 ? row.tree?.exactCopy(.unicode) ?? row.text : row.text
+                        if let summary = BarModel.compactValue(Answer(text: text, tree: row.tree)) {
+                            Text(summary)
+                        } else {
+                            Text(MathView.grouped(row.text))
+                        }
                     }
                 }
                 .foregroundStyle(Theme.ink)
@@ -507,7 +565,7 @@ struct BarView: View {
     }
 
     /// Errors, warnings and slow work, inline: the gutter glyph on the 18 pt line, the words on the 52 pt line.
-    private func statusLine(_ status: Status) -> some View {
+    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, canContinue: Bool = false, modulus: String? = nil) -> some View {
         HStack(spacing: Theme.rowGap) {
             Group {
                 switch status {
@@ -521,10 +579,9 @@ struct BarView: View {
             .frame(width: Theme.gutterWidth * scale, height: Theme.hit * scale)
             .accessibilityHidden(true)
             Group {
-                if model.diagnostic?.fix?.label == "Change to", let mod = InputDiagnostic.modulus(in: model.input) {
+                if let modulus {
                     HStack(spacing: 4) {
-                        let operand = model.input[mod.operand].trimmingCharacters(in: .whitespaces)
-                        InputMath(source: operand, size: bodySize)
+                        InputMath(source: modulus, size: bodySize)
                         Text("isn’t prime")
                     }
                 } else {
@@ -534,7 +591,7 @@ struct BarView: View {
                 .font(.system(size: bodySize))
                 .foregroundStyle(status.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let fix = model.diagnostic?.fix {
+            if let fix {
                 Button {
                     model.applyFix()
                     focused = true
@@ -556,8 +613,8 @@ struct BarView: View {
                 .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
                 .accessibilityLabel("\(fix.label) \(fix.spokenExample)")
                 .accessibilityHint("Command Return")
-            } else if status == .working || model.canKeepGoing {
-                let continuing = model.canKeepGoing
+            } else if status == .working || canContinue {
+                let continuing = status != .working && canContinue
                 let label = continuing ? "Keep going" : "Stop"
                 let key = continuing ? "⌘↩" : "⌘."
                 Button {
@@ -582,10 +639,10 @@ struct BarView: View {
         .padding(.bottom, Theme.rowInset)
     }
 
-    private var scopeLine: some View {
+    private func scopeLine(_ variables: [SessionScope.Definition]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 20) {
-                ForEach(model.variables, id: \.name) { variable in
+                ForEach(variables, id: \.name) { variable in
                     Button {
                         model.insertVariable(variable.name)
                         focused = true
@@ -593,7 +650,11 @@ struct BarView: View {
                         HStack(spacing: bodySize * Theme.relationSpace) {
                             Text(MathView.mathItalic(variable.name)).font(Theme.math(bodySize))
                             Text("=").font(Theme.math(bodySize))
-                            previewValue(variable.answer, size: bodySize)
+                            if let summary = BarModel.compactValue(variable.answer) {
+                                Text(summary).font(Theme.math(bodySize))
+                            } else {
+                                previewValue(variable.answer, size: bodySize)
+                            }
                         }
                         .foregroundStyle(Theme.ink3)
                         .frame(minWidth: Theme.hit, minHeight: Theme.hit)
@@ -605,7 +666,7 @@ struct BarView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, Theme.barInset)
         .padding(.bottom, Theme.rowInset)
@@ -618,13 +679,13 @@ struct BarView: View {
     }
 
     /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
-    private var formsLine: some View {
+    private func formsLine(_ shown: BarModel.Shown) -> some View {
         HStack(spacing: Theme.rowGap) {
             HStack(spacing: 0) {
-                ForEach(model.shown.forms, id: \.self) { form in
-                    let on = form == model.shown.form
+                ForEach(shown.forms, id: \.self) { form in
+                    let on = form == shown.form
                     Button { model.select(form) } label: {
-                        Text(model.title(for: form))
+                        Text(form == .base ? shown.baseTitle ?? form.title : form.title)
                             .font(.system(size: formSize, weight: on ? .medium : .regular))
                             .foregroundStyle(on ? Theme.ink : Theme.ink3)
                             .padding(.vertical, 4)
@@ -635,6 +696,8 @@ struct BarView: View {
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.held != nil)
+                    .accessibilityHidden(model.held != nil)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
@@ -646,30 +709,24 @@ struct BarView: View {
             Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if scale < 1.5 { formNote }
+            if scale < 1.5 { formNote(shown.note) }
         }
         .frame(minHeight: Theme.hit)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, Theme.barInset)
-        .padding(.bottom, scale < 1.5 || model.note == nil ? Theme.rowInset : 4)
+        .padding(.bottom, scale < 1.5 || shown.note == nil ? Theme.rowInset : 4)
         .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
-            if scale >= 1.5, model.note != nil {
-                formNote.padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
+            if scale >= 1.5, shown.note != nil {
+                formNote(shown.note).padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
                     .padding(.bottom, Theme.rowInset)
             }
         }
     }
 
-    @ViewBuilder private var formNote: some View {
-        if let note = model.note {
-            if note == "ln for natural log" {
-                let name = Text("ln").font(Theme.math(hintSize)).foregroundStyle(Theme.fnc)
-                Text("\(name) for natural log").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
-                    .accessibilityLabel("L N for natural log")
-            } else {
-                Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
-                    .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
-            }
+    @ViewBuilder private func formNote(_ note: String?) -> some View {
+        if let note {
+            Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
+                .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
         }
     }
 
@@ -700,7 +757,7 @@ struct BarView: View {
 
     /// The one copy button: just the icon; ⌘C lives in its tooltip. Copied: the icon snaps into a check.
     private var copyButton: some View {
-        let label = model.plot != nil ? "Copy graph as image" : model.canKeepGoing ? "Copy partial answer" : "Copy answer"
+        let label = model.shown.plot != nil ? "Copy graph as image" : model.canKeepGoing ? "Copy partial answer" : "Copy answer"
         return Button { model.copyAnswer() } label: {
             ZStack {
                 if model.copied {

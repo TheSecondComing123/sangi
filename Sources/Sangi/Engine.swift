@@ -49,12 +49,21 @@ final class Engine: Sendable {
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
-                  diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
+                  diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
+                  formatting: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Self.queue.async {
+                    guard qalc_request_cancelled(request.handle) == 0 else {
+                        continuation.resume(returning: Answer(text: "", stopped: true))
+                        return
+                    }
+                    guard expression.utf8.count <= 200_000 else {
+                        continuation.resume(returning: Answer(text: "", isError: true, message: "Input is too large"))
+                        return
+                    }
                     if let name = defining {
                         let message: String? = if ["e", "i", "π", "pi"].contains(name.lowercased()) {
                             "\(name) is a math constant"
@@ -73,14 +82,17 @@ final class Engine: Sendable {
                     var message: UnsafeMutablePointer<CChar>?
                     var note: UnsafeMutablePointer<CChar>?
                     var value: OpaquePointer?
-                    let reading = Reading(expression, hasAns: bindings["ans"] != nil,
-                                          isFunction: { qalc_is_function($0) != 0 },
-                                          arity: { name in
-                                              let count = qalc_function_arity(name)
-                                              return count < -1 ? nil : Int(count)
-                                          }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) })
+                    func read(_ source: String) -> Reading {
+                        Reading(source, hasAns: bindings["ans"] != nil,
+                                isFunction: { qalc_is_function($0) != 0 },
+                                arity: { name in
+                                    let count = qalc_function_arity(name)
+                                    return count < -1 ? nil : Int(count)
+                                }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) })
+                    }
+                    let reading = formatting == nil ? read(expression) : Reading("")
                     let offset: Int
-                    if defining != nil, let diagnosticInput, let equals = diagnosticInput.firstIndex(of: "=") {
+                    if defining != nil, let diagnosticInput, let equals = diagnosticInput.firstIndex(where: { $0 == "=" || $0 == "＝" }) {
                         offset = diagnosticInput[...equals].utf16.count
                     } else { offset = 0 }
                     if let issue = reading.diagnostic, issue.isError {
@@ -100,7 +112,8 @@ final class Engine: Sendable {
                     }
                     var values = bindings
                     if let variable = reading.solveVariable ?? reading.calculusVariable { values.removeValue(forKey: variable) }
-                    let (boundSource, aliases) = Self.bind(reading.expression, values: values, request: request)
+                    let (boundSource, aliases) = Self.bind(formatting == nil ? reading.expression : expression,
+                                                           values: values, request: request)
                     let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
                         | (reading.complex ? 512 : 0)
@@ -108,27 +121,67 @@ final class Engine: Sendable {
                         | (reading.factorField ? 2048 : 0)
                         | (math.degrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
-                    let text = withExtendedLifetime((bindings, resuming)) {
+                    if let formatting { qalc_request_format(request.handle, formatting.handle) }
+                    if let start = reading.percentStart {
+                        let (denominator, _) = Self.bind(start, values: values, request: nil, aliases: aliases)
+                        qalc_request_percent_start(request.handle, denominator)
+                    }
+                    let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         withUnsafeMutablePointer(to: &value) {
                             qalc_eval(request.handle, boundSource, Int32(options), Int32(clamping: math.decimalPlaces), &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
                     }
                     defer { free(text); free(tree); free(message); free(note) }
-                    let engineMessage = message.map { raw in
+                    let engineMessage: String? = message.map { raw -> String in
                         let message = String(cString: raw)
-                        if message.hasPrefix("isn’t a unit at target"), Reading.percentChange(in: expression) != nil {
-                            return "Percent change needs compatible units"
+                        if Reading.percentChange(in: expression) != nil {
+                            if message.hasPrefix("isn’t a unit at target") { return "Percent change needs compatible units" }
+                            if message == "Division by zero" { return "Percent change needs a nonzero starting value" }
                         }
-                        return message.replacing(/\bSangiScope_+\d+\b/) { token in
-                            aliases.first { $0.value == token.0 }?.key ?? String(token.0)
+                        let namesByAlias = Dictionary(uniqueKeysWithValues: aliases.map { ($0.value, $0.key) })
+                        return message.replacing(/\bSangiScope_+\d+\b/) { token -> String in
+                            let alias = String(token.0)
+                            return namesByAlias[alias] ?? alias
                         }
                     }
                     let isError = flags & 4 != 0
-                    let issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    if engineMessage == "XOR needs whole numbers", math.caretIsXOR {
+                        let cuts = Reading.conversions(in: expression)
+                        let body = expression[..<(cuts.first?.lowerBound ?? expression.endIndex)]
+                        let carets = body.matches(of: Reading.token).filter { $0.0 == "^" }
+                        if carets.count <= 12 {
+                            var fixes: [Range<String.Index>] = []
+                            for caret in carets where qalc_request_cancelled(request.handle) == 0 {
+                                var candidate = expression
+                                candidate.replaceSubrange(caret.range, with: "**")
+                                let replacement = read(candidate)
+                                guard replacement.diagnostic?.isError != true else { continue }
+                                let (source, _) = Self.bind(replacement.expression, values: values, request: nil, aliases: aliases)
+                                var check: Int32 = 8
+                                free(qalc_eval(request.handle, source, Int32(options) | 16384, 0, &check, nil, nil, nil, nil, nil))
+                                if check == 0 { fixes.append(caret.range) }
+                            }
+                            let targetCarets = expression[body.endIndex...].matches(of: Reading.token).filter { $0.0 == "^" }
+                            if carets.isEmpty, targetCarets.count == 1, let target = targetCarets.first {
+                                var check: Int32 = 8
+                                free(qalc_eval(request.handle, boundSource, Int32(options) | 16384, 0, &check, nil, nil, nil, nil, nil))
+                                if check == 0 { fixes.append(target.range) }
+                            }
+                            if fixes.count == 1, let range = fixes.first {
+                                issue = InputDiagnostic.issue("XOR needs whole numbers", in: expression, on: range,
+                                                              replacing: range, with: "**").offset(by: offset)
+                            }
+                        }
+                    }
                     let diagnostic = issue?.message ?? engineMessage
                     var node = tree.flatMap { MathNode(json: String(cString: $0)) }
-                    if case .plot(var curves) = node, curves.count == reading.plotLabels.count {
-                        for i in curves.indices { curves[i].label = reading.plotLabels[i] }
+                    if case .plot(var curves) = node {
+                        for i in curves.indices {
+                            if let index = Int(curves[i].label), reading.plotLabels.indices.contains(index) {
+                                curves[i].label = reading.plotLabels[index]
+                            }
+                        }
                         node = .plot(curves)
                     }
                     var answerText = text.map { String(cString: $0) } ?? ""
@@ -140,7 +193,7 @@ final class Engine: Sendable {
                                                           isError: flags & 4 != 0, stopped: flags & 8 != 0,
                                                           message: diagnostic,
                                                           tree: node,
-                                                          typed: reading.form, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
+                                                          typed: reading.form ?? (canonical && reading.factor && flags & 2 != 0 ? .factors : nil), codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
                                                           value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
@@ -155,11 +208,11 @@ final class Engine: Sendable {
         return Task.isCancelled ? Answer(text: "", stopped: true) : answer
     }
 
-    private static func bind(_ expression: String, values: [String: EngineValue], request: Request) -> (String, [String: String]) {
+    private static func bind(_ expression: String, values: [String: EngineValue], request: Request?, aliases existingAliases: [String: String] = [:]) -> (String, [String: String]) {
         guard !values.isEmpty else { return (expression, [:]) }
         var prefix = "SangiScope_"
         while expression.contains(prefix) { prefix += "_" }
-        var aliases: [String: String] = [:]
+        var aliases = existingAliases
         let conversion = Reading.conversions(in: expression).first
         let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         var unitContext = false
@@ -183,7 +236,7 @@ final class Engine: Sendable {
             if let alias = aliases[name] { return alias }
             let alias = prefix + String(aliases.count)
             aliases[name] = alias
-            qalc_request_bind(request.handle, alias, value.handle)
+            if let request { qalc_request_bind(request.handle, alias, value.handle) }
             return alias
         }
         let rewritten = expression.replacing(Reading.token) { match in

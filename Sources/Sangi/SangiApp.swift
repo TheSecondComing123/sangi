@@ -1,3 +1,4 @@
+import CQalc
 import Carbon
 import SwiftUI
 import ServiceManagement
@@ -27,7 +28,20 @@ enum SangiEntry {
             dispatchMain()
         }
         #endif
-        SangiApp.main()
+        // Keep the cache lock even when Application Support is available so a storage failure can't split ownership.
+        let fallback = URL.cachesDirectory.appending(path: "Sangi", directoryHint: .isDirectory)
+        var descriptors: [Int32] = []
+        defer { for descriptor in descriptors { close(descriptor) } }
+        for directory in [fallback, BarModel.supportDirectory] {
+            switch InstanceLock.acquire(in: directory) {
+            case .owned(let descriptor): descriptors.append(descriptor)
+            case .running(let pid):
+                NSRunningApplication(processIdentifier: pid)?.activate()
+                return
+            case .unavailable: break
+            }
+        }
+        if !descriptors.isEmpty { SangiApp.main() }
     }
 
     private static func evaluate(_ expressions: ArraySlice<String>) -> Never {
@@ -49,6 +63,23 @@ enum SangiEntry {
             exit(EXIT_SUCCESS)
         }
         dispatchMain()
+    }
+}
+
+/// The kernel tracks the owner across bundle IDs and releases the lock on exit.
+enum InstanceLock {
+    case owned(Int32), running(pid_t), unavailable
+
+    static func acquire(in directory: URL) -> Self {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch { return .unavailable }
+        let descriptor = open(directory.appending(path: "instance.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return .unavailable }
+        let owner = qalc_lock_instance(descriptor)
+        if owner == 0 { return .owned(descriptor) }
+        close(descriptor)
+        return owner > 0 ? .running(owner) : .unavailable
     }
 }
 
@@ -96,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     init(defaults: UserDefaults, updateLogin: @escaping (Bool) throws -> Bool) {
         self.defaults = defaults
         self.updateLogin = updateLogin
-        showInMenuBar = defaults.object(forKey: "showInMenuBar") as? Bool ?? true
+        showInMenuBar = defaults.object(forKey: "showInMenuBar") == nil || defaults.bool(forKey: "showInMenuBar")
         let saved = defaults.data(forKey: "openShortcut").flatMap { try? JSONDecoder().decode(OpenShortcut.self, from: $0) }
         shortcut = saved.flatMap { $0.canRegister ? $0 : nil } ?? .standard
     }

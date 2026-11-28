@@ -4,7 +4,8 @@ import Foundation
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
-    static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
+    static let previewLimit = 512
+    static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
     static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring?, Substring?)> {
         /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?)?/
@@ -34,8 +35,12 @@ struct Reading: Equatable {
     }
 
     static func assignment(in input: String) -> (name: String, source: String)? {
-        guard let match = input.wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*=(?!=)([\s\S]*)/) else { return nil }
-        return (String(match.1), String(match.2))
+        guard let equals = input.firstIndex(where: { $0 == "=" || $0 == "＝" }) else { return nil }
+        let source = input[input.index(after: equals)...]
+        guard source.first != "=", source.first != "＝",
+              let match = normalizedCharacters(String(input[..<equals])).wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*/) else { return nil }
+        // Keep the right-hand side's original offsets for Engine's diagnostics.
+        return (String(match.1), String(source))
     }
 
     static func isCall(_ input: String, after index: String.Index) -> Bool {
@@ -74,6 +79,7 @@ struct Reading: Equatable {
     var complex = false
     var factorField = false
     var plotLabels: [String] = []
+    var percentStart: String?
 
     static let unitAliases = ["lbs": "lb", "kgs": "kg", "mins": "min", "yrs": "yr",
                               "sec": "s", "secs": "s", "mo": "month", "sqft": "ft^2", "degc": "°C", "degf": "°F"]
@@ -139,6 +145,8 @@ struct Reading: Equatable {
     }
 
     static func openMatrix(_ input: String) -> Bool {
+        guard input.contains("[") || input.contains("［") else { return false }
+        let input = normalizedCharacters(input)
         var depth = 0
         for token in input.matches(of: Self.token) {
             if token.0 == "[" { depth += 1 }
@@ -246,35 +254,112 @@ struct Reading: Equatable {
         return !previous.isLetter && !previous.isNumber && previous != "_" && previous != "."
     }
 
-    // Use the same interpretation for evaluation and the typeset overlay.
-    static func numbers(_ source: String, display: Bool = false) -> (String, InputDiagnostic?) {
-        let protected = source.matches(of: token).filter {
+    private static let lookalikes: [Unicode.Scalar: Unicode.Scalar] = [
+        "∗": "*", "✕": "×", "º": "°", "˚": "°", "—": "−", "٫": "."
+    ]
+
+    // Keep line breaks distinct from digit grouping while drawing pasted math on one line.
+    // Unlike a newline, an en space is safe to insert directly in the field editor.
+    static func singleLine(_ input: String) -> String {
+        guard input.contains(where: \.isNewline) else { return input }
+        var result = ""
+        for character in input {
+            if character.isNewline { result += String(repeating: " ", count: character.utf16.count) }
+            else { result.append(character) }
+        }
+        return result
+    }
+
+    // Use the same reading in the evaluator and the overlay. Keep UTF-16 offsets for
+    // space and operator substitutions. The caller remaps supplementary decimal digits.
+    static func normalizedCharacters(_ input: String) -> String {
+        guard input.utf8.contains(where: { $0 >= 128 || (9...13).contains($0) }) else { return input }
+        var result = ""
+        for scalar in singleLine(input).unicodeScalars {
+            if scalar == " " {
+                result.unicodeScalars.append(scalar)
+            } else if scalar.properties.generalCategory == .format || scalar.properties.isWhitespace {
+                result += String(repeating: " ", count: scalar.utf16.count)
+            } else if let operatorScalar = lookalikes[scalar] {
+                result.unicodeScalars.append(operatorScalar)
+            } else if (0xFF01...0xFF5E).contains(scalar.value), let halfWidth = Unicode.Scalar(scalar.value - 0xFEE0) {
+                result.unicodeScalars.append(halfWidth)
+            } else if scalar.properties.numericType == .decimal, let value = scalar.properties.numericValue {
+                result += String(Int(value))
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
+    private static func compactWhitespace(_ source: String) -> (String, [(end: Int, removed: Int)]) {
+        guard source.utf16.count > previewLimit,
+              source.contains("  ") || source.contains("  ") else { return (source, []) }
+        var result = "", runs: [(end: Int, removed: Int)] = []
+        var offset = 0
+        for match in source.matches(of: token) {
+            let text = match.0
+            let length = text.utf16.count
+            if length > 1, text.allSatisfy(\.isWhitespace) {
+                // Preserve a pasted line break if any of the whitespace came from one.
+                result += text.contains(" ") ? " " : " "
+                offset += 1
+                runs.append((offset, length - 1))
+            } else {
+                result += text
+                offset += length
+            }
+        }
+        return (result, runs)
+    }
+
+    static func numbers(_ source: String, display: Bool = false,
+                        decimalComma: Bool = Locale.current.decimalSeparator == ",") -> (String, InputDiagnostic?) {
+        // An apostrophe can group digits, or delimit quoted text.
+        let source = source.contains("'") || source.contains("’") ? source.replacing(token) { match in
+            guard match.0.first?.isNumber == true else { return String(match.0) }
+            return String(match.0.replacing(/['’]/, with: "_"))
+        } : source
+        let tokens = source.matches(of: token)
+        let protected = tokens.filter {
             $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
         }.map(\.range)
+        let context = separatorContexts(in: source, tokens: tokens)
+        if source.contains(" "),
+           let split = source.matches(of: /(\d)([  ]* [  ]*)(?=\d)/).first(where: {
+               !overlaps($0.range, in: protected)
+           }) {
+            let gap = split.2.indicesRange
+            return (source, .issue("Missing operator", in: source, on: gap, replacing: gap,
+                                   with: " × ", label: "Add an operator", example: "×"))
+        }
         if let exponent = source.matches(of: /\d[eE][+−-]?\d+([_ ]+)\d/).first(where: {
             let separator = $0.1
-            return !protected.contains { $0.overlaps(separator.indicesRange) }
-                && (separator.contains("_") || separatorContext(at: separator.startIndex, in: source) != "[")
+            return !overlaps(separator.indicesRange, in: protected)
+                && (separator.contains("_") || context(separator.startIndex) != "[")
         }) {
             return (source, .issue("Write the exponent without separators", in: source, on: exponent.1.indicesRange))
         }
-        let mixed = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\d.])/).filter { match in
-            startsNumber(match.range.lowerBound, in: source) && !protected.contains { $0.overlaps(match.range) }
-                && separatorContext(at: match.range.lowerBound, in: source) != "["
+        let mixed = source.matches(of: /\b(\d+) +(\d+)\/(\d+)(?![\d.])/).filter { match in
+            startsNumber(match.range.lowerBound, in: source) && !overlaps(match.range, in: protected)
+                && context(match.range.lowerBound) != "["
         }
-        let editable = source.matches(of: /(?:\d+(?:(?:[.,_] *| +)\d+)+|\.\d+(?:[.]\d+)+)/).flatMap { m in
-            guard startsNumber(m.range.lowerBound, in: source), !protected.contains(where: { $0.overlaps(m.range) }) else {
+        let mixedRanges = mixed.map(\.range)
+        let editable = source.matches(of: /(?:\b\d+(?:(?:[.,_] *| +)\d+)+|\.\d+(?:[.]\d+)+)/).flatMap { m in
+            guard startsNumber(m.range.lowerBound, in: source), !overlaps(m.range, in: protected) else {
                 return [Regex<Substring>.Match]()
             }
-            let groups = switch separatorContext(at: m.range.lowerBound, in: source) {
+            let groups = switch context(m.range.lowerBound) {
             case "[": m.0.matches(of: /\d+(?:[._]\d+)+/)
             case "(": m.0.matches(of: /\d+(?:(?:[._] *| +)\d+)+/)
             default: m.0.matches(of: /.+/)
             }
             return groups.filter { group in
-                !mixed.contains(where: { $0.range.overlaps(group.range) }) && group.0.matches(of: /, +/).count < 2
+                !overlaps(group.range, in: mixedRanges) && group.0.matches(of: /, +/).count < 2
             }
         }
+        var decimalEdits: [Range<String.Index>: String] = [:]
         for m in editable {
             let groups = m.0.split(whereSeparator: { ",_ .".contains($0) })
             let marks = m.0.indices.filter {
@@ -288,6 +373,23 @@ struct Reading: Equatable {
             }
             let separators = marks.filter { m.0[$0] != "." }
             guard !separators.isEmpty else { continue }
+            if decimalComma {
+                let commas = separators.filter { m.0[$0] == "," }
+                if let comma = commas.first {
+                    let decimalMarks = (commas + dots).sorted()
+                    if decimalMarks.count > 1 {
+                        let extra = decimalMarks[1]
+                        return (source, .issue("Use a decimal separator once", in: source, on: extra..<source.index(after: extra)))
+                    }
+                    let fraction = m.0[m.0.index(after: comma)...]
+                    let integer = m.0[..<comma].split(whereSeparator: { "_ ".contains($0) })
+                    guard fraction.allSatisfy(\.isNumber), integer.dropFirst().allSatisfy({ $0.count == 3 }) else {
+                        return (source, .issue("Group digits before the decimal separator", in: source, on: m.range))
+                    }
+                    decimalEdits[m.range] = integer.joined() + "." + fraction
+                    continue
+                }
+            }
             // A decimal point terminates the grouped integer part.
             let invalid = separators.filter { mark in
                 (dots.first.map { mark > $0 } ?? false)
@@ -303,60 +405,119 @@ struct Reading: Equatable {
             return (source, .issue("Missing operator", in: source, on: span, replacing: edit, with: " × ", label: "Add an operator", example: "×"))
         }
         var edits: [(Range<String.Index>, String)] = []
-        for m in editable { edits.append((m.range, m.0.filter { !",_ ".contains($0) })) }
+        for m in editable { edits.append((m.range, decimalEdits[m.range] ?? m.0.filter { !",_ ".contains($0) })) }
         if !display {
             for m in mixed { edits.append((m.range, "(\(m.1) + \(m.2)/\(m.3))")) }
         }
-        var result = source
-        for (range, replacement) in edits.sorted(by: { $0.0.lowerBound > $1.0.lowerBound }) {
-            result.replaceSubrange(range, with: replacement)
+        var head = source.startIndex, result = ""
+        for (range, replacement) in edits.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+            result += source[head..<range.lowerBound]
+            result += replacement
+            head = range.upperBound
         }
+        result += source[head...]
         let literal = result.matches(of: token).filter {
             $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
         }.map(\.range)
         result = result.replacing(/(?<left>\d)[ \t]*[xX][ \t]*(?=\d)/) { m in
-            literal.contains(where: { $0.overlaps(m.range) }) ? String(m.0) : "\(m.left) \(display ? "✕" : "×") "
+            overlaps(m.range, in: literal) ? String(m.0) : "\(m.left) \(display ? "✕" : "×") "
         }
-        return (result, nil)
+        return (result.replacingOccurrences(of: " ", with: " "), nil)
     }
 
-    private static func separatorContext(at index: String.Index, in input: String) -> Character? {
-        var stack: [Character?] = []
+    private static func overlaps(_ range: Range<String.Index>, in spans: [Range<String.Index>]) -> Bool {
+        var lower = 0, upper = spans.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if spans[middle].upperBound <= range.lowerBound { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower < spans.count && spans[lower].lowerBound < range.upperBound
+    }
+
+    private static func separatorContexts(in input: String, tokens: [Regex<Substring>.Match]) -> (String.Index) -> Character? {
+        // Bare plot curves use the same comma rules as function arguments.
+        let initial: Character? = input.prefixMatch(of: /\s*plot\s/.ignoresCase()) == nil ? nil : "("
+        var frames = [initial]
+        var changes = [(input.startIndex, initial)]
         var previous: Substring = ""
-        for match in input[..<index].matches(of: token) where !match.0.allSatisfy(\.isWhitespace) {
-            switch match.0 {
-            case "[", "{": stack.append("[")
-            case "(": stack.append(previous.wholeMatch(of: name) == nil ? nil : "(")
-            case ")", "]", "}": _ = stack.popLast()
+        for token in tokens where !token.0.allSatisfy(\.isWhitespace) {
+            switch token.0 {
+            case "[", "{": frames.append("[")
+            case "(": frames.append(previous.wholeMatch(of: name) == nil ? frames.last ?? nil : "(")
+            case ")", "]", "}": if frames.count > 1 { frames.removeLast() }
             default: break
             }
-            previous = match.0
+            let current = frames.last ?? nil
+            if current != (changes.last?.1 ?? nil) { changes.append((token.range.upperBound, current)) }
+            previous = token.0
         }
-        return stack.compactMap { $0 }.last
+        return { index in
+            var lower = 0, upper = changes.count
+            while upper - lower > 1 {
+                let middle = (lower + upper) / 2
+                if changes[middle].0 <= index { lower = middle }
+                else { upper = middle }
+            }
+            return changes[lower].1
+        }
     }
 
     static func isIncompleteNumber(_ source: String) -> Bool {
-        guard let m = source.firstMatch(of: /(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+−-]|E)|0[xXbBoO])\s*$/),
+        guard source.contains(where: { "eExXbBoO".contains($0) }),
+              let m = source.firstMatch(of: /\b(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+−-]|E)|0[xXbBoO])\s*$/),
               startsNumber(m.range.lowerBound, in: source) else { return false }
         return !source.matches(of: token).contains { $0.0.hasPrefix("\"") && $0.range.overlaps(m.range) }
     }
 
     /// While a conversion target is missing, only the left-hand expression is ready to evaluate.
     static func pendingConversionSource(in input: String) -> String? {
-        guard percentChange(in: input) == nil, let last = conversions(in: input).last,
+        guard let end = input.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+        let tail = input[...end]
+        guard tail.last == "→" || tail.hasSuffix("->")
+                || tail.suffix(5).firstMatch(of: /\s(?:to|in|as|into)$/.ignoresCase()) != nil,
+              percentChange(in: input) == nil, let last = conversions(in: input).last,
               input[last.upperBound...].allSatisfy(\.isWhitespace) else { return nil }
-        return String(trimmed(input[..<last.lowerBound]))
+        let head = input[..<last.lowerBound]
+        guard let end = head.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+        return String(head[...end])
     }
 
     private static var expressionVerb: Regex<Substring> {
         /factor(?:s|ize|ise)?|expand|solve|simplify|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
     }
 
-    init(_ typed: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
+    init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
          variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 }) {
+        let normalizedText = Self.normalizedCharacters(input)
+        let (typed, whitespace) = Self.compactWhitespace(normalizedText)
+        defer {
+            if let issue = diagnostic, typed.utf16.count != input.utf16.count {
+                var shortened: [Int] = []
+                var offset = 0
+                for scalar in input.unicodeScalars {
+                    if scalar.utf16.count == 2, scalar.properties.numericType == .decimal {
+                        offset += 1
+                        shortened.append(offset)
+                    } else {
+                        offset += scalar.utf16.count
+                    }
+                }
+                diagnostic = issue.remapRanges { position in
+                    let expanded = position + whitespace.prefix(while: { $0.end <= position }).reduce(0) { $0 + $1.removed }
+                    return expanded + shortened.prefix(while: { $0 <= expanded }).count
+                }
+            }
+        }
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         expression = s
+        if s.utf8.count > 4096, s.utf8.dropFirst(s.hasPrefix("-") || s.hasPrefix("−") ? s.first!.utf8.count : 0)
+            .allSatisfy({ (48...57).contains($0) }) { return }
+        if let issue = InputDiagnostic.pastedText(in: s, isKnown: { variables.contains($0) || isFunction($0) || valueKind($0) != 0 }) {
+            diagnostic = issue
+            return
+        }
         if Self.openMatrix(s) || Self.isBareDerivative(s) { unfinished = true; return }
         if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
            s.firstMatch(of: /->|→|\bas\b/) != nil {
@@ -365,11 +526,14 @@ struct Reading: Equatable {
         }
         if let (start, end) = Self.percentChange(in: typed) {
             guard !start.isEmpty, !end.isEmpty else { unfinished = true; return }
-            if Double(MathNode.plain(String(start))) == 0 {
-                diagnostic = .issue("Percent change needs a nonzero starting value", in: typed)
-            } else {
-                expression = "((\(end)) / (\(start)) - 1) to percent"
+            let (a, startIssue) = Self.numbers(String(start))
+            let (b, endIssue) = Self.numbers(String(end))
+            if let message = (startIssue ?? endIssue)?.message {
+                diagnostic = .issue(message, in: typed)
+                return
             }
+            percentStart = a
+            expression = "((\(b)) / (\(a)) - 1) to percent"
             return
         }
         let cuts = Self.conversions(in: typed, isFunction: isFunction)
@@ -477,11 +641,10 @@ struct Reading: Equatable {
             }
             plotLabels = curves.map(String.init)
             calculusVariable = "x"
-            s = "[" + curves.map { curve in
+            s = curves.map { curve in
                 let variable = Self.plotVariable(in: curve)
-                let expression = curve.replacing(Self.token) { $0.0 == variable ? "x" : String($0.0) }
-                return "(\(expression))"
-            }.joined(separator: ", ") + "]"
+                return curve.replacing(Self.token) { $0.0 == variable ? "x" : String($0.0) }
+            }.joined(separator: "\u{1E}") // CQalc parses each curve separately.
         }
         // Verbs at the front, each with every spelling.
         if let command = s.prefixMatch(of: Self.expressionVerb), let rest = Self.verb(Self.expressionVerb, in: s) {
@@ -559,7 +722,7 @@ struct Reading: Equatable {
         }
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
         let source = Self.rewriteCalls(s).replacing(Self.token) {
-            $0.0 == "⊕" ? " xor " : String($0.0)
+            $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) ? "∞" : String($0.0)
         }
         var usesCommonLog = false
         expression = source.replacing(Self.token) { match in
@@ -575,15 +738,66 @@ struct Reading: Equatable {
             calculusVariable = String(m.2)
         }
         if usesCommonLog { logReading = "log₁₀" }
-        validateXOR = math.caretIsXOR && expression.matches(of: Self.token).contains { $0.0 == "^" }
-        if validateXOR {
-            expression = expression.replacing(Self.token) { $0.0 == "^" ? " xor " : String($0.0) }
-        }
         if !math.implicitMultiplication,
            let issue = InputDiagnostic.implicitMultiplication(in: expression, typed: typed, variables: variables,
                                                               isFunction: isFunction, valueKind: valueKind) {
             diagnostic = issue
+            return
         }
+        let operators = expression.matches(of: Self.token)
+        validateXOR = operators.contains {
+            $0.0 == "⊕" || $0.0.lowercased() == "xor" || math.caretIsXOR && $0.0 == "^"
+        }
+        if validateXOR {
+            let cells = Self.matrixSpaces(in: expression)
+            expression = expression.replacing(Self.token) {
+                if cells.contains($0.range.lowerBound) { return "," }
+                if $0.0 == "⊕" || $0.0.lowercased() == "xor" || math.caretIsXOR && $0.0 == "^" { return " xor " }
+                return String($0.0)
+            }
+        }
+    }
+
+    static let infixWords: Set<String> = ["mod", "rem", "xor", "and", "or", "nand", "nor",
+                                          "times", "div", "choose", "plus", "minus"]
+
+    /// Spaces between operands are cells only in bracket rows without top-level commas.
+    static func matrixSpaces(in source: String) -> Set<String.Index> {
+        guard source.contains("[") else { return [] }
+        struct Row {
+            var bracket: Bool
+            var hasComma = false
+            var spaces: [String.Index] = []
+        }
+        var stack: [Row] = [], cells: Set<String.Index> = []
+        let tokens = source.matches(of: token)
+        let operators = infixWords.union(["+", "-", "−", "*", "**", "/", "^", "⊕", "×", "÷", "⋅", "·"])
+        func finishRow() {
+            if let row = stack.last, row.bracket, !row.hasComma { cells.formUnion(row.spaces) }
+        }
+        for (i, token) in tokens.enumerated() {
+            switch token.0 {
+            case "[", "{", "(": stack.append(Row(bracket: token.0 == "["))
+            case "]", "}", ")":
+                finishRow()
+                _ = stack.popLast()
+            case "," where stack.last?.bracket == true: stack[stack.count - 1].hasComma = true
+            case ";" where stack.last?.bracket == true:
+                finishRow()
+                stack[stack.count - 1] = Row(bracket: true)
+            default:
+                if stack.last?.bracket == true, token.0.allSatisfy(\.isWhitespace), i > 0, i + 1 < tokens.count {
+                    let left = tokens[i - 1].0, right = tokens[i + 1].0
+                    let signedCell = ["+", "-", "−"].contains(right) && i + 2 < tokens.count
+                        && !tokens[i + 2].0.allSatisfy(\.isWhitespace)
+                    if !["[", ",", ";"].contains(left), !["]", ",", ";"].contains(right),
+                       !operators.contains(left.lowercased()), signedCell || !operators.contains(right.lowercased()) {
+                        stack[stack.count - 1].spaces.append(token.range.lowerBound)
+                    }
+                }
+            }
+        }
+        return cells
     }
 
     static func spacedArguments(_ source: String, isFunction: (String) -> Bool) -> (name: Substring, values: [Substring])? {
@@ -621,14 +835,22 @@ struct Reading: Equatable {
     private static func rewriteCalls(_ s: String) -> String {
         s.replacing(#/
             "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*'
-            | (?<degrees>\d)\s*deg(?:rees?)?\b
+            | (?<root>[²³⁴]√|∜)
+            | (?<degrees>\d)(?!\d)\s*deg(?:rees?)?\b
             | (?<percent>%\s*of\b)
-            | (?<left>\([^()]+\)|\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+choose\s+
+            | (?<left>\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+choose\s+
               (?<right>\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
             | (?<overload>\b(?:inv|pow))\s*(?=\()
             | (?<divisor>\b(?:σ|sigma|tau|d))\s*(?=\()
             | (?<prefix>\b|\d)factor(?:s|ize|ise)?\s*\(
             /#.ignoresCase()) { match in
+            if let root = match.root {
+                switch root {
+                case "²√": return "√"
+                case "³√": return "∛"
+                default: return " sangiFourthRoot "
+                }
+            }
             if let degrees = match.degrees { return "\(degrees)°" }
             if match.percent != nil { return "% × " }
             if let divisor = match.divisor { return ["σ", "sigma"].contains(divisor.lowercased()) ? "dsum" : "dcount" }

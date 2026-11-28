@@ -95,6 +95,10 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     try #require(await waitUntil { !model.answer.isEmpty })
     model.select(.factors)
     try #require(await waitUntil { model.status == .working })
+    model.codeLanguage = .swift
+    #expect(model.status == .working)
+    model.math.degrees.toggle()
+    #expect(model.status == .working)
     #expect(model.stop())
     #expect(model.status == .stopped("Stopped") && model.copyText == nil)
 
@@ -124,9 +128,9 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
 @Test func pythonExportRejectsUnsupportedDisplayNodes() {
     #expect(MathNode.text("x = 2 || x = −2").code(.python) == nil)
-    #expect(MathNode.multiply([.number("5"), .unit("cm")]).code(.python) == #"(5, "cm")"#)
+    #expect(MathNode.multiply([.number("5"), .unit("cm")]).code(.python) == nil)
     #expect(MathNode.function("sec", [.variable("x")]).code(.python) == nil)
-    #expect(MathNode.divide(.number("1"), .number("2")).code(.python) == "1/2")
+    #expect(MathNode.divide(.number("1"), .number("2")).code(.python) == #"__import__("fractions").Fraction(1, 2)"#)
 }
 
 @Test(arguments: [("-360", "24 divisors"), ("-13", "2 divisors"), ("1", "1 divisor")])
@@ -283,7 +287,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
         await model.waitForEvaluation()
         #expect(model.answer == value)
     }
-    #expect(model.forms.contains(.code) && !model.forms.contains(.decimal))
+    #expect(!model.forms.contains(.code) && !model.forms.contains(.decimal))
 
     for (input, form, value) in [
         ("360 to factors", AnswerForm.factors, "2³ ⋅ 3² ⋅ 5"),
@@ -303,7 +307,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "solve x^2=4"
     await model.waitForEvaluation()
-    #expect(model.forms == [.exact, .latex, .code])
+    #expect(model.forms == [.exact, .latex])
 
     model.input = "1/0 + x"
     await model.waitForEvaluation()
@@ -361,4 +365,45 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     await model.waitForEvaluation()
     #expect(model.shownForm == form)
     #expect((model.status.map { String($0.text.characters) } ?? model.answer) == expected)
+}
+
+@Test @MainActor func resizeHoldKeepsOnlyTheLargeAnswerSummaryAndReleasesOnRejectedPaste() async {
+    let model = barWithTestEditor()
+    model.input = "10^30000"
+    await model.waitForEvaluation()
+    let summary = model.answerTooLarge
+    #expect(summary != nil)
+
+    model.input = "2+2"
+    #expect(model.held?.answer == summary && model.held?.tree == nil && model.held?.long == nil)
+    model.rejectPaste("Pasted matrix rows have different lengths")
+    #expect(model.held == nil && model.status?.isError == true && model.copyText == nil)
+}
+
+@Test @MainActor func returnStillSubmitsEvaluatedHintsButNeverArmsADraft() async {
+    let model = barWithTestEditor()
+    model.input = "co"
+    await model.waitForEvaluation()
+    model.submit()
+    model.escape { Issue.record("Esc closed an open draft") }
+    await model.waitForEvaluation()
+    #expect(model.input == "co" && model.recent.isEmpty)
+
+    model.input = "sqrt(4"
+    await model.waitForEvaluation()
+    #expect(model.argumentHint != nil && model.answer == "2")
+    model.submit()
+    await model.waitForEvaluation()
+    #expect(model.input.isEmpty && model.recent.first?.text == "2")
+}
+
+@Test @MainActor func warningDelayDoesNotHoldAnObsoleteAnswer() async throws {
+    let model = barWithTestEditor()
+    model.input = "10/2"
+    await model.waitForEvaluation()
+    model.input = "10/"
+    try #require(await waitUntil { model.answer == "10" })
+    #expect(model.held == nil && model.shown.answer == "10" && model.copyText == "10")
+    await model.waitForEvaluation()
+    #expect(model.status.map { String($0.text.characters) } == "Ignored the extra /")
 }

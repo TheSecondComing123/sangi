@@ -24,14 +24,36 @@ struct InputDiagnostic: Equatable, Sendable {
         return Self(range: range.map { NSRange($0, in: input) }, fix: fix, message: message, isError: error)
     }
 
-    func offset(by offset: Int) -> Self {
+    func offset(by offset: Int) -> Self { remapRanges { $0 + offset } }
+
+    func remapRanges(_ position: (Int) -> Int) -> Self {
+        func map(_ range: NSRange) -> NSRange {
+            let start = position(range.location)
+            return NSRange(location: start, length: position(NSMaxRange(range)) - start)
+        }
         var result = self
-        if let range { result.range = NSRange(location: range.location + offset, length: range.length) }
+        if let range { result.range = map(range) }
         if let fix {
             result.fix = Fix(label: fix.label, example: fix.example, spokenExample: fix.spokenExample,
-                             range: NSRange(location: fix.range.location + offset, length: fix.range.length), replacement: fix.replacement)
+                             range: map(fix.range), replacement: fix.replacement)
         }
         return result
+    }
+
+    static func pastedText(in source: String, isKnown: (String) -> Bool) -> Self? {
+        let head = source.prefix(Reading.previewLimit)
+        let lines = head.split(separator: " ").map { $0.drop(while: \.isWhitespace) }
+        if let line = lines.first(where: { !$0.hasPrefix("#") }),
+           line.prefixMatch(of: /(?:(?:async )?def +[A-Za-z_]\w* *\(|class +[A-Za-z_]\w* *(?:[:(])|from +[A-Za-z_.]+ +import\b|import +[A-Za-z_]\w*\b)/) != nil {
+            return issue("Paste a math expression", in: source)
+        }
+        guard source.utf16.count > Reading.previewLimit else { return nil }
+        if head.contains(where: { $0.utf16.count > Reading.previewLimit }) {
+            return issue("Paste a math expression", in: source)
+        }
+        guard let words = head.prefixMatch(of: /\p{L}+(?: +\p{L}+){2,5}\b/),
+              words.0.split(separator: " ").filter({ $0.count > 1 && !isKnown(String($0)) }).count >= 2 else { return nil }
+        return issue("Paste a math expression", in: source)
     }
 
     static func check(_ input: String, cuts: [Range<String.Index>], hasAns: Bool,
@@ -148,7 +170,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("`of` needs an amount", in: input, on: m.1.indicesRange,
                          replacing: m.1.indicesRange, label: "Remove", example: "of")
         }
-        if let m = source.firstMatch(of: /(?<bounds>[+−-]?\d+(?:\.\d+)?\s*\.\.(?!\.)\s*[+−-]?\d+(?:\.\d+)?)/) {
+        if let m = source.firstMatch(of: /(?<bounds>[+−-]?\b\d+(?:\.\d+)?\s*\.\.(?!\.)\s*[+−-]?\d+(?:\.\d+)?)/) {
             let integral = source.prefixMatch(of: /(?:∫\s*|(?:int|integral|integrate)\s+)/.ignoresCase()) != nil
             if !integral || source[m.range.upperBound...].allSatisfy(\.isWhitespace) {
                 return issue(integral ? "Add a function after \(m.bounds)" : "`..` marks integral bounds", in: input, on: m.bounds.indicesRange,
@@ -167,7 +189,7 @@ struct InputDiagnostic: Equatable, Sendable {
                          replacing: m.1.indicesRange, with: "\(m.1) day")
         }
         if let m = source.wholeMatch(of: /([+−-]?\d+(?:\.\d+)?)\s*([A-Za-z]\w*)\s*([+−-]?\d+(?:\.\d+)?)/),
-           !["mod", "rem", "xor", "choose", "and", "or", "div", "x", "times", "plus", "minus"].contains(m.2.lowercased()),
+           !Reading.infixWords.contains(m.2.lowercased()), m.2.lowercased() != "x",
            (arity(String(m.2)) ?? 0) != 1,
            arity(String(m.2)) != nil || ["C", "P", "add"].contains(m.2) {
             let replacement = switch m.2 {
@@ -192,7 +214,7 @@ struct InputDiagnostic: Equatable, Sendable {
            let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
             return issue("Read % as mod", in: input, replacing: m.range, with: "\(m.1)% of \(m.2)", error: false)
         }
-        if !math.caretIsXOR, let m = source.firstMatch(of: /([\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
+        if !math.caretIsXOR, let m = source.firstMatch(of: /(\b[\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
             let suffix = m.3 == "i" ? "i" : "π"
             return issue("Read as (\(m.1)^\(m.2))\(suffix)", in: input,
                          replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))", error: false)
@@ -210,23 +232,23 @@ struct InputDiagnostic: Equatable, Sendable {
             issue("Use * for multiplication", in: typed, on: expression == typed ? range : nil)
         }
         let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
-        let keywords: Set<String> = ["to", "in", "as", "into", "mod", "xor", "and", "or", "nand", "nor"]
+        let keywords = Reading.infixWords.union(["to", "in", "as", "into"])
         func isUnit(_ word: String) -> Bool { !variables.contains(word) && valueKind(word) == 1 }
         func isName(_ word: String) -> Bool {
             guard word.wholeMatch(of: Reading.name) != nil, !keywords.contains(word.lowercased()) else { return false }
             return word.count == 1 || variables.contains(word) || valueKind(word) == 2 || isFunction(word)
         }
         func isNumber(_ word: String) -> Bool { word.first?.isNumber == true || word.hasPrefix(".") && word.count > 1 }
-        var matrixDepth = 0
+        let cells = Reading.matrixSpaces(in: expression)
+        let superscripts = "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺"
         for (leftToken, rightToken) in zip(tokens, tokens.dropFirst()) {
             let left = String(leftToken.0), right = String(rightToken.0)
-            if left == "[" { matrixDepth += 1 }
-            if left == "]" { matrixDepth = max(0, matrixDepth - 1) }
-            if matrixDepth > 0, leftToken.range.upperBound != rightToken.range.lowerBound { continue }
+            if cells.contains(leftToken.range.upperBound) || right.allSatisfy({ superscripts.contains($0) }) { continue }
             if left == "%", isNumber(right) { continue }
-            let leftOperand = isNumber(left) || isName(left) || [")", "]", "!", "%", "°"].contains(left)
+            let leftOperand = isNumber(left) || isName(left) || isUnit(left)
+                || left.allSatisfy { superscripts.contains($0) } || [")", "]", "!", "%", "°"].contains(left)
             let rightOperand = isNumber(right) || isName(right) || ["(", "[", "√"].contains(right)
-            if leftOperand && rightOperand, !isUnit(right), !isUnit(left), !isFunction(left) {
+            if leftOperand && rightOperand, !isUnit(right), !isFunction(left) {
                 return missingSign(on: leftToken.range.upperBound..<rightToken.range.upperBound)
             }
         }
@@ -360,14 +382,6 @@ struct InputDiagnostic: Equatable, Sendable {
     static func from(_ message: String, in input: String) -> Self? {
         func span(_ part: Substring?) -> Range<String.Index>? {
             part.map { $0.startIndex..<$0.endIndex }
-        }
-        if message == "XOR needs whole numbers" {
-            let carets = input.matches(of: Reading.token).filter { $0.0 == "^" }
-            if let first = carets.first, let last = carets.last {
-                let range = first.range.lowerBound..<last.range.upperBound
-                let replacement = String(input[range]).replacing(Reading.token) { $0.0 == "^" ? "**" : String($0.0) }
-                return issue(message, in: input, on: first.range, replacing: range, with: replacement, example: "**")
-            }
         }
         if let mod = modulus(in: input) {
             if message == "Can't take mod 0" {

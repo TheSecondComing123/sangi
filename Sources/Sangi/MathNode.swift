@@ -75,6 +75,14 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         }
     }
 
+    static func rows(of items: [MathNode]) -> [[MathNode]] {
+        guard items.contains(where: \.isVector) else { return [items] }
+        return items.map { item in
+            if case .vector(let cells) = item { return cells }
+            return [item]
+        }
+    }
+
     var isSum: Bool { if case .add = self { true } else { false } }
     /// Starts and ends with digits, so two side by side need a · between them (2³ · 3² · 5).
     var isVector: Bool { if case .vector = self { true } else { false } }

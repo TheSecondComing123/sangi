@@ -14,7 +14,7 @@
   {"snap":"matrix-200"},
   {"key":"esc"},
   {"type":"[1234 5678 9012 3456; 1111 2222 3333 4444; 5555 6666 7777 8888; 9012 3456 1234 5678]"},
-  {"expect":{"form":"Exact","status":null,"barWidth":680}},
+  {"expect":{"answer":"[1234  5678  9012  3456; 1111  2222  3333  4444; 5555  6666  7777  8888; 9012  3456  1234  5678]","form":"Exact","status":null,"barWidth":680,"minBarHeight":450}},
   {"snap":"wide-matrix-200"},
   {"key":"esc"},
   {"type":"nCr(10,3) mod"},

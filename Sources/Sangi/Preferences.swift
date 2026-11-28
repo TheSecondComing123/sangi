@@ -15,7 +15,7 @@ struct MathOptions: Equatable, Sendable {
             decimalPlaces = places
         }
         caretIsXOR = defaults.bool(forKey: "caretIsXOR")
-        implicitMultiplication = defaults.object(forKey: "implicitMultiplication") as? Bool ?? true
+        implicitMultiplication = defaults.object(forKey: "implicitMultiplication") == nil || defaults.bool(forKey: "implicitMultiplication")
     }
 
     func save(to defaults: UserDefaults?) {

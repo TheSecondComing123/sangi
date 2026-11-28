@@ -148,7 +148,7 @@ import Testing
         let answer = await engine.evaluate(source)
         #expect(answer.tree?.exactCopy(.plain) == "25%", "\(source)")
     }
-    #expect((await engine.evaluate("-5 m")).tree?.code(.python) == #"(-5, "m")"#)
+    #expect((await engine.evaluate("-5 m")).tree?.code(.python) == nil)
     #expect((await engine.evaluate("10 kg to lb", form: .decimal)).text == "22.0462262185 lb")
     #expect((await engine.evaluate("1 in to cm")).tree?.exactCopy(.plain) == "2.54 cm")
     let eigenvalues = await engine.evaluate("eig([2 1;1 2])")

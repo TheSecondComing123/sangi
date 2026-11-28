@@ -8,15 +8,15 @@ import SwiftUI
 @MainActor
 final class E2E {
     nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
-    static let snapshotScale: CGFloat = 2
+    nonisolated static let snapshotScale: CGFloat = 2
 
     private let clipboard = Clipboard()
     private let model: BarModel
-    private let panel: BarPanel
+    private let panel: SnapshotPanel
 
     private init(recentFile: URL) {
         model = BarModel(recentFile: recentFile)
-        panel = BarPanel(model: model)
+        panel = SnapshotPanel(model: model)
         model.e2eClipboard = clipboard
     }
 
@@ -68,6 +68,11 @@ final class E2E {
         } otherwise: { "could not install the input field editor" }
         let editor = panel.firstResponder as? NSTextView
         editor?.insertionPointColor = .clear
+        // Synthetic keys exercise math input. Don't contact text-checking services for them.
+        editor?.enabledTextCheckingTypes = 0
+        editor?.isContinuousSpellCheckingEnabled = false
+        editor?.isGrammarCheckingEnabled = false
+        editor?.isAutomaticSpellingCorrectionEnabled = false
         let testsUndo = steps.contains { $0["key"] as? String == "cmd-z" || $0["key"] as? String == "cmd-shift-z" }
         // Synthetic edit events can share AppKit's automatic undo group.
         if testsUndo { editor?.undoManager?.groupsByEvent = false }
@@ -79,6 +84,7 @@ final class E2E {
                     throw Failure("each step needs exactly one operation")
                 }
                 guard let content = panel.contentView else { throw Failure("bar has no hosting view") }
+                FileHandle.standardError.write(Data("Step \(index + 1) \(operation)\n".utf8))
                 switch (operation, value) {
                 case ("type", let string as String):
                     try withUndoGroup(if: testsUndo) { try type(string) }
@@ -87,7 +93,6 @@ final class E2E {
                     try withUndoGroup(if: testsUndo) { try press("cmd-v") }
                 case ("key", let key as String):
                     if key.contains("cmd"), key != "cmd-." {   // a shortcut acts on the settled answer (not Stop), as a person's would
-                        _ = content.fittingSize
                         await model.waitForEvaluation()
                     }
                     let edits = ["cmd-x", "cmd-v", "delete", "return", "tab", "esc", "cmd-return", "cmd-enter"]
@@ -106,15 +111,15 @@ final class E2E {
                     guard panel.makeFirstResponder(nil) else { throw Failure("could not relinquish the input editor") }
                 case ("wait", let value as String) where value == "idle":
                     try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
-                    _ = content.fittingSize
                     await model.waitForEvaluation()
                 case ("expect", let expected as [String: Any]) where !expected.isEmpty:
                     try await eventually {
-                        _ = content.fittingSize
-                        return self.mismatches(expected).isEmpty
+                        self.mismatches(expected).isEmpty
                     } otherwise: { self.mismatches(expected).joined(separator: "; ") }
                 case ("setting", let change as [String: Any]) where change.count == 1:
                     try changeSetting(change.first!)
+                case ("measureResize", let edit as [String: String]) where edit.count == 1:
+                    try await measureResize(edit.first!, withUndo: testsUndo)
                 case ("measureSummon", let measure as Bool) where measure:
                     try await measureSummon(cold: false)
                     try await measureSummon(cold: true)
@@ -127,7 +132,9 @@ final class E2E {
                     guard name.wholeMatch(of: #/(review\/)?[a-z0-9][a-z0-9-]*/#) != nil, snapshots.insert(name).inserted else {
                         throw Failure("invalid or duplicate snapshot name \(name)")
                     }
-                    try await Task.sleep(for: .milliseconds(175)) // settle layout and the 120 ms copy transition
+                    // Resolve off-screen layout before giving its geometry updates a runloop to settle.
+                    content.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(175)) // includes the 120 ms copy transition
                     try snapshot(content, to: output.appending(path: "\(name).png"))
                 default:
                     throw Failure("invalid \(operation) step")
@@ -140,10 +147,55 @@ final class E2E {
 
     private static let offscreen = NSPoint(x: -20_000, y: -20_000)
 
+    private func measureResize(_ edit: (key: String, value: String), withUndo: Bool) async throws {
+        // Record displayed sizes at each runloop turn, including asynchronous result and message delivery.
+        try await Task.sleep(for: .milliseconds(50))
+        var frames: [CGSize] = [panel.frame.size]
+        var editorWidths: [CGFloat] = []
+        let resumesFactors = edit.key == "key" && edit.value == "cmd-return" && model.canKeepGoing
+        let loop = CFRunLoopGetMain()
+        guard let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
+                                                               true, CFIndex.max, { _, _ in
+            MainActor.assumeIsolated {
+                frames.append(self.panel.frame.size)
+                if let editor = self.panel.firstResponder as? NSTextView {
+                    editorWidths.append(editor.visibleRect.width)
+                }
+            }
+        }) else { throw Failure("could not observe the runloop") }
+        CFRunLoopAddObserver(loop, observer, .commonModes)
+        defer { CFRunLoopRemoveObserver(loop, observer, .commonModes) }
+        if edit.key == "paced" {
+            for character in edit.value {
+                try withUndoGroup(if: withUndo) { try type(String(character)) }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+        } else {
+            try withUndoGroup(if: withUndo) {
+                switch edit.key {
+                case "type": try type(edit.value)
+                case "key": try press(edit.value)
+                case "paste":
+                    _ = clipboard.write(edit.value)
+                    try press("cmd-v")
+                default: throw Failure("invalid measured edit")
+                }
+            }
+        }
+        if !resumesFactors { await model.waitForEvaluation() }
+        try await Task.sleep(for: .milliseconds(250))
+        frames.append(panel.frame.size)
+        let changes = frames.enumerated().filter { $0.offset == 0 || frames[$0.offset - 1] != $0.element }.map(\.element)
+        let trace = changes.map { "\($0.width)×\($0.height)" }.joined(separator: " → ")
+        let widths = editorWidths.enumerated().filter { $0.offset == 0 || editorWidths[$0.offset - 1] != $0.element }.map(\.element)
+        let line = "resize \(edit.key) \(edit.value.debugDescription), \(frames.count) turns: \(trace), editor: \(widths)\n"
+        FileHandle.standardOutput.write(Data(line.utf8))
+        guard changes.count <= 2 else { throw Failure("bar resized more than once: " + trace) }
+    }
+
     private func measureSummon(cold: Bool) async throws {
         let label = cold ? "cold" : "warm"
-        let underLoad = ProcessInfo.processInfo.environment["SANGI_E2E_UNDER_LOAD"] == "1"
-        let limit = cold && underLoad ? 150.0 : 50.0
+        let limit = cold ? 150.0 : 50.0
         let originalHost = panel.contentViewController
         defer {
             if cold {
@@ -236,9 +288,13 @@ final class E2E {
         try snapshot(window.contentView?.superview ?? host.view, to: url)
     }
 
-    /// Off screen, AppKit takes the main display's backing scale, and SwiftUI draws glyphs for it.
+    // SwiftUI can read backingScaleFactor from its render thread. These overrides only return a constant.
+    private final class SnapshotPanel: BarPanel {
+        nonisolated override var backingScaleFactor: CGFloat { E2E.snapshotScale }
+    }
+
     private final class SnapshotWindow: NSWindow {
-        override var backingScaleFactor: CGFloat { E2E.snapshotScale }
+        nonisolated override var backingScaleFactor: CGFloat { E2E.snapshotScale }
     }
 
     private func withUndoGroup(if enabled: Bool, _ send: () throws -> Void) rethrows {
@@ -390,43 +446,71 @@ final class E2E {
     }
 
     private func mismatches(_ expected: [String: Any]) -> [String] {
-        let copied = clipboard.text
+        let model = self.model, panel = self.panel, clipboard = self.clipboard
         let editor = panel.firstResponder as? NSTextView
-        let selectedText = editor.map { ($0.string as NSString).substring(with: $0.selectedRange()) }
-        let state: [String: Any] = [
-            "input": model.input, "answer": model.answer, "form": model.title(for: model.shownForm),
-            "spoken": model.spokenAnswer,
-            "status": model.status.map { String($0.text.characters) as Any } ?? NSNull(),
-            "recent": model.recent.count, "rows": model.recentRows.map(\.input),
-            "selected": model.recentSelection.map { $0 as Any } ?? NSNull(),
-            "clipboard": copied.map { $0 as Any } ?? NSNull(),
-            "clipboardImage": clipboard.image != nil,
-            "curves": model.plot?.count ?? 0,
-            "canKeepGoing": model.canKeepGoing,
-            "clipboardSHA256": copied.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull(),
-            "visible": panel.isVisible, "copied": model.copied, "help": model.helpIsOpen, "helpExamples": model.helpExamples.values.filter { $0.tree != nil }.count,
-            "helpScrolled": panel.helpScrollView.map { $0.documentVisibleRect.minY > 0 } ?? false,
-            "textSize": model.textSize.rawValue, "barWidth": panel.contentView?.bounds.width ?? 0,
-            "unfinished": model.isUnfinished,
-            "note": model.note.map { $0 as Any } ?? NSNull(), "approximate": model.approximate,
-            "digits": model.answer.count,
-            "suggestions": model.suggestions.map(\.insertion),
-            "suggestion": model.highlightedSuggestion?.insertion as Any? ?? NSNull(),
-            "ghost": model.ghost,
-            "example": model.exampleAnswer?.text as Any? ?? NSNull(),
-            "argument": model.argumentHint?.label as Any? ?? NSNull(),
-            "suggestionAnnouncement": model.e2eSuggestionAnnouncement as Any? ?? NSNull(),
-            "editorText": editor?.string as Any? ?? NSNull(),
-            "selectedText": selectedText as Any? ?? NSNull(),
-            "selectionOffset": editor?.selectedRange().location as Any? ?? NSNull(),
-            "hasMarkedText": editor?.hasMarkedText() as Any? ?? NSNull(),
-            "variables": model.variables.map { "\($0.name) = \($0.answer.text)" },
-            "logReading": model.logReading as Any? ?? NSNull(),
-            "wave": model.diagnostic?.range.map { (model.input as NSString).substring(with: $0) } as Any? ?? NSNull(),
-            "fix": model.diagnostic?.fix?.replacement as Any? ?? NSNull(),
+        // Most assertions don't need an AppKit geometry query. Evaluate only the requested keys.
+        let state: [String: () -> Any] = [
+            "input": { model.input },
+            "answer": { model.answer },
+            "form": { model.title(for: model.shownForm) },
+            "spoken": { model.spokenAnswer },
+            "status": { model.status.map { String($0.text.characters) as Any } ?? NSNull() },
+            "recent": { model.recent.count },
+            "rows": { model.recentRows.map(\.input) },
+            "selected": { model.recentSelection as Any? ?? NSNull() },
+            "clipboard": { clipboard.text as Any? ?? NSNull() },
+            "clipboardImage": { clipboard.image != nil },
+            "curves": { model.plot?.count ?? 0 },
+            "plotNote": { model.plotNote as Any? ?? NSNull() },
+            "scopePreviews": { model.variables.map { BarModel.compactValue($0.answer) ?? $0.answer.text } },
+            "caretVisible": {
+                guard let editor else { return false }
+                let selection = NSRange(location: editor.selectedRange().location, length: 0)
+                let caret = editor.firstRect(forCharacterRange: selection, actualRange: nil)
+                let local = editor.convert(panel.convertFromScreen(caret), from: nil)
+                return editor.visibleRect.insetBy(dx: -2, dy: -2).contains(local.origin)
+            },
+            "tallBar": { (panel.contentView?.bounds.height ?? 0) > 200 },
+            "fitsSmallScreen": {
+                let visible = NSRect(x: 0, y: 0, width: 1024, height: 550)
+                let frame = NSRect(x: 172, y: 440 - panel.frame.height, width: panel.frame.width, height: panel.frame.height)
+                return visible.contains(BarPanel.clamped(frame, to: visible))
+            },
+            "canKeepGoing": { model.canKeepGoing },
+            "clipboardSHA256": {
+                clipboard.text.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull()
+            },
+            "visible": { panel.isVisible },
+            "copied": { model.copied },
+            "help": { model.helpIsOpen },
+            "helpExamples": { model.helpExamples.values.filter { $0.tree != nil }.count },
+            "helpScrolled": { panel.helpScrollView.map { $0.documentVisibleRect.minY > 0 } ?? false },
+            "textSize": { model.textSize.rawValue },
+            "barWidth": { panel.contentView?.bounds.width ?? 0 },
+            "unfinished": { model.isUnfinished },
+            "note": { model.note as Any? ?? NSNull() },
+            "approximate": { model.approximate },
+            "digits": { model.answer.count },
+            "suggestions": { model.suggestions.map(\.insertion) },
+            "suggestion": { model.highlightedSuggestion?.insertion as Any? ?? NSNull() },
+            "ghost": { model.ghost },
+            "example": { model.exampleAnswer?.text as Any? ?? NSNull() },
+            "argument": { model.argumentHint?.label as Any? ?? NSNull() },
+            "suggestionAnnouncement": { model.e2eSuggestionAnnouncement as Any? ?? NSNull() },
+            "editorText": { editor?.string as Any? ?? NSNull() },
+            "selectedText": { editor.map { ($0.string as NSString).substring(with: $0.selectedRange()) } as Any? ?? NSNull() },
+            "selectionOffset": { editor?.selectedRange().location as Any? ?? NSNull() },
+            "hasMarkedText": { editor?.hasMarkedText() as Any? ?? NSNull() },
+            "variables": { model.variables.map { "\($0.name) = \($0.answer.text)" } },
+            "logReading": { model.logReading as Any? ?? NSNull() },
+            "wave": { model.diagnostic?.range.map { (model.input as NSString).substring(with: $0) } as Any? ?? NSNull() },
+            "fix": { model.diagnostic?.fix?.replacement as Any? ?? NSNull() },
         ]
         return expected.keys.sorted().compactMap { key in
-            guard let actual = state[key] else { return "unknown expectation \(key)" }
+            if key == "minBarHeight", let minimum = expected[key] as? Double {
+                return panel.frame.height >= minimum ? nil : "bar height expected at least \(minimum), got \(panel.frame.height)"
+            }
+            guard let actual = state[key]?() else { return "unknown expectation \(key)" }
             let wanted = Self.json(expected[key]!)
             let got = Self.json(actual)
             return wanted == got ? nil : "\(key) expected \(wanted), got \(got)"

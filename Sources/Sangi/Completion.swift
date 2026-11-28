@@ -52,10 +52,11 @@ enum Completion: Equatable {
     }
 
     static func atEnd(of input: String) -> Self? {
+        guard input.utf16.count <= Reading.previewLimit else { return nil }
         if let match = input.wholeMatch(of: /(.*\S)(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)([\p{L}°µ0-9²³\/^]*)/.ignoresCase()) {
             return .target(source: String(match.1), prefix: String(match.2))
         }
-        if input.wholeMatch(of: /.*\s+(?:to|in|as|into)/.ignoresCase()) != nil { return nil }
+        if input.wholeMatch(of: /.*\s(?:to|in|as|into)/.ignoresCase()) != nil { return nil }
         if let match = input.wholeMatch(of: /.*[0-9]\s+([\p{L}°µ0-9²³\/^]*)/) {
             return UnitChoice.choices.contains { $0.symbol == match.1 } ? nil : .unit(String(match.1))
         }
@@ -67,6 +68,7 @@ enum Completion: Equatable {
 
     /// Find the innermost recognized call at the caret. Nested calls, matrices and quotes own their commas.
     static func hint(in prefix: Substring) -> ArgumentHint? {
+        guard prefix.utf16.count <= Reading.previewLimit else { return nil }
         if let (start, end) = Reading.percentChange(in: String(prefix)), start.isEmpty || end.isEmpty {
             return ArgumentHint(entry: percentChange, index: start.isEmpty ? 0 : 1)
         }

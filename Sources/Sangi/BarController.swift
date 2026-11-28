@@ -8,7 +8,7 @@ final class BarController {
     static let shared = BarController()
     static let width: CGFloat = 680
 
-    let model = BarModel(recentFile: URL.applicationSupportDirectory.appending(path: "Sangi/recent.json"), defaults: .standard)
+    let model = BarModel(recentFile: BarModel.supportDirectory.appending(path: "recent.json"), defaults: .standard)
     private lazy var panel = BarPanel(model: model)
 
     func warmUp() {
@@ -20,14 +20,14 @@ final class BarController {
 
     func show() {
         guard let frame = NSScreen.main?.visibleFrame else { return }
-        panel.summon(at: NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2))
+        panel.summon(at: NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2), on: frame)
     }
 
     func hide() { panel.orderOut(nil) }
 }
 
 /// A floating panel that takes typing without activating Sangi, so the app you were in stays active.
-final class BarPanel: NSPanel {
+class BarPanel: NSPanel {
     private let model: BarModel
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
 
@@ -42,10 +42,6 @@ final class BarPanel: NSPanel {
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
-
-    #if DEBUG
-    override var backingScaleFactor: CGFloat { E2E.enabled ? E2E.snapshotScale : super.backingScaleFactor }
-    #endif
 
     override var canBecomeKey: Bool {
         #if DEBUG
@@ -99,7 +95,23 @@ final class BarPanel: NSPanel {
                 (self?.firstResponder as? NSTextView)?.insertionPointColor = hidden ? .clear : NSColor(Theme.accent)
             }
         }
-        model.evaluate()
+        model.keepCaretVisible = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.contentView?.layoutSubtreeIfNeeded()
+                guard let editor = self.firstResponder as? NSTextView, editor.isFieldEditor, !editor.hasMarkedText() else { return }
+                let selection = editor.selectedRange()
+                let text = editor.string as NSString
+                if selection.length == 0, selection.location == text.length, text.length > 0 {
+                    editor.scrollRangeToVisible(text.rangeOfComposedCharacterSequence(at: text.length - 1))
+                }
+                editor.scrollRangeToVisible(selection)
+            }
+        }
+        model.measureCardHeight = { [weak self] in
+            guard let self, isVisible, frame.height > 0 else { return nil }
+            return frame.height
+        }
         let host = NSHostingController(rootView: BarView(model: model))
         // Size constraints make the window follow SwiftUI in the same layout pass; with preferredContentSize the
         // window caught up a frame late, and the content shifted inside the old size meanwhile.
@@ -108,12 +120,17 @@ final class BarPanel: NSPanel {
         setContentSize(host.view.fittingSize)
     }
 
-    func summon(at point: NSPoint) {
+    func summon(at point: NSPoint, on visible: NSRect? = nil) {
         installBar()
         model.dismissRecentSelection()
         model.helpIsOpen = false
         model.isComposing = false
-        setFrameTopLeftPoint(point)
+        if let visible {
+            let target = NSRect(origin: NSPoint(x: point.x, y: point.y - frame.height), size: frame.size)
+            setFrame(Self.clamped(target, to: visible), display: false)
+        } else {
+            setFrameTopLeftPoint(point)
+        }
         orderFrontRegardless()
         if canBecomeKey { makeKey() }
         _ = focusInputEditor()
@@ -147,7 +164,20 @@ final class BarPanel: NSPanel {
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         var rect = frameRect
         if isVisible, rect.size != frame.size { rect.origin.y = frame.maxY - rect.height }
+        #if DEBUG
+        if E2E.enabled { super.setFrame(rect, display: flag); return }
+        #endif
+        if let visible = screen?.visibleFrame { rect = Self.clamped(rect, to: visible) }
         super.setFrame(rect, display: flag)
+    }
+
+    static func clamped(_ rect: NSRect, to visible: NSRect) -> NSRect {
+        var rect = rect
+        rect.size.width = min(rect.width, visible.width)
+        rect.size.height = min(rect.height, visible.height)
+        rect.origin.x = min(max(rect.minX, visible.minX), visible.maxX - rect.width)
+        rect.origin.y = min(max(rect.minY, visible.minY), visible.maxY - rect.height)
+        return rect
     }
 
     /// Esc works throughout the bar. Completion, form and Recent keys respect IME composition.
@@ -251,6 +281,10 @@ final class BarPanel: NSPanel {
                 case .input(let text): editor.insertText(text, replacementRange: editor.selectedRange())
                 case .error(let message): model.rejectPaste(message)
                 }
+                return true
+            }
+            if let pasted, pasted.contains(where: \.isNewline) {
+                editor.insertText(Reading.singleLine(pasted), replacementRange: editor.selectedRange())
                 return true
             }
         }
