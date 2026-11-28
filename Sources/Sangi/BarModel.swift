@@ -50,6 +50,7 @@ final class BarModel {
         }
         didSet {
             guard input != oldValue else { return }
+            selectionForInput = inputSelection
             dismissRecentSelection()
             completionChoice = .automatic
             submitWhenEvaluated = false
@@ -171,6 +172,8 @@ final class BarModel {
                 examples = []
                 libraryExamples = [:]
                 helpExamples = [:]
+                targetRequest?.cancel()
+                targetPreview = nil
                 requestedTargetQuery = nil
                 refreshTargets()
             } else if canKeepGoing || (shownForm != .decimal && requestedForm != .decimal) { return }
@@ -233,27 +236,34 @@ final class BarModel {
     @ObservationIgnored var editField: ((NSRange?, String, (NSRange) -> Bool) -> Bool)?
     @ObservationIgnored var keepCaretVisible: (() -> Void)?
     @ObservationIgnored var hideCaret: ((Bool) -> Void)?
+    @ObservationIgnored var fieldMatchesInput: (() -> Bool)?
+    private var selectionForInput: TextSelection?
     var isComposing = false
     var variables: [SessionScope.Definition] { scope.definitions }
     var inputSelection: TextSelection? {
         didSet {
-            guard inputSelection != oldValue else { return }
+            // AppKit can deliver the caret for the new text before the text binding catches up.
+            guard fieldMatchesInput?() != false, inputSelection != selectionForInput else { return }
+            selectionForInput = inputSelection
             if completionChoice != .dismissed { completionChoice = .automatic }
             refreshTargets()
         }
     }
 
     private enum CompletionChoice: Equatable {
-        case automatic, selected(Int), dismissed
+        case automatic, selected(String), dismissed
     }
     private var completionChoice: CompletionChoice = .automatic
     private var targetRequest: Task<Void, Never>?
     private var requestedTargetQuery: Completion?
-    private var unitTargets: [Suggestion] = []
+    private var targetPreview: (source: String, rows: [Suggestion])?
     private var libraryExamples: [String: Answer] = [:]
 
     #if DEBUG
     var e2eClipboard: E2E.Clipboard?
+    var e2eTargetPreviewDelay: Duration = .zero
+
+    func waitForTargetPreview() async { await targetRequest?.value }
     private(set) var e2eSuggestionAnnouncement: String?
 
     func resetScope() { scope = SessionScope() }
@@ -325,7 +335,7 @@ final class BarModel {
     }
 
     private var selection: Range<String.Index> {
-        if case .selection(let range)? = inputSelection?.indices, range.upperBound <= input.endIndex {
+        if case .selection(let range)? = selectionForInput?.indices, range.upperBound <= input.endIndex {
             return range
         }
         return input.endIndex..<input.endIndex
@@ -414,8 +424,10 @@ final class BarModel {
             if prefix.count > 1, prefix.allSatisfy({ names.contains(String($0)) }) { return [] }
             return Completion.word(prefix).words(in: input, recent: recent, variables: variables)
         case .unit(let prefix)?: return Completion.unit(prefix).unitMatches.prefix(5).map { .unit($0, nil) }
-        case .target?:
-            return unitTargets
+        case .target(let source, let prefix)?:
+            guard let targetPreview, source == targetPreview.source else { return [] }
+            let matches = targetPreview.rows.filter { $0.insertion.hasPrefix(prefix) }
+            return matches.contains { $0.insertion == prefix } ? [] : matches
         case nil: return []
         }
     }
@@ -424,13 +436,11 @@ final class BarModel {
         highlighted(in: suggestions)
     }
 
-    private func highlighted(in rows: [Suggestion]) -> Suggestion? {
-        rows.isEmpty ? nil : rows[min(suggestionIndex, rows.count - 1)]
-    }
+    private func highlighted(in rows: [Suggestion]) -> Suggestion? { selected(in: rows) ?? rows.first }
 
-    private var suggestionIndex: Int {
-        if case .selected(let index) = completionChoice { return index }
-        return 0
+    private func selected(in rows: [Suggestion]) -> Suggestion? {
+        guard case .selected(let id) = completionChoice else { return nil }
+        return rows.first { $0.id == id }
     }
 
     var isUnfinished: Bool {
@@ -486,14 +496,24 @@ final class BarModel {
 
     private func refreshTargets() {
         let query = targetQuery
+        // The edit and selection bindings can briefly disagree. Only discard previews if the
+        // text has actually left this source, and expose them only through the current query.
+        if let targetPreview {
+            switch query ?? Completion.atEnd(of: input) {
+            case .target(let source, _)? where source == targetPreview.source: break
+            default: self.targetPreview = nil
+            }
+        }
         guard query != requestedTargetQuery else { return }
         requestedTargetQuery = query
         targetRequest?.cancel()
-        unitTargets = []
-        guard let query else { return }
+        guard let query, case .target(let source, _) = query else { return }
         targetRequest = Task {
             let rows = await query.targets(using: engine, math: math)
-            if !Task.isCancelled { unitTargets = rows }
+            #if DEBUG
+            if e2eTargetPreviewDelay > .zero { try? await Task.sleep(for: e2eTargetPreviewDelay) }
+            #endif
+            if !Task.isCancelled { targetPreview = (source, rows) }
         }
     }
 
@@ -505,9 +525,11 @@ final class BarModel {
     }
 
     func moveSuggestion(by step: Int) -> Bool {
-        let count = suggestions.count
-        guard count > 0 else { return false }
-        completionChoice = .selected(min(max(suggestionIndex + step, 0), count - 1))
+        let rows = suggestions
+        guard !rows.isEmpty else { return false }
+        let id = highlighted(in: rows)?.id
+        let index = rows.firstIndex { $0.id == id } ?? 0
+        completionChoice = .selected(rows[min(max(index + step, 0), rows.count - 1)].id)
         return true
     }
 
@@ -520,8 +542,10 @@ final class BarModel {
     @discardableResult
     func acceptSuggestion(_ suggestion: Suggestion? = nil) -> Bool {
         // A finished line such as `3 + 4 ` keeps ⇥ for forms until a row is picked with ↑↓.
-        guard suggestion != nil || isUnfinished || completionChoice != .automatic else { return false }
-        guard let row = suggestion ?? highlightedSuggestion, let updated = suggestionEdit(row) else { return false }
+        let rows = suggestions
+        guard suggestion != nil || isUnfinished || selected(in: rows) != nil else { return false }
+        let row = if let suggestion { rows.first { $0.id == suggestion.id } } else { highlighted(in: rows) }
+        guard let row, let updated = suggestionEdit(row) else { return false }
         guard replaceInput(input.startIndex..<input.endIndex, with: updated) else { return false }
         if case .recent = row { dismissSuggestions() }
         return true
@@ -597,7 +621,7 @@ final class BarModel {
     }
 
     func submit() {
-        if case .selected = completionChoice, let row = highlightedSuggestion {
+        if let row = selected(in: suggestions) {
             if case .recent(let entry) = row { reuse(entry) } else { acceptSuggestion(row) }
         } else if let chosenRecent {
             reuse(chosenRecent)

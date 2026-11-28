@@ -20,6 +20,7 @@ struct BarView: View {
             inputRow(shown, isLong: isLong)
             if model.helpIsOpen {
                 HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
+                    .e2eView("help")
             } else {
                 if shown.showsResult {
                     if let curves = shown.plot {
@@ -34,17 +35,19 @@ struct BarView: View {
                             .allowsHitTesting(!hidden)
                             .accessibilityHidden(hidden)
                     }
-                    if !shown.forms.isEmpty { formsLine(shown) }
+                    if !shown.forms.isEmpty { formsLine(shown).e2eView("forms") }
                 }
                 if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
                 if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
                     scopeLine(shown.variables)
+                        .e2eView("scope")
                         .disabled(model.held != nil)
                 }
                 footer(shown.footer)
                     .disabled(model.held != nil)
                     .allowsHitTesting(model.held == nil)
                     .accessibilityHidden(model.held != nil)
+                suggestionList(shown.footer)
             }
         }
         .frame(width: BarController.width)
@@ -220,7 +223,7 @@ struct BarView: View {
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
         let heldHeight = held && inputHeight > 0 ? inputHeight : nil
-        return ZStack(alignment: .leading) {
+        return ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {   // the typeset preview sits on the field's baseline
             TextField("", text: $model.input, selection: $model.inputSelection)
                 .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
                 .textFieldStyle(.plain)
@@ -252,12 +255,14 @@ struct BarView: View {
                         }
                         if !ghost.isEmpty {
                             Text(ghost).font(Theme.math(inputSize)).foregroundStyle(Theme.ink3)
+                                .e2eView("ghost")
                         }
                     }
                     .fixedSize()
                     .frame(minWidth: rawWidth, alignment: .leading)
                     Color.clear.frame(width: 0, height: 0)
                 }
+                .transaction { $0.animation = nil; $0.disablesAnimations = true }
                 .onGeometryChange(for: PreviewFit.self) { frame in
                     PreviewFit(source: source, held: held, fits: frame.size.height > 0)
                 } action: { fit in
@@ -290,49 +295,68 @@ struct BarView: View {
                 .frame(minHeight: Theme.hit)
                 .padding(.leading, Theme.textColumn)
                 .padding(.bottom, Theme.rowInset)
-        case .hint(let hint): argumentHint(hint)
+                .e2eView("matrix-hint")
+        case .hint(let hint): argumentHint(hint).e2eView("argument")
         case .recent: recentList
-        case let .suggestions(rows, selected, source, answer, acceptsTab):
-            suggestionList(rows, selected: selected, source: source, answer: answer, acceptsTab: acceptsTab)
+        case .suggestions: EmptyView()
         }
     }
 
-    private func suggestionList(_ rows: [Suggestion], selected: String?, source: String?, answer: Answer?, acceptsTab: Bool) -> some View {
+    private func suggestionList(_ footer: BarModel.Footer) -> some View {
+        let content: ([Suggestion], String?, String?, Answer?, Bool) = switch footer {
+        case let .suggestions(rows, selected, source, answer, acceptsTab): (rows, selected, source, answer, acceptsTab)
+        default: ([], nil, nil, nil, false)
+        }
+        let (rows, selected, source, answer, acceptsTab) = content
         let firstRecent = rows.first(where: \.isRecent)?.id
+        let liveIDs = model.held == nil ? nil : Set(model.suggestions.map(\.id))
         return VStack(alignment: .leading, spacing: 2) {
-            Rectangle().fill(Theme.line).frame(height: Theme.hairline)
-                .padding(.bottom, 6)
-                .accessibilityHidden(true)
-            ForEach(rows) { row in
-                if case .recent(let entry) = row {
-                    if row.id == firstRecent {
-                        Text("Recent")
-                            .font(.system(size: hintSize, weight: .semibold))
-                            .foregroundStyle(Theme.ink3)
-                            .padding(.leading, Theme.textColumn - Theme.recentListInset)
-                            .padding(.top, 8)
-                            .padding(.bottom, 4)
-                            .accessibilityAddTraits(.isHeader)
-                    } else { suggestionRule }
-                    recentOption(entry, selected: row.id == selected) { model.acceptSuggestion(row) }
-                } else {
-                    if row.id != rows.first?.id { suggestionRule }
-                    suggestionOption(row, selected: row.id == selected, source: row.id == selected ? source : nil,
-                                     answer: row.id == selected ? answer : nil)
-                }
+            if !rows.isEmpty {
+                Rectangle().fill(Theme.line).frame(height: Theme.hairline)
+                    .padding(.bottom, 6)
+                    .accessibilityHidden(true)
             }
-            Text(acceptsTab ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
-                .font(.system(size: hintSize))
-                .foregroundStyle(Theme.ink3)
-                .frame(minHeight: Theme.hit)
-                .padding(.leading, Theme.textColumn - Theme.recentListInset)
-                .padding(.top, 6)
-                .padding(.bottom, Theme.rowInset)
-                .accessibilityHidden(true)
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 2) {
+                    if case .recent(let entry) = row {
+                        if row.id == firstRecent {
+                            Text("Recent")
+                                .font(.system(size: hintSize, weight: .semibold))
+                                .foregroundStyle(Theme.ink3)
+                                .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                                .padding(.top, 8)
+                                .padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
+                        } else { suggestionRule }
+                        recentOption(entry, selected: row.id == selected) { model.acceptSuggestion(row) }
+                            .e2eView("row:recent:\(entry.input)")
+                    } else {
+                        if row.id != rows.first?.id { suggestionRule }
+                        suggestionOption(row, selected: row.id == selected, source: row.id == selected ? source : nil,
+                                         answer: row.id == selected ? answer : nil)
+                            .e2eView("row:\(row.id)")
+                    }
+                }
+                .allowsHitTesting(liveIDs?.contains(row.id) ?? true)
+                .accessibilityHidden(liveIDs?.contains(row.id) == false)
+            }
+            if !rows.isEmpty {
+                Text(acceptsTab ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
+                    .font(.system(size: hintSize))
+                    .foregroundStyle(Theme.ink3)
+                    .frame(minHeight: Theme.hit)
+                    .padding(.leading, Theme.textColumn - Theme.recentListInset)
+                    .padding(.top, 6)
+                    .padding(.bottom, Theme.rowInset)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, Theme.recentListInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Suggestions")
+        .accessibilityHidden(rows.isEmpty)
+        .e2eView("suggestions")
+        .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 
     private var suggestionRule: some View {
@@ -361,17 +385,20 @@ struct BarView: View {
                     case .recent:
                         EmptyView()
                     }
-                    if let source, let answer, !answer.isError, !answer.text.isEmpty {
+                    if let source {
                         HStack(spacing: buttonSize * Theme.relationSpace) {
-                            ViewThatFits(in: .horizontal) {
-                                InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
-                                Text(source).lineLimit(2)
+                            if let answer, !answer.isError, !answer.text.isEmpty {
+                                ViewThatFits(in: .horizontal) {
+                                    InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
+                                    Text(source).lineLimit(2)
+                                }
+                                Text(answer.approximate ? "≈" : "=").accessibilityHidden(true)
+                                previewValue(answer, size: buttonSize)
                             }
-                            Text(answer.approximate ? "≈" : "=").accessibilityHidden(true)
-                            previewValue(answer, size: buttonSize)
                         }
                         .font(Theme.math(buttonSize))
                         .foregroundStyle(Theme.ink2)
+                        .e2eView("example:\(row.id)")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,7 +584,7 @@ struct BarView: View {
             }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ParkedButtonStyle())
         .accessibilityLabel { _ in
             SpokenLabel { InputSyntax(row.input, logReading: row.logReading).spoken + ", " + row.spoken }
         }
@@ -660,7 +687,7 @@ struct BarView: View {
                         .frame(minWidth: Theme.hit, minHeight: Theme.hit)
                         .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ParkedButtonStyle())
                     .accessibilityLabel("Insert \(variable.name)")
                     .accessibilityValue(BarModel.largeAnswerSummary(variable.answer.text, digits: variable.answer.decimalDigitCount) ?? variable.answer.text)
                 }
@@ -695,7 +722,7 @@ struct BarView: View {
                             }
                             .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ParkedButtonStyle())
                     .disabled(model.held != nil)
                     .accessibilityHidden(model.held != nil)
                     .accessibilityAddTraits(on ? .isSelected : [])
@@ -727,6 +754,7 @@ struct BarView: View {
         if let note {
             Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
+                .e2eView("note")
         }
     }
 
@@ -773,7 +801,7 @@ struct BarView: View {
             .frame(width: Theme.hit * scale, height: Theme.hit * scale)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ParkedButtonStyle(parked: model.held != nil))
         .padding(.trailing, -6)   // pulled right by its inset so the icon's edge meets the right line
         .help("\(label) (⌘C)")
         .accessibilityLabel(label)
@@ -877,3 +905,20 @@ extension Status {
         }
     }
 }
+
+/// A parked control keeps its dim-free label while its button action is disabled.
+private struct ParkedButtonStyle: ButtonStyle {
+    var parked = true
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let opacity = configuration.isPressed ? 0.7 : (enabled || parked ? 1 : 0.5)
+        configuration.label.opacity(opacity)
+    }
+}
+
+#if !DEBUG
+private extension View {
+    func e2eView(_ name: String) -> some View { self }
+}
+#endif

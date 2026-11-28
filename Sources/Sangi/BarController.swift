@@ -108,6 +108,10 @@ class BarPanel: NSPanel {
                 editor.scrollRangeToVisible(selection)
             }
         }
+        model.fieldMatchesInput = { [weak self] in
+            guard let self, let editor = firstResponder as? NSTextView, editor.isFieldEditor else { return true }
+            return editor.string == model.input
+        }
         model.measureCardHeight = { [weak self] in
             guard let self, isVisible, frame.height > 0 else { return nil }
             return frame.height

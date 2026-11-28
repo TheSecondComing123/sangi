@@ -9,6 +9,7 @@ import SwiftUI
 final class E2E {
     nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
     nonisolated static let snapshotScale: CGFloat = 2
+    static var viewRecorder: ViewRecorder?
 
     private let clipboard = Clipboard()
     private let model: BarModel
@@ -54,6 +55,9 @@ final class E2E {
     }
 
     private func run(_ steps: [[String: Any]], output: URL, appearance: NSAppearance.Name) async throws {
+        if steps.contains(where: { $0["measureViews"] != nil || $0["measureResize"] != nil }) {
+            Self.viewRecorder = ViewRecorder()
+        }
         NSApp.appearance = NSAppearance(named: appearance)
         panel.appearance = NSApp.appearance
         panel.alphaValue = 0
@@ -120,6 +124,12 @@ final class E2E {
                     try changeSetting(change.first!)
                 case ("measureResize", let edit as [String: String]) where edit.count == 1:
                     try await measureResize(edit.first!, withUndo: testsUndo)
+                case ("measureViews", let probe as [String: Any]):
+                    guard let required = probe["keep"] as? [String],
+                          let edit = probe.filter({ $0.key != "keep" }) as? [String: String], edit.count == 1 else {
+                        throw Failure("measureViews needs one edit and a keep list")
+                    }
+                    try await measureResize(edit.first!, withUndo: testsUndo, keeping: required)
                 case ("measureSummon", let measure as Bool) where measure:
                     try await measureSummon(cold: false)
                     try await measureSummon(cold: true)
@@ -147,24 +157,39 @@ final class E2E {
 
     private static let offscreen = NSPoint(x: -20_000, y: -20_000)
 
-    private func measureResize(_ edit: (key: String, value: String), withUndo: Bool) async throws {
+    private func measureResize(_ edit: (key: String, value: String), withUndo: Bool,
+                               keeping requiredViews: [String]? = nil) async throws {
         // Record displayed sizes at each runloop turn, including asynchronous result and message delivery.
         try await Task.sleep(for: .milliseconds(50))
         var frames: [CGSize] = [panel.frame.size]
         var editorWidths: [CGFloat] = []
+        let recorder = Self.viewRecorder
+        let before = recorder?.mounted ?? [:]
+        recorder?.begin()
+        var viewEvents: [ViewRecorder.Event] = []
+        func sampleViews() {
+            guard let events = recorder?.drain(), !events.isEmpty else { return }
+            viewEvents.append(contentsOf: events)
+            let trace = events.map { "\($0.kind.rawValue) \($0.name)@\($0.token.uuidString.prefix(8))" }.joined(separator: ", ")
+            FileHandle.standardOutput.write(Data("turn \(frames.count) views: \(trace)\n".utf8))
+        }
         let resumesFactors = edit.key == "key" && edit.value == "cmd-return" && model.canKeepGoing
         let loop = CFRunLoopGetMain()
         guard let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
                                                                true, CFIndex.max, { _, _ in
             MainActor.assumeIsolated {
                 frames.append(self.panel.frame.size)
+                sampleViews()
                 if let editor = self.panel.firstResponder as? NSTextView {
                     editorWidths.append(editor.visibleRect.width)
                 }
             }
         }) else { throw Failure("could not observe the runloop") }
         CFRunLoopAddObserver(loop, observer, .commonModes)
-        defer { CFRunLoopRemoveObserver(loop, observer, .commonModes) }
+        defer {
+            CFRunLoopRemoveObserver(loop, observer, .commonModes)
+            recorder?.end()
+        }
         if edit.key == "paced" {
             for character in edit.value {
                 try withUndoGroup(if: withUndo) { try type(String(character)) }
@@ -183,14 +208,33 @@ final class E2E {
             }
         }
         if !resumesFactors { await model.waitForEvaluation() }
+        if requiredViews != nil { await model.waitForTargetPreview() }
         try await Task.sleep(for: .milliseconds(250))
         frames.append(panel.frame.size)
+        sampleViews()
         let changes = frames.enumerated().filter { $0.offset == 0 || frames[$0.offset - 1] != $0.element }.map(\.element)
         let trace = changes.map { "\($0.width)×\($0.height)" }.joined(separator: " → ")
         let widths = editorWidths.enumerated().filter { $0.offset == 0 || editorWidths[$0.offset - 1] != $0.element }.map(\.element)
         let line = "resize \(edit.key) \(edit.value.debugDescription), \(frames.count) turns: \(trace), editor: \(widths)\n"
         FileHandle.standardOutput.write(Data(line.utf8))
-        guard changes.count <= 2 else { throw Failure("bar resized more than once: " + trace) }
+        if let requiredViews {
+            let after = recorder?.mounted ?? [:]
+            let survivingRows = Set(before.keys.filter { $0.hasPrefix("row:") && after[$0] != nil })
+            for name in survivingRows.union(requiredViews).sorted() {
+                guard let token = before[name], token == after[name],
+                      !viewEvents.contains(where: { $0.name == name && ($0.kind == .inserted || $0.kind == .removed) }) else {
+                    throw Failure("view did not stay mounted: \(name)")
+                }
+            }
+            if let pulse = viewEvents.first(where: { $0.kind == .enablement && survivingRows.contains($0.name) }) {
+                throw Failure("surviving row toggled enablement: \(pulse.name)")
+            }
+            if let animation = viewEvents.first(where: { $0.kind == .animated }) {
+                throw Failure("animated transaction reached \(animation.name)")
+            }
+        } else if changes.count > 2 {
+            throw Failure("bar resized more than once: " + trace)
+        }
     }
 
     private func measureSummon(cold: Bool) async throws {
@@ -238,6 +282,8 @@ final class E2E {
 
     private func changeSetting(_ change: (key: String, value: Any)) throws {
         switch (change.key, change.value) {
+        case ("targetPreviewDelayMs", let delay as Int) where (0...200).contains(delay):
+            model.e2eTargetPreviewDelay = .milliseconds(delay)
         case ("degrees", let value as Bool): model.math.degrees = value
         case ("decimalPlaces", let value as Int) where MathOptions.decimalRange.contains(value): model.math.decimalPlaces = value
         case ("caretIsXOR", let value as Bool): model.math.caretIsXOR = value
@@ -538,6 +584,63 @@ final class E2E {
     private static func fail(_ message: String) -> Never {
         FileHandle.standardError.write(Data("e2e: \(message)\n".utf8))
         exit(EXIT_FAILURE)
+    }
+}
+
+@MainActor
+final class ViewRecorder {
+    enum Kind: String { case inserted, removed, animated, enablement }
+    struct Event {
+        let kind: Kind
+        let name: String
+        let token: UUID
+    }
+
+    private(set) var mounted: [String: UUID] = [:]
+    private var pending: [Event]?
+    func begin() { pending = [] }
+    func end() { pending = nil }
+
+    func record(_ kind: Kind, _ name: String, _ token: UUID) {
+        if kind == .inserted { mounted[name] = token }
+        if kind == .removed, mounted[name] == token { mounted.removeValue(forKey: name) }
+        pending?.append(Event(kind: kind, name: name, token: token))
+    }
+
+    func drain() -> [Event] {
+        guard let events = pending, !events.isEmpty else { return [] }
+        pending = []
+        return events
+    }
+}
+
+extension View {
+    @ViewBuilder func e2eView(_ name: String) -> some View {
+        if let recorder = E2E.viewRecorder { modifier(ViewProbe(name: name, recorder: recorder)) }
+        else { self }
+    }
+}
+
+private struct ViewProbe: ViewModifier {
+    let name: String
+    let recorder: ViewRecorder
+    @State private var token = UUID()
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        let token = token
+        content
+            .onAppear { recorder.record(.inserted, name, token) }
+            .onDisappear { recorder.record(.removed, name, token) }
+            .onChange(of: enabled) { _, _ in
+                if name.hasPrefix("row:") { recorder.record(.enablement, name, token) }
+            }
+            .transaction { @Sendable transaction in
+                guard transaction.animation != nil, !transaction.disablesAnimations else { return }
+                Task { @MainActor in
+                    recorder.record(.animated, name, token)
+                }
+            }
     }
 }
 #endif
