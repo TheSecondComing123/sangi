@@ -8,6 +8,7 @@ struct MathView: View {
     var size: CGFloat = Theme.answerSize
     var inlineFractions = false
     var inputLayout = false
+    var baselineLayout = false
 
 
     var body: some View { render(node, size) }
@@ -50,8 +51,10 @@ struct MathView: View {
         case .power(let base, let exponent):
             let script: MathNode
             if inputLayout, case .parens(let grouped) = exponent { script = grouped } else { script = exponent }
+            let lift = baselineLayout ? Self.baselineFromCenter(s) : 0
+            let alignment = rowAlignment
             return AnyView(row([render(inputLayout || base.isAtom ? base : .parens(base), s),
-                                AnyView(render(script, s * Theme.scriptScale).alignmentGuide(VerticalAlignment.center) { $0[.bottom] })]))
+                                AnyView(render(script, s * Theme.scriptScale).alignmentGuide(alignment) { $0[.bottom] + lift })]))
         case .add(let terms):
             return AnyView(row(terms.enumerated().map { i, term in
                 guard i > 0 else { return render(term, s) }
@@ -76,8 +79,10 @@ struct MathView: View {
             if inputLayout, name == "∫", args.count == 4 {
                 return AnyView(row([
                     AnyView(glyph("∫", s * 1.3).foregroundStyle(Theme.fnc)),
-                    AnyView(VStack(spacing: 0) { render(args[1], s * Theme.scriptScale); render(args[0], s * Theme.scriptScale) }
-                        .padding(.trailing, 6)),
+                    axisAligned(VStack(spacing: 0) {
+                        render(args[1], s * Theme.scriptScale)
+                        render(args[0], s * Theme.scriptScale)
+                    }.padding(.trailing, 6), size: s * 1.3),
                     render(args[2], s),
                     AnyView(glyph("d", s).foregroundStyle(Theme.fnc).padding(.leading, 6)),
                     render(args[3], s),
@@ -86,10 +91,10 @@ struct MathView: View {
             if inputLayout, args.isEmpty { return functionHead(name, s) }
             if inputLayout, ["ncr", "binomial", "comb"].contains(name.lowercased()), args.count == 2 {
                 let inner = s * Theme.fractionScale
-                return AnyView(row([glyph("(", s), AnyView(VStack(spacing: 0) {
+                return AnyView(row([glyph("(", s), axisAligned(VStack(spacing: 0) {
                     render(args[0], inner)
                     render(args[1], inner)
-                }.padding(.horizontal, s * 0.08)), glyph(")", s)]))
+                }.padding(.horizontal, s * 0.08), size: s), glyph(")", s)]))
             }
             if name == "√" || name == "sqrt", args.count == 1 { return radical(args[0], s) }
             if name == "abs", args.count == 1 { return AnyView(row([glyph("|", s), render(args[0], s), glyph("|", s)])) }
@@ -260,12 +265,19 @@ struct MathView: View {
         }.fixedSize())
     }
 
+    private var rowAlignment: VerticalAlignment { baselineLayout ? .firstTextBaseline : .center }
+
+    static func baselineFromCenter(_ size: CGFloat) -> CGFloat {
+        let font = Theme.appKitMath(size)
+        return (font.ascender + font.descender) / 2
+    }
+
     private func row(_ views: [AnyView]) -> some View {
-        HStack(alignment: .center, spacing: 0) { ForEach(views.indices, id: \.self) { views[$0] } }
+        HStack(alignment: rowAlignment, spacing: 0) { ForEach(views.indices, id: \.self) { views[$0] } }
     }
 
     private func glyph(_ text: String, _ s: CGFloat) -> AnyView {
-        AnyView(Text(text).font(Theme.math(s)).fixedSize())
+        AnyView(Text(text).font(Theme.math(s)).fixedSize().e2eGlyph(text))
     }
 
     private func binary(_ op: String, _ s: CGFloat) -> AnyView {
@@ -292,13 +304,13 @@ struct MathView: View {
             ]))
         }
         let inner = max(s * Theme.fractionScale, Theme.hintSize)
-        return AnyView(VStack(spacing: s * 0.08) {
+        return axisAligned(VStack(spacing: s * 0.08) {
             render(a, inner)
             Rectangle().frame(height: max(Theme.mathRule, s * 0.045))
             render(b, inner)
         }
         .fixedSize()
-        .padding(.horizontal, s * 0.08))
+        .padding(.horizontal, s * 0.08), size: s)
     }
 
     /// A drawn radical: the hook grows with its contents and its bar runs the full width, joined to the hook.
@@ -322,7 +334,7 @@ struct MathView: View {
 
     private func matrix(_ rows: [[MathNode]], _ s: CGFloat) -> AnyView {
         let inner = s * 0.8
-        return AnyView(Grid(horizontalSpacing: s * 0.6, verticalSpacing: s * 0.58) {
+        return axisAligned(Grid(horizontalSpacing: s * 0.6, verticalSpacing: s * 0.58) {
             ForEach(rows.indices, id: \.self) { r in
                 GridRow { ForEach(rows[r].indices, id: \.self) { c in render(rows[r][c], inner) } }
             }
@@ -330,7 +342,13 @@ struct MathView: View {
         .padding(.horizontal, s * 0.3)
         .padding(.vertical, s * 0.1)
         .overlay { Brackets(weight: max(Theme.mathRule, s * 0.045)) }
-        .fixedSize())
+        .fixedSize(), size: s)
+    }
+
+    private func axisAligned(_ view: some View, size: CGFloat) -> AnyView {
+        guard baselineLayout else { return AnyView(view) }
+        let offset = Self.baselineFromCenter(size)
+        return AnyView(view.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + offset })
     }
 
     /// Digit grouping: thin spaces in threes, only from five digits up (242 199 768, but 1471).

@@ -132,6 +132,7 @@ struct HelpView: View {
         let typed = Self.spelling(source, caretIsXOR: caretIsXOR)
         let literal = Text(typed).font(Theme.mono(Theme.hintSize * scale)).foregroundStyle(Theme.ink3)
             .accessibilityLabel("Type \(InputSyntax(typed).spoken)")
+            .e2eGlyph(typed)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 literal.fixedSize()
@@ -144,6 +145,7 @@ struct HelpView: View {
             }
         }
         .frame(minHeight: Theme.hit, alignment: .leading)
+        .e2eGlyphs("help:\(source)")
         .accessibilityElement(children: .combine)
     }
 

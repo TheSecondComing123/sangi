@@ -7,7 +7,6 @@ struct BarView: View {
     @State private var answerSize = CGSize.zero
     @State private var fieldWidth: CGFloat = 0
     @State private var previewFits = false
-    @State private var inputHeight: CGFloat = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -16,51 +15,53 @@ struct BarView: View {
         let hint = model.argumentHint
         let shown = model.shown
         let isLong = shown.summary == nil && (answerSize.width > 380 || answerSize.height > longHeight)
-        VStack(alignment: .leading, spacing: 0) {
-            inputRow(shown, isLong: isLong)
-            if model.helpIsOpen {
-                HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
-                    .e2eView("help")
-            } else {
-                if shown.showsResult {
-                    if let curves = shown.plot {
-                        MathView.Plot(curves: curves, scale: scale)
-                        if let note = shown.plotNote { statusLine(.warning(AttributedString(note))) }
-                    } else if isLong && !shown.answer.isEmpty { longRow(shown) }
-                    if let status = shown.status {
-                        let hidden = model.held != nil || model.status == nil
-                        statusLine(status, fix: shown.fix, canContinue: shown.canContinue, modulus: shown.modulus)
-                            .opacity(hidden ? 0 : 1)
-                            .disabled(hidden)
-                            .allowsHitTesting(!hidden)
-                            .accessibilityHidden(hidden)
+        CardHeight {
+            VStack(alignment: .leading, spacing: 0) {
+                inputRow(shown, isLong: isLong)
+                if model.helpIsOpen {
+                    HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
+                        .e2eView("help")
+                } else {
+                    if shown.showsResult {
+                        if let curves = shown.plot {
+                            MathView.Plot(curves: curves, scale: scale)
+                            if let note = shown.plotNote { statusLine(.warning(AttributedString(note))) }
+                        } else if isLong && !shown.answer.isEmpty { longRow(shown) }
+                        if let status = shown.status {
+                            let hidden = model.held != nil || model.status == nil
+                            statusLine(status, fix: shown.fix, canContinue: shown.canContinue, modulus: shown.modulus)
+                                .opacity(hidden ? 0 : 1)
+                                .disabled(hidden)
+                                .allowsHitTesting(!hidden)
+                                .accessibilityHidden(hidden)
+                        }
+                        if !shown.forms.isEmpty { formsLine(shown).e2eView("forms") }
                     }
-                    if !shown.forms.isEmpty { formsLine(shown).e2eView("forms") }
-                }
-                if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
-                if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
-                    scopeLine(shown.variables)
-                        .e2eView("scope")
+                    if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
+                    if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
+                        scopeLine(shown.variables)
+                            .e2eView("scope")
+                            .disabled(model.held != nil)
+                    }
+                    footer(shown.footer)
                         .disabled(model.held != nil)
+                        .allowsHitTesting(model.held == nil)
+                        .accessibilityHidden(model.held != nil)
+                    suggestionList(shown.footer)
                 }
-                footer(shown.footer)
-                    .disabled(model.held != nil)
-                    .allowsHitTesting(model.held == nil)
-                    .accessibilityHidden(model.held != nil)
-                suggestionList(shown.footer)
             }
+            .frame(width: BarController.width)
+            .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
+            // Reserve the old paper size through a burst without retaining its old answer after the hold ends.
+            .frame(height: model.reservedCardHeight, alignment: .top)
+            .clipped()
         }
-        .frame(width: BarController.width)
-        .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
-        // Reserve the old paper size through a burst without retaining its old answer after the hold ends.
-        .frame(height: model.reservedCardHeight, alignment: .top)
-        .clipped()
         #if DEBUG
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif
         .background {
             if shown.showsResult, !model.helpIsOpen, !shown.answer.isEmpty, shown.plot == nil {
-                answerView(shown).hidden().accessibilityHidden(true)
+                answerView(shown, inline: true).hidden().accessibilityHidden(true)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
             }
         }
@@ -83,6 +84,60 @@ struct BarView: View {
         }
         .task(id: ExampleRequest(expression: model.input.isEmpty && model.recent.isEmpty ? "" : nil, math: model.math)) {
             if model.input.isEmpty { await model.loadExamples() }
+        }
+    }
+
+    // Report an integral height for window sizing and fill the current host during placement.
+    // This keeps the card at the top even if AppKit is one layout pass behind its new size.
+    private struct CardHeight: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let card = subviews.first else { return .zero }
+            let size = card.sizeThatFits(proposal)
+            if let height = proposal.height, height.isFinite, height > 0 {
+                return CGSize(width: size.width, height: height)
+            }
+            return CGSize(width: size.width, height: ceil(size.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+
+    // Preserve the field's baseline as well as its height while the old answer is still beside it.
+    private struct InputLine: Layout {
+        let held: Bool
+
+        struct Metrics {
+            let height: CGFloat
+            let baseline: CGFloat
+        }
+
+        func makeCache(subviews: Subviews) -> Metrics? { nil }
+        // Keep the last placement when SwiftUI invalidates the new preview's layout.
+        func updateCache(_ cache: inout Metrics?, subviews: Subviews) {}
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Metrics?) -> CGSize {
+            let height = held ? cache?.height : nil
+            let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+            return CGSize(width: size.width, height: height ?? size.height)
+        }
+
+        func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                               subviews: Subviews, cache: inout Metrics?) -> CGFloat? {
+            guard guide == .firstTextBaseline else { return nil }
+            if held, let cache { return cache.baseline }
+            return subviews[0].dimensions(in: ProposedViewSize(width: bounds.width, height: nil))[guide]
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Metrics?) {
+            let size = ProposedViewSize(width: bounds.width, height: held ? cache?.height : nil)
+            let dimensions = subviews[0].dimensions(in: size)
+            let baseline = dimensions[VerticalAlignment.firstTextBaseline]
+            let offset = held ? (cache?.baseline ?? baseline) - baseline : 0
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + offset), anchor: .topLeading, proposal: size)
+            if !held { cache = Metrics(height: dimensions.height, baseline: baseline) }
         }
     }
 
@@ -128,12 +183,12 @@ struct BarView: View {
 
     private func answerFont(_ shown: BarModel.Shown) -> Font { shown.form.isCode ? Theme.mono(inputSize) : Theme.math(Theme.answerSize * scale) }
 
-    private func answerView(_ shown: BarModel.Shown) -> some View {
+    private func answerView(_ shown: BarModel.Shown, inline: Bool = false) -> some View {
         Group {
             if shown.plot != nil { EmptyView() }
-            else if let summary = shown.summary { Text(summary).font(.system(size: bodySize)) }
-            else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale) }
-            else { Text(shown.answer).font(answerFont(shown)) }
+            else if let summary = shown.summary { Text(summary).font(.system(size: bodySize)).e2eGlyph(summary) }
+            else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale, baselineLayout: inline) }
+            else { Text(shown.answer).font(answerFont(shown)).e2eGlyph(shown.answer) }
         }
         .foregroundStyle(Theme.ink)
         .fixedSize()
@@ -153,13 +208,14 @@ struct BarView: View {
                         Text(text)
                             .font(answerFont(shown))
                             .lineSpacing(4)
+                            .e2eGlyph(text, region: "answer")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollIndicators(.never)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ScrollView([.horizontal, .vertical]) { answerView(shown) }
+                    ScrollView([.horizontal, .vertical]) { answerView(shown).e2eGlyphs("answer") }
                         .scrollIndicators(.never)
                         .defaultScrollAnchor(.topLeading)
                         .frame(height: min(max(answerSize.height, longLine), longHeight))
@@ -179,30 +235,37 @@ struct BarView: View {
 
     private func inputRow(_ shown: BarModel.Shown, isLong: Bool) -> some View {
         let showResult = shown.showsResult && !model.helpIsOpen
-        return HStack(spacing: Theme.rowGap) {
+        let baselineFromCenter = MathView.baselineFromCenter(inputSize)
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.rowGap) {
             Glyph.prompt
                 .stroke(Theme.ink3, style: Glyph.stroke(1.8))
                 .frame(width: Theme.gutterWidth * scale, height: Theme.gutterWidth * scale)
                 .frame(height: Theme.hit * scale)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
+                .e2eBaseline("prompt-baseline")
                 .accessibilityHidden(true)
             inputField(isLong: isLong)
             if showResult, shown.plot != nil {
-                copyButton.disabled(model.held != nil || !model.canCopyResult)
+                copyButton.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
+                    .disabled(model.held != nil || !model.canCopyResult)
                     .accessibilityHidden(model.held != nil)
             } else if showResult && !shown.answer.isEmpty && !isLong {
-                HStack(spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if !answerOwnsRelation(shown) {
                         Text(shown.approximate ? "≈" : "=")
                             .font(Theme.math(relationSize))
                             .foregroundStyle(Theme.fnc)
                             .padding(.horizontal, relationSize * Theme.relationSpace)
                     }
-                    answerView(shown)
+                    answerView(shown, inline: true).e2eBaseline("answer-baseline").e2eGlyphs("answer")
                 }
                 .fixedSize()   // the answer never gives way to the text field: = included
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(answerLabel(shown))
-                if shown.hasCopy { copyButton.disabled(model.held != nil).accessibilityHidden(model.held != nil) }
+                if shown.hasCopy {
+                    copyButton.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
+                        .disabled(model.held != nil).accessibilityHidden(model.held != nil)
+                }
             }
         }
         .frame(minHeight: 46)
@@ -222,65 +285,79 @@ struct BarView: View {
         let held = model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
-        let heldHeight = held && inputHeight > 0 ? inputHeight : nil
-        return ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {   // the typeset preview sits on the field's baseline
-            TextField("", text: $model.input, selection: $model.inputSelection)
-                .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
-                .textFieldStyle(.plain)
-                .font(Theme.math(inputSize))
-                .foregroundStyle(visible ? Color.clear : Theme.ink2)
-                .tint(Theme.accent)
-                .focused($focused)
-                .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
-                .onChange(of: isLong) { model.keepCaretVisible?() }
-                .onChange(of: model.reservedCardHeight != nil) { _, reserved in
-                    if !reserved { model.keepCaretVisible?() }
-                }
-                .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
-                    if source.isEmpty {
-                        Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+        #if DEBUG
+        let drawCaret = focused || E2E.measuresCaret
+        #else
+        let drawCaret = focused
+        #endif
+        return InputLine(held: held) {
+            ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                TextField("", text: $model.input, selection: $model.inputSelection)
+                    .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
+                    .textFieldStyle(.plain)
+                    .font(Theme.math(inputSize))
+                    .foregroundStyle(visible ? Color.clear : Theme.ink2)
+                    .tint(Theme.accent)
+                    .focused($focused)
+                    .e2eBaseline("field-baseline")
+                    .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
+                    .onChange(of: isLong) { model.keepCaretVisible?() }
+                    .onChange(of: model.reservedCardHeight != nil) { _, reserved in
+                        if !reserved { model.keepCaretVisible?() }
                     }
-                }
-            if candidate {
-                ViewThatFits(in: heldHeight == nil ? .horizontal : [.horizontal, .vertical]) {
-                    HStack(spacing: 0) {
-                        InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading,
-                                  variables: names, wave: wave, waveVisible: waveVisible, caretIsXOR: model.math.caretIsXOR)
-                            .foregroundStyle(Theme.ink2)
-                        if !rawTail.isEmpty {
-                            Text(rawTail).font(Theme.math(inputSize)).foregroundStyle(Theme.ink)
-                        }
-                        if focused {
-                            Rectangle().fill(Theme.accent).frame(width: 2, height: relationSize).padding(.leading, 2)
-                        }
-                        if !ghost.isEmpty {
-                            Text(ghost).font(Theme.math(inputSize)).foregroundStyle(Theme.ink3)
-                                .e2eView("ghost")
+                    .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                        if source.isEmpty {
+                            Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
                         }
                     }
-                    .fixedSize()
-                    .frame(minWidth: rawWidth, alignment: .leading)
-                    Color.clear.frame(width: 0, height: 0)
+                if candidate {
+                    ViewThatFits(in: held ? [.horizontal, .vertical] : .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading,
+                                      variables: names, wave: wave, waveVisible: waveVisible, caretIsXOR: model.math.caretIsXOR)
+                                .foregroundStyle(Theme.ink2)
+                                .e2eBaseline("math-baseline", active: visible)
+                                .e2eGlyph("input-math", region: "input-math", active: visible)
+                            if !rawTail.isEmpty {
+                                Text(rawTail).font(Theme.math(inputSize)).foregroundStyle(Theme.ink)
+                            }
+                            if drawCaret {
+                                typesetCaret(visible: visible)
+                            }
+                            if !ghost.isEmpty {
+                                Text(ghost).font(Theme.math(inputSize)).foregroundStyle(Theme.ink3)
+                                    .e2eView("ghost")
+                            }
+                        }
+                        .fixedSize()
+                        .frame(minWidth: rawWidth, alignment: .leading)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .transaction { $0.animation = nil; $0.disablesAnimations = true }
+                    .onGeometryChange(for: PreviewFit.self) { frame in
+                        PreviewFit(source: source, held: held, fits: frame.size.height > 0)
+                    } action: { fit in
+                        if fit.source == model.input, fit.held == (model.held != nil) { previewFits = fit.fits }
+                    }
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .transaction { $0.animation = nil; $0.disablesAnimations = true }
-                .onGeometryChange(for: PreviewFit.self) { frame in
-                    PreviewFit(source: source, held: held, fits: frame.size.height > 0)
-                } action: { fit in
-                    if fit.source == model.input, fit.held == (model.held != nil) { previewFits = fit.fits }
-                }
-                .opacity(visible ? 1 : 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
         }
-        .frame(height: heldHeight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if fieldWidth > 0 { model.keepCaretVisible?() }
             fieldWidth = width
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if model.held == nil { inputHeight = height }
-        }
+    }
+
+    private func typesetCaret(visible: Bool) -> some View {
+        let font = Theme.appKitMath(inputSize)
+        let ascent = font.ascender.rounded()
+        return Rectangle().fill(Theme.accent)
+            .frame(width: 2, height: font.ascender - font.descender)
+            .e2eGlyph("caret", region: "caret", active: visible)
+            .alignmentGuide(.firstTextBaseline) { _ in ascent }
     }
 
     @ViewBuilder private func footer(_ footer: BarModel.Footer) -> some View {
@@ -382,6 +459,7 @@ struct BarView: View {
                         Text(unit.symbol).font(Theme.math(bodySize))
                     case .variable(let definition):
                         Text(MathView.mathItalic(definition.name)).font(Theme.math(bodySize))
+                            .e2eGlyph(definition.name).e2eGlyphs("variable:\(definition.name)")
                     case .recent:
                         EmptyView()
                     }
@@ -390,14 +468,15 @@ struct BarView: View {
                             if let answer, !answer.isError, !answer.text.isEmpty {
                                 ViewThatFits(in: .horizontal) {
                                     InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
-                                    Text(source).lineLimit(2)
+                                    Text(source).lineLimit(2).e2eGlyph(source)
                                 }
-                                Text(answer.approximate ? "≈" : "=").accessibilityHidden(true)
+                                Text(answer.approximate ? "≈" : "=").e2eGlyph(answer.approximate ? "≈" : "=").accessibilityHidden(true)
                                 previewValue(answer, size: buttonSize)
                             }
                         }
                         .font(Theme.math(buttonSize))
                         .foregroundStyle(Theme.ink2)
+                        .e2eGlyphs("example:\(row.id)")
                         .e2eView("example:\(row.id)")
                     }
                 }
@@ -423,10 +502,10 @@ struct BarView: View {
     private func previewValue(_ answer: Answer, size: CGFloat) -> some View {
         let summary = BarModel.largeAnswerSummary(answer.text, digits: answer.decimalDigitCount)
         return ViewThatFits(in: .horizontal) {
-            if let summary { Text(summary).font(.system(size: size)) }
+            if let summary { Text(summary).font(.system(size: size)).e2eGlyph(summary) }
             else {
                 if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: true) }
-                Text(answer.text).font(Theme.math(size))
+                Text(answer.text).font(Theme.math(size)).e2eGlyph(answer.text)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -553,21 +632,21 @@ struct BarView: View {
             HStack(spacing: 16) {
                 ViewThatFits {
                     InputMath(source: row.input, size: bodySize, logReading: row.logReading, compact: true)
-                    Text(row.input)
+                    Text(row.input).e2eGlyph(row.input)
                 }
                 .foregroundStyle(selected ? Theme.ink : Theme.ink3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: recentHeight)
                 .clipped()
                 HStack(spacing: bodySize * Theme.relationSpace) {
-                    if row.approximate { Text("≈").foregroundStyle(Theme.fnc) }
+                    if row.approximate { Text("≈").foregroundStyle(Theme.fnc).e2eGlyph("≈") }
                     ViewThatFits {
                         if let tree = row.tree { MathView(node: tree, size: bodySize, inlineFractions: true).fixedSize() }
                         let text = row.text.count > 28 ? row.tree?.exactCopy(.unicode) ?? row.text : row.text
                         if let summary = BarModel.compactValue(Answer(text: text, tree: row.tree)) {
-                            Text(summary)
+                            Text(summary).e2eGlyph(summary)
                         } else {
-                            Text(MathView.grouped(row.text))
+                            Text(MathView.grouped(row.text)).e2eGlyph(row.text)
                         }
                     }
                 }
@@ -575,6 +654,7 @@ struct BarView: View {
                 .frame(width: BarController.width / 2, height: recentHeight, alignment: .trailing)
             }
             .font(Theme.math(bodySize))
+            .e2eGlyphs("recent:\(row.input)")
             .lineLimit(scale == 1 ? 1 : 3)
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
@@ -675,15 +755,16 @@ struct BarView: View {
                         focused = true
                     } label: {
                         HStack(spacing: bodySize * Theme.relationSpace) {
-                            Text(MathView.mathItalic(variable.name)).font(Theme.math(bodySize))
-                            Text("=").font(Theme.math(bodySize))
+                            Text(MathView.mathItalic(variable.name)).font(Theme.math(bodySize)).e2eGlyph(variable.name)
+                            Text("=").font(Theme.math(bodySize)).e2eGlyph("=")
                             if let summary = BarModel.compactValue(variable.answer) {
-                                Text(summary).font(Theme.math(bodySize))
+                                Text(summary).font(Theme.math(bodySize)).e2eGlyph(summary)
                             } else {
                                 previewValue(variable.answer, size: bodySize)
                             }
                         }
                         .foregroundStyle(Theme.ink3)
+                        .e2eGlyphs("scope:\(variable.name)")
                         .frame(minWidth: Theme.hit, minHeight: Theme.hit)
                         .contentShape(.rect)
                     }
@@ -754,6 +835,7 @@ struct BarView: View {
         if let note {
             Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
+                .e2eGlyph(note).e2eGlyphs("note")
                 .e2eView("note")
         }
     }
@@ -918,7 +1000,10 @@ private struct ParkedButtonStyle: ButtonStyle {
 }
 
 #if !DEBUG
-private extension View {
+extension View {
     func e2eView(_ name: String) -> some View { self }
+    func e2eGlyphs(_ region: String) -> some View { self }
+    func e2eGlyph(_ text: String, region: String? = nil, active: Bool = true) -> some View { self }
+    func e2eBaseline(_ name: String, active: Bool = true) -> some View { self }
 }
 #endif

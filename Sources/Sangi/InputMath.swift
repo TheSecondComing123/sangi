@@ -13,7 +13,7 @@ struct InputMath: View {
 
     var body: some View {
         let syntax = makeSyntax(source)
-        HStack(spacing: 0) {
+        HStack(alignment: compact ? .center : .firstTextBaseline, spacing: 0) {
             if let wave, let range = Range(wave, in: source) {
                 render(makeSyntax(String(source[..<range.lowerBound])))
                 Text(source[range])
@@ -40,7 +40,7 @@ struct InputMath: View {
     }
 
     private func render(_ syntax: InputSyntax) -> some View {
-        MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true)
+        MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true, baselineLayout: !compact)
     }
 
     private struct Wave: Shape {

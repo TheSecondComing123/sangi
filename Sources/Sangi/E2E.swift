@@ -10,6 +10,9 @@ final class E2E {
     nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
     nonisolated static let snapshotScale: CGFloat = 2
     static var viewRecorder: ViewRecorder?
+    static var glyphRecorder: GlyphRecorder?
+    static var measuresCaret = false
+    private static let caretRegions = ["caret", "input-math", "field-baseline", "math-baseline", "prompt-baseline", "answer-baseline"]
 
     private let clipboard = Clipboard()
     private let model: BarModel
@@ -58,6 +61,10 @@ final class E2E {
         if steps.contains(where: { $0["measureViews"] != nil || $0["measureResize"] != nil }) {
             Self.viewRecorder = ViewRecorder()
         }
+        Self.measuresCaret = steps.contains { $0["measureCaret"] != nil }
+        let glyphRegions = steps.flatMap { ($0["measureGlyphs"] as? [String: Any])?["keep"] as? [String] ?? [] }
+            + (Self.measuresCaret ? Self.caretRegions : [])
+        if !glyphRegions.isEmpty { Self.glyphRecorder = GlyphRecorder(regions: Set(glyphRegions)) }
         NSApp.appearance = NSAppearance(named: appearance)
         panel.appearance = NSApp.appearance
         panel.alphaValue = 0
@@ -130,6 +137,14 @@ final class E2E {
                         throw Failure("measureViews needs one edit and a keep list")
                     }
                     try await measureResize(edit.first!, withUndo: testsUndo, keeping: required)
+                case ("measureGlyphs", let probe as [String: Any]):
+                    guard let regions = probe["keep"] as? [String], !regions.isEmpty,
+                          let edit = probe.filter({ $0.key != "keep" && $0.key != "held" }) as? [String: String],
+                          edit.count == 1 else { throw Failure("measureGlyphs needs one edit and a keep list") }
+                    try await measureResize(edit.first!, withUndo: testsUndo,
+                                            glyphs: regions, whileHeld: probe["held"] as? Bool == true)
+                case ("measureCaret", let mode as String) where ["plain", "typeset"].contains(mode):
+                    try await measureCaret(typeset: mode == "typeset")
                 case ("measureSummon", let measure as Bool) where measure:
                     try await measureSummon(cold: false)
                     try await measureSummon(cold: true)
@@ -158,13 +173,18 @@ final class E2E {
     private static let offscreen = NSPoint(x: -20_000, y: -20_000)
 
     private func measureResize(_ edit: (key: String, value: String), withUndo: Bool,
-                               keeping requiredViews: [String]? = nil) async throws {
+                               keeping requiredViews: [String]? = nil, glyphs: [String]? = nil,
+                               whileHeld: Bool = false) async throws {
         // Record displayed sizes at each runloop turn, including asynchronous result and message delivery.
         try await Task.sleep(for: .milliseconds(50))
         var frames: [CGSize] = [panel.frame.size]
         var editorWidths: [CGFloat] = []
         let recorder = Self.viewRecorder
         let before = recorder?.mounted ?? [:]
+        let glyphRecorder = Self.glyphRecorder
+        if glyphs != nil { panel.contentView?.layoutSubtreeIfNeeded() }
+        let reference = glyphRecorder?.frames(in: glyphs ?? []) ?? [:]
+        var glyphTurns: [(held: Bool, frames: [String: [GlyphRecorder.Run]])] = []
         recorder?.begin()
         var viewEvents: [ViewRecorder.Event] = []
         func sampleViews() {
@@ -180,6 +200,9 @@ final class E2E {
             MainActor.assumeIsolated {
                 frames.append(self.panel.frame.size)
                 sampleViews()
+                if let glyphs, let glyphRecorder {
+                    glyphTurns.append((self.model.held != nil, glyphRecorder.frames(in: glyphs)))
+                }
                 if let editor = self.panel.firstResponder as? NSTextView {
                     editorWidths.append(editor.visibleRect.width)
                 }
@@ -217,7 +240,26 @@ final class E2E {
         let widths = editorWidths.enumerated().filter { $0.offset == 0 || editorWidths[$0.offset - 1] != $0.element }.map(\.element)
         let line = "resize \(edit.key) \(edit.value.debugDescription), \(frames.count) turns: \(trace), editor: \(widths)\n"
         FileHandle.standardOutput.write(Data(line.utf8))
-        if let requiredViews {
+        if let glyphs {
+            guard !glyphTurns.isEmpty else { throw Failure("no recorded glyph turns") }
+            let trace = glyphTurns.enumerated().map { turn, sample in
+                "glyph turn \(turn + 1), held=\(sample.held): \(sample.frames)\n"
+            }.joined()
+            FileHandle.standardOutput.write(Data(trace.utf8))
+            let measured = glyphTurns.filter { !whileHeld || $0.held }
+            guard !measured.isEmpty else { throw Failure("no glyph turns while holding the answer") }
+            for region in glyphs {
+                guard let expected = reference[region], !expected.isEmpty else {
+                    throw Failure("no reference glyphs in \(region)")
+                }
+                for (turn, sample) in measured.enumerated() {
+                    let actual = sample.frames[region] ?? []
+                    guard actual.count == expected.count, zip(expected, actual).allSatisfy({ $0.matches($1) }) else {
+                        throw Failure("\(region) moved at sample \(turn + 1): \(expected) → \(actual)")
+                    }
+                }
+            }
+        } else if let requiredViews {
             let after = recorder?.mounted ?? [:]
             let survivingRows = Set(before.keys.filter { $0.hasPrefix("row:") && after[$0] != nil })
             for name in survivingRows.union(requiredViews).sorted() {
@@ -234,6 +276,40 @@ final class E2E {
             }
         } else if changes.count > 2 {
             throw Failure("bar resized more than once: " + trace)
+        }
+    }
+
+    private func measureCaret(typeset: Bool) async throws {
+        try await Task.sleep(for: .milliseconds(200))
+        guard let content = panel.contentView, let editor = panel.firstResponder as? NSTextView else { throw Failure("missing field editor") }
+        let selection = NSRange(location: editor.selectedRange().location, length: 0)
+        let screen = editor.firstRect(forCharacterRange: selection, actualRange: nil)
+        let nativeRect = content.convert(panel.convertFromScreen(screen), from: nil)
+        let native = CGRect(x: nativeRect.minX, y: content.isFlipped ? nativeRect.minY : content.bounds.height - nativeRect.maxY,
+                            width: nativeRect.width, height: nativeRect.height)
+        let frames = Self.glyphRecorder?.frames(in: Self.caretRegions) ?? [:]
+        print("native caret \(native), \(frames)")
+        guard let field = frames["field-baseline"]?.first?.frame,
+              let prompt = frames["prompt-baseline"]?.first?.frame,
+              abs(field.minY - prompt.minY) <= 0.5 else {
+            throw Failure("input and prompt baselines differ")
+        }
+        if let answer = frames["answer-baseline"]?.first?.frame, abs(field.minY - answer.minY) > 0.5 {
+            throw Failure("input and answer baselines differ")
+        }
+        if typeset {
+            guard let caret = frames["caret"]?.first?.frame,
+                  let math = frames["math-baseline"]?.first?.frame,
+                  let run = frames["input-math"]?.first?.frame,
+                  abs(caret.minX - run.maxX) <= 0.5,
+                  abs(field.minY - math.minY) <= 0.5,
+                  abs(caret.minY - native.minY) <= 0.5, abs(caret.maxY - native.maxY) <= 0.5 else {
+                throw Failure("typeset caret or baseline does not match native field")
+            }
+        } else {
+            guard frames["caret"] == nil, let font = editor.font else { throw Failure("expected the native caret") }
+            let advance = (editor.string as NSString).size(withAttributes: [.font: font]).width
+            guard abs(native.minX - field.minX - advance) <= 0.5 else { throw Failure("native caret has an unexpected gap") }
         }
     }
 
@@ -641,6 +717,105 @@ private struct ViewProbe: ViewModifier {
                     recorder.record(.animated, name, token)
                 }
             }
+    }
+}
+
+@MainActor
+final class GlyphRecorder {
+    struct Run: CustomStringConvertible {
+        let text: String
+        let frame: CGRect
+
+        var description: String { "\(text.debugDescription)@\(frame)" }
+
+        func matches(_ other: Run) -> Bool {
+            text == other.text && abs(frame.minX - other.frame.minX) <= 0.25
+                && abs(frame.minY - other.frame.minY) <= 0.25 && abs(frame.width - other.frame.width) <= 0.25
+                && abs(frame.height - other.frame.height) <= 0.25
+        }
+    }
+
+    let regions: Set<String>
+    fileprivate let markers = NSHashTable<GlyphMarker.View>.weakObjects()
+
+    init(regions: Set<String>) { self.regions = regions }
+
+    func frames(in regions: [String]) -> [String: [Run]] {
+        var result: [String: [Run]] = [:]
+        for marker in markers.allObjects where regions.contains(marker.region) {
+            guard let content = marker.window?.contentView, !marker.isHiddenOrHasHiddenAncestor else { continue }
+            let frame = content.convert(marker.bounds, from: marker)
+            result[marker.region, default: []].append(Run(text: marker.text, frame: frame))
+        }
+        return result.mapValues { $0.sorted {
+            ($0.text, $0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height)
+                < ($1.text, $1.frame.minX, $1.frame.minY, $1.frame.width, $1.frame.height)
+        } }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var e2eRegion: String?
+}
+
+extension View {
+    @ViewBuilder func e2eGlyphs(_ region: String) -> some View {
+        if E2E.glyphRecorder != nil { environment(\.e2eRegion, region) }
+        else { self }
+    }
+
+    @ViewBuilder func e2eGlyph(_ text: String, region: String? = nil, active: Bool = true) -> some View {
+        if active, let recorder = E2E.glyphRecorder { modifier(GlyphProbe(text: text, region: region, recorder: recorder)) }
+        else { self }
+    }
+
+    func e2eBaseline(_ name: String, active: Bool = true) -> some View {
+        overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+            if active, E2E.glyphRecorder?.regions.contains(name) == true {
+                Color.clear.frame(width: 0, height: 0)
+                    .alignmentGuide(.firstTextBaseline) { $0[.top] }
+                    .e2eGlyph(name, region: name)
+            }
+        }
+    }
+}
+
+private struct GlyphProbe: ViewModifier {
+    let text: String
+    let region: String?
+    let recorder: GlyphRecorder
+    @Environment(\.e2eRegion) private var containingRegion
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let region = region ?? containingRegion, recorder.regions.contains(region) {
+                GlyphMarker(text: text, region: region, recorder: recorder)
+            }
+        }
+    }
+}
+
+// Read the placed AppKit frames at the end of the runloop. SwiftUI can report geometry
+// for speculative size proposals that never become a displayed frame.
+private struct GlyphMarker: NSViewRepresentable {
+    let text: String
+    let region: String
+    let recorder: GlyphRecorder
+
+    final class View: NSView {
+        var text = ""
+        var region = ""
+    }
+
+    func makeNSView(context: Context) -> View {
+        let view = View()
+        recorder.markers.add(view)
+        return view
+    }
+
+    func updateNSView(_ view: View, context: Context) {
+        view.text = text
+        view.region = region
     }
 }
 #endif
