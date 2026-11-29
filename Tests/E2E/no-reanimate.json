@@ -69,7 +69,7 @@
   {"paste":"2^200"},
   {"wait":"idle"},
   {"expect":{"note":"61 digits"}},
-  {"measureViews":{"type":"1","keep":["forms","note","scope"]}},
+  {"measureViews":{"type":"1","keep":["forms","note","scope"],"mayHideWhileWorking":["forms","note"]}},
   {"expect":{"note":"603 digits"}},
   {"key":"cmd-?"},
   {"expect":{"help":true,"helpExamples":8}},

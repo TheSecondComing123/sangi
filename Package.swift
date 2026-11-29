@@ -14,10 +14,11 @@ let package = Package(
             name: "CQalc",
             cxxSettings: [.unsafeFlags(["-isystem", useVendor ? "\(vendorPrefix)/include" : "/opt/homebrew/include"])],
             linkerSettings: useVendor ? [
-                .unsafeFlags(["qalculate", "mpfr", "gmpxx", "gmp"].map { "\(vendorPrefix)/lib/lib\($0).a" }),
+                .unsafeFlags(["qalculate", "flint", "mpfr", "gmpxx", "gmp"].map { "\(vendorPrefix)/lib/lib\($0).a" }),
                 .linkedLibrary("xml2"), .linkedLibrary("curl"), .linkedLibrary("iconv"),
             ] : [
-                .unsafeFlags(["-L/opt/homebrew/lib"]), .linkedLibrary("qalculate"), .linkedLibrary("gmp"),
+                .unsafeFlags(["-L/opt/homebrew/lib"]),
+                .linkedLibrary("qalculate"), .linkedLibrary("flint"), .linkedLibrary("gmp"),
             ]
         ),
         .testTarget(name: "SangiTests", dependencies: ["Sangi"]),

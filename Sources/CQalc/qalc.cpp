@@ -1,11 +1,15 @@
 #include "qalc.h"
 #include <libqalculate/qalculate.h>
 #include <gmpxx.h>
+#include <flint/fmpz.h>
+#include <flint/fmpz_factor.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <complex>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -13,11 +17,13 @@
 #include <cerrno>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <pthread.h>
 #include <map>
 #include <memory>
 #include <limits>
 #include <set>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -65,11 +71,7 @@ static Calculator *shared() {
     return c;
 }
 
-struct FactorWork {
-    std::vector<mpz_class> pending;
-    std::map<mpz_class, unsigned long> found;
-    mpz_class x = 2, y = 2, seed = 1;
-};
+struct FactorWork;
 
 struct QalcValue {
     MathStructure exact;
@@ -338,89 +340,188 @@ static Number number(const mpz_class &n) {
     return result;
 }
 
-static bool prime(mpz_srcptr n) {
-    if (mpz_cmp_ui(n, 2) < 0) return false;
-    if (!mpz_fits_ulong_p(n)) return mpz_probab_prime_p(n, 25) != 0;
-    const unsigned long p = mpz_get_ui(n);
-    if (p % 2 == 0) return p == 2;
-    unsigned long d = p - 1;
-    const int s = __builtin_ctzl(d);
-    d >>= s;
-    // These witnesses cover every unsigned 64-bit integer.
-    for (unsigned long a : {2UL, 325UL, 9375UL, 28178UL, 450775UL, 9780504UL, 1795265022UL}) {
-        if (a % p == 0) continue;
-        mpz_class x, base(a), exponent(d), modulus(p);
-        mpz_powm(x.get_mpz_t(), base.get_mpz_t(), exponent.get_mpz_t(), modulus.get_mpz_t());
-        if (x == 1 || x == p - 1) continue;
-        for (int i = 1; i < s && x != p - 1; ++i) x = (x * x) % modulus;
-        if (x != p - 1) return false;
-    }
-    return true;
+using Clock = std::chrono::steady_clock;
+
+struct FlintInteger {
+    fmpz_t raw;
+    FlintInteger() { fmpz_init(raw); }
+    explicit FlintInteger(mpz_srcptr n) : FlintInteger() { fmpz_set_mpz(raw, n); }
+    FlintInteger(const FlintInteger &) = delete;
+    ~FlintInteger() { fmpz_clear(raw); }
+};
+
+static mpz_class integer(const fmpz *n) {
+    mpz_class value;
+    fmpz_get_mpz(value.get_mpz_t(), n);
+    return value;
 }
 
-static void factorInteger(Calculator *c, FactorWork &work,
-                          std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) {
-    auto running = [&] { return !c->aborted() && std::chrono::steady_clock::now() < deadline; };
-    while (!work.pending.empty() && running()) {
-        auto &remaining = work.pending.back();
-        if (work.x == 2 && work.y == 2 && work.seed == 1) {
-            for (unsigned long p = 2; p < 1000 && remaining > 1 && running(); ++p) {
-                if (!mpz_divisible_ui_p(remaining.get_mpz_t(), p)) continue;
-                const mpz_class divisor(p);
-                const auto count = mpz_remove(remaining.get_mpz_t(), remaining.get_mpz_t(), divisor.get_mpz_t());
-                work.found[divisor] += count;
-            }
-            if (!running()) return;
-            if (remaining == 1 || prime(remaining.get_mpz_t())) {
-                if (remaining > 1) ++work.found[remaining];
-                work.pending.pop_back();
-                continue;
-            }
-            if (mpz_perfect_power_p(remaining.get_mpz_t())) {
-                mpz_class root;
-                const auto bits = mpz_sizeinbase(remaining.get_mpz_t(), 2);
-                for (unsigned long exponent = 2; exponent < bits && running(); ++exponent) {
-                    if (!mpz_root(root.get_mpz_t(), remaining.get_mpz_t(), exponent)) continue;
-                    work.pending.pop_back();
-                    work.pending.insert(work.pending.end(), exponent, root);
-                    break;
+// Factor workers own their inputs and never touch the Calculator or request. FLINT's
+// uninterruptible calls can finish after Stop, with a fixed bound on abandoned work.
+static std::atomic<int> flintJobs{0};
+
+static void prepareFlint() {
+    static const bool initialized = [] {
+        flint_set_num_threads(4);
+        flint_reset_num_workers(0);
+        return true;
+    }();
+    (void)initialized;
+}
+
+static bool running(Calculator *c, Clock::time_point deadline) {
+    return !c->aborted() && Clock::now() < deadline;
+}
+
+template<class Result>
+class FlintJob {
+    std::mutex mutex;
+    std::condition_variable finished;
+    std::optional<Result> result;
+
+public:
+    template<class Operation>
+    static std::shared_ptr<FlintJob> start(Operation operation) {
+        if (flintJobs.fetch_add(1) >= 2) {
+            --flintJobs;
+            return {};
+        }
+        auto job = std::make_shared<FlintJob>();
+        prepareFlint();
+        try {
+            std::thread([job, operation = std::move(operation)] {
+                flint_reset_num_workers(3);
+                auto result = operation();
+                flint_cleanup();
+                {
+                    std::lock_guard lock(job->mutex);
+                    job->result = std::move(result);
+                    --flintJobs;
                 }
-                continue;
+                job->finished.notify_one();
+            }).detach();
+        } catch (const std::system_error &) {
+            --flintJobs;
+            return {};
+        }
+        return job;
+    }
+
+    std::optional<Result> wait(Calculator *c, Clock::time_point deadline) {
+        std::unique_lock lock(mutex);
+        while (!result && running(c, deadline))
+            finished.wait_until(lock, std::min(deadline, Clock::now() + std::chrono::milliseconds(5)));
+        return result;
+    }
+};
+
+static bool flintPrime(mpz_srcptr n) {
+    if (mpz_cmp_ui(n, 2) < 0) return false;
+    const FlintInteger value(n);
+    return fmpz_is_prime(value.raw);
+}
+
+// Modular arithmetic keeps its existing probable-prime test on large moduli.
+static bool prime(mpz_srcptr n) {
+    return mpz_fits_ulong_p(n) ? flintPrime(n) : mpz_cmp_ui(n, 2) >= 0 && mpz_probab_prime_p(n, 25) != 0;
+}
+
+using Factors = std::map<mpz_class, unsigned long>;
+
+struct FactorPiece {
+    mpz_class n;
+    unsigned long exponent = 1;
+    unsigned long batch = 0;
+};
+
+struct FactorStep {
+    Factors found;
+    std::vector<FactorPiece> pending;
+};
+
+struct FactorWork : FactorStep {
+    std::shared_ptr<FlintJob<FactorStep>> job;
+};
+
+static FactorStep factorStep(FactorPiece piece) {
+    const auto bits = mpz_sizeinbase(piece.n.get_mpz_t(), 2);
+    const bool trial = bits > 32 && piece.batch == 0;
+    const FlintInteger n(piece.n.get_mpz_t());
+    FactorStep step;
+    if (trial || (bits <= 270 && piece.batch <= 1)) {
+        fmpz_factor_t factors;
+        fmpz_factor_init(factors);
+        bool complete = true;
+        // Publish small factors before entering the sieve or an expensive prime proof.
+        if (trial) complete = fmpz_factor_trial_range(factors, n.raw, 0, bits > 270 && bits <= 1024 ? 200000 : 1000);
+        else fmpz_factor(factors, n.raw);
+        for (slong i = 0; i < factors->num; ++i) {
+            auto factor = integer(factors->p + i);
+            const auto exponent = factors->exp[i] * piece.exponent;
+            if (!trial && !fmpz_is_prime(factors->p + i)) {
+                // FLINT's smooth factoring path can return the composite base of a perfect power.
+                const unsigned long batch = factor == piece.n ? 2 : 0;
+                step.pending.push_back({std::move(factor), exponent, batch});
+            } else {
+                step.found[factor] += exponent;
+                if (trial && !complete)
+                    mpz_remove(piece.n.get_mpz_t(), piece.n.get_mpz_t(), factor.get_mpz_t());
             }
         }
-        // Pollard rho with batched gcd. Keep the walk across time slices.
-        auto next = [&](mpz_class &n) {
-            n *= n;
-            n += work.seed;
-            n %= remaining;
-        };
-        auto step = [&] { next(work.x); next(work.y); next(work.y); };
-        const mpz_class previous_x = work.x, previous_y = work.y;
-        mpz_class gcd, product = 1;
-        for (int i = 0; i < 128; ++i) {
-            if (!running()) return;
-            step();
-            product *= work.x - work.y;
-            product %= remaining;
+        fmpz_factor_clear(factors);
+        if (complete) return step;
+    } else if (piece.batch == 1) {
+        if (fmpz_is_prime(n.raw)) {
+            step.found[piece.n] += piece.exponent;
+            return step;
         }
-        mpz_gcd(gcd.get_mpz_t(), product.get_mpz_t(), remaining.get_mpz_t());
-        if (gcd == remaining) {
-            work.x = previous_x;
-            work.y = previous_y;
-            do {
-                step();
-                const mpz_class difference = work.x - work.y;
-                mpz_gcd(gcd.get_mpz_t(), difference.get_mpz_t(), remaining.get_mpz_t());
-            } while (gcd == 1 && running());
-            if (!running()) return;
+        FlintInteger root;
+        if (const int power = fmpz_is_perfect_power(root.raw, n.raw)) {
+            step.pending.push_back({integer(root.raw), piece.exponent * power});
+            return step;
         }
-        if (gcd == 1) continue;
-        work.x = work.y = 2;
-        if (gcd == remaining) { ++work.seed; continue; }
-        remaining /= gcd;
-        work.pending.push_back(gcd);
-        work.seed = 1;
+    } else {
+        FlintInteger divisor;
+        flint_rand_t random;
+        flint_rand_init(random);
+        flint_rand_set_seed(random, piece.batch, 1);
+        // Raise the bound in stages and keep the next curve queued in the checkpoint.
+        const ulong bound = piece.batch <= 8 ? 2000 : piece.batch <= 32 ? 11000 : 50000;
+        const int split = fmpz_factor_ecm(divisor.raw, 8, bound, 10 * bound, random, n.raw);
+        flint_rand_clear(random);
+        if (split) {
+            auto factor = integer(divisor.raw);
+            if (factor > 1 && factor < piece.n) {
+                step.pending.push_back({piece.n / factor, piece.exponent});
+                step.pending.push_back({std::move(factor), piece.exponent});
+                return step;
+            }
+        }
     }
+    ++piece.batch;
+    step.pending.push_back(std::move(piece));
+    return step;
+}
+
+// False means no worker was available. A time slice leaves its in-flight step in the checkpoint.
+static bool factorInteger(Calculator *c, FactorWork &work, Clock::time_point deadline) {
+    while (!work.pending.empty() && running(c, deadline)) {
+        const auto &piece = work.pending.back();
+        std::optional<FactorStep> step;
+        if (mpz_sizeinbase(piece.n.get_mpz_t(), 2) <= 32) {
+            step = factorStep(piece);
+        } else {
+            if (!work.job) work.job = FlintJob<FactorStep>::start([piece] { return factorStep(piece); });
+            if (!work.job) return false;
+            step = work.job->wait(c, deadline);
+            if (!step) break;
+            work.job.reset();
+        }
+        work.pending.pop_back();
+        for (const auto &[factor, count] : step->found) work.found[factor] += count;
+        for (auto &remaining : step->pending) work.pending.push_back(std::move(remaining));
+    }
+    return true;
 }
 
 static MathStructure factorProduct(const std::map<mpz_class, unsigned long> &powers, bool negative) {
@@ -564,20 +665,21 @@ static bool divisorFunction(const MathStructure &input, int operation, MathStruc
         return true;
     }
     if (mpz_sizeinbase(n.get_mpz_t(), 2) > 65) return false;
-    FactorWork work;
-    work.pending.push_back(n);
-    factorInteger(shared(), work, std::chrono::steady_clock::now() + std::chrono::milliseconds(200));
-    if (!work.pending.empty()) return false;
-    mpz_class value = operation == 2 ? n : mpz_class(1);
-    for (const auto &[prime, exponent] : work.found) {
-        if (operation == 2) value = (value / prime) * (prime - 1);
-        else if (operation == 1) {
-            mpz_class power;
-            mpz_pow_ui(power.get_mpz_t(), prime.get_mpz_t(), exponent + 1);
-            value *= (power - 1) / (prime - 1);
-        } else value *= exponent + 1;
+    auto calculate = [n, operation] {
+        const FlintInteger input(n.get_mpz_t());
+        FlintInteger value;
+        if (operation == 2) fmpz_euler_phi(value.raw, input.raw);
+        else fmpz_divisor_sigma(value.raw, operation, input.raw);
+        return integer(value.raw);
+    };
+    if (mpz_sizeinbase(n.get_mpz_t(), 2) <= 32) {
+        result.set(number(calculate()));
+    } else {
+        const auto job = FlintJob<mpz_class>::start(calculate);
+        const auto value = job ? job->wait(shared(), Clock::now() + std::chrono::milliseconds(200)) : std::nullopt;
+        if (!value) return false;
+        result.set(number(*value));
     }
-    result.set(number(value));
     return true;
 }
 
@@ -1610,7 +1712,22 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         const auto n = evaluated(parsed[0], eo);
         if (n.isInteger() && n.number().isRational()) {
             boolean = true;
-            result.set(prime(integer(n.number())) ? 1 : 0);
+            const mpz_class value(integer(n.number()));
+            if (mpz_sizeinbase(value.get_mpz_t(), 2) <= 64 || value < 2) {
+                result.set(flintPrime(value.get_mpz_t()) ? 1 : 0);
+            } else {
+                const auto job = FlintJob<bool>::start([value] { return flintPrime(value.get_mpz_t()); });
+                if (!job) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Number theory workers are busy");
+                }
+                const auto is_prime = job->wait(c, request.deadline);
+                if (!is_prime) {
+                    c->endTemporaryStopMessages(false);
+                    return nullptr;
+                }
+                result.set(*is_prime ? 1 : 0);
+            }
         }
     }
     c->endTemporaryStopMessages(false);
@@ -1957,11 +2074,15 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 const mpz_class original(integer(result.number()));
                 auto work = previous && previous->factors && previous->exact.equals(exact)
                     ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
-                if (work->pending.empty()) work->pending.emplace_back(abs(original));
-                factorInteger(c, *work, request.deadline);
+                if (work->pending.empty()) work->pending.push_back({abs(original)});
+                if (!factorInteger(c, *work, request.deadline)) return fail("Number theory workers are busy");
                 if (!work->pending.empty()) {
                     mpz_class rest = 1;
-                    for (const auto &n : work->pending) rest *= n;
+                    for (const auto &piece : work->pending) {
+                        mpz_class power;
+                        mpz_pow_ui(power.get_mpz_t(), piece.n.get_mpz_t(), piece.exponent);
+                        rest *= power;
+                    }
                     if (note) *note = strdup(std::to_string(rest.get_str().size()).c_str());
                     if (value) *value = new QalcValue{exact, work};
                     *flags = 8 | 256;
@@ -2377,6 +2498,7 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_
         if (error == 0) {
             error = pthread_create(&thread, &attributes, [](void *body) -> void * {
                 (*static_cast<std::function<void()> *>(body))();
+                flint_cleanup();
                 return nullptr;
             }, &work);
         }

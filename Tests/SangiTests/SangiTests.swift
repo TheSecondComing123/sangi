@@ -57,8 +57,23 @@ import Testing
     #expect(rounded.isInteger && !rounded.approximate && rounded.text == "1")
 }
 
+@Test func factorsSixtyDigitSemiprime() async throws {
+    let semiprime = "368265924740427185245819605693236444457792302212246418854441"
+    // A separate calculator measures actual factoring latency even when other tests are queued.
+    let start = ContinuousClock.now
+    let (status, text) = try evaluateInProcess("factor(\(semiprime))")
+    #expect(start.duration(to: .now) < .seconds(2))
+    #expect(status == 0 && text == "505323520460169201221392445831 ⋅ 728772578021043806046908271311\n")
+
+    let engine = Engine()
+    let square = await engine.evaluate("factor(30011*((2^61-1)*(2^89-1))^2)")
+    #expect(square.text == "30011 ⋅ 2305843009213693951² ⋅ 618970019642690137449562111²")
+    #expect(await engine.evaluate("isprime(\(semiprime))").text == "false")
+    #expect(await engine.evaluate("isprime(2^127-1)").text == "true")
+}
+
 @Test func cancellingFactoringReleasesSharedEngine() async throws {
-    let hard = "factor((2^127 - 1)*(2^61 - 1))"
+    let hard = "factor((2^127 - 1)*(2^521 - 1))"
     let active = Task { await Engine().evaluate(hard) }
     defer { active.cancel() }
     try await Task.sleep(for: .milliseconds(75))

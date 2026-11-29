@@ -249,6 +249,20 @@ import Testing
     #expect(complex.text == "4E−1 + 1i" && complex.approximate)
 }
 
+func evaluateInProcess(_ source: String, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> (Int32, String) {
+    let process = Process()
+    process.executableURL = URL(filePath: FileManager.default.currentDirectoryPath).appending(path: ".build/debug/Sangi")
+    process.arguments = ["--eval", source]
+    process.environment = environment
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    try process.run()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    return (process.terminationStatus, text)
+}
+
 @Test func bundledDefinitionsAreRequiredAndUserDefinitionsAreIgnored() throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let definitions = directory.appending(path: "definitions")
@@ -261,20 +275,10 @@ import Testing
     try Data(xml.utf8).write(to: definitions.appending(path: "variables.xml"))
 
     func evaluate(_ source: String, definitionsPath: String?) throws -> (Int32, String) {
-        let process = Process()
-        process.executableURL = URL(filePath: FileManager.default.currentDirectoryPath).appending(path: ".build/debug/Sangi")
-        process.arguments = ["--eval", source]
         var environment = ProcessInfo.processInfo.environment
         environment["QALCULATE_USER_DIR"] = directory.path
         environment["QALCULATE_DEFINITIONS_DIR"] = definitionsPath
-        process.environment = environment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        return (process.terminationStatus, text)
+        return try evaluateInProcess(source, environment: environment)
     }
 
     let missing = try evaluate("2+2", definitionsPath: directory.path)

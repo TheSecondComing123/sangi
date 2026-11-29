@@ -799,6 +799,9 @@ final class BarModel {
             release()
             statusInput = typed
             evaluationStatus = .working
+            #if DEBUG
+            E2E.viewRecorder?.startedWork()
+            #endif
         }
         self.progress = progress
         evaluation = Task {

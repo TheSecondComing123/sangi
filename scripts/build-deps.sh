@@ -15,17 +15,17 @@ vendor=$(cd .build/vendor && pwd -P)
 src=$vendor/src
 prefix=/usr/local/sangi
 installed=$vendor/prefix
-expected=$(awk 'NF {print $1, $2}' "$src/SHA256SUMS" | sort)
+expected=$({ awk 'NF {print $1, $2}' "$src/SHA256SUMS"; printf '%s %s\n' "$flint_sha256" "$flint.tar.gz"; } | sort)
 actual=$(cd "$src" && shasum -a 256 "${vendor_archives[@]}" | awk '{print $1, $2}' | sort)
 if [[ $actual != "$expected" ]]; then
-    echo 'Vendor archive checksums do not match SHA256SUMS.' >&2
+    echo 'Vendor archive checksums do not match the pinned checksums.' >&2
     exit 1
 fi
 
 stamp=$(cat scripts/build-deps.sh scripts/vendor-versions.sh "$src/SHA256SUMS" | shasum -a 256)
 if [[ -f $installed/.build-stamp && $(cat "$installed/.build-stamp") == "$stamp" &&
       -f $installed/lib/libgmp.a && -f $installed/lib/libgmpxx.a &&
-      -f $installed/lib/libmpfr.a && -f $installed/lib/libqalculate.a &&
+      -f $installed/lib/libmpfr.a && -f $installed/lib/libqalculate.a && -f $installed/lib/libflint.a &&
       -f $installed/share/qalculate/functions.xml ]]; then
     echo 'Vendor dependencies are up to date (source checksums verified).'
     exit 0
@@ -54,7 +54,7 @@ build() (
     make DESTDIR="$dest" install
 )
 
-echo 'Building static GMP, MPFR and libqalculate (arm64, macOS 26.0).'
+echo 'Building static GMP, MPFR, FLINT and libqalculate (arm64, macOS 26.0).'
 (
     for archive in "${vendor_archives[@]}"; do
         tar -xf "$src/$archive" -C "$work"
@@ -64,6 +64,8 @@ echo 'Building static GMP, MPFR and libqalculate (arm64, macOS 26.0).'
     rm "$staged/lib/libgmp.la" "$staged/lib/libgmpxx.la"
     build "$mpfr" --with-gmp="$staged"
     rm "$staged/lib/libmpfr.la"
+    CFLAGS="$CFLAGS -ffile-prefix-map=$work/$flint=$flint" \
+        build "$flint" --with-gmp="$staged" --with-mpfr="$staged"
     # The host iconv probe rejects macOS's legacy-character transliteration.
     # Use the SDK's iconv as requested. Curl headers are already on the SDK include path.
     CPPFLAGS="-I$staged/include" LDFLAGS="-L$staged/lib" \

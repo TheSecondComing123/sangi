@@ -132,11 +132,14 @@ final class E2E {
                 case ("measureResize", let edit as [String: String]) where edit.count == 1:
                     try await measureResize(edit.first!, withUndo: testsUndo)
                 case ("measureViews", let probe as [String: Any]):
+                    let mayHide = probe["mayHideWhileWorking"] as? [String] ?? []
                     guard let required = probe["keep"] as? [String],
-                          let edit = probe.filter({ $0.key != "keep" }) as? [String: String], edit.count == 1 else {
+                          mayHide.allSatisfy(required.contains),
+                          let edit = probe.filter({ !["keep", "mayHideWhileWorking"].contains($0.key) }) as? [String: String],
+                          edit.count == 1 else {
                         throw Failure("measureViews needs one edit and a keep list")
                     }
-                    try await measureResize(edit.first!, withUndo: testsUndo, keeping: required)
+                    try await measureResize(edit.first!, withUndo: testsUndo, keeping: required, mayHideWhileWorking: mayHide)
                 case ("measureGlyphs", let probe as [String: Any]):
                     guard let regions = probe["keep"] as? [String], !regions.isEmpty,
                           let edit = probe.filter({ $0.key != "keep" && $0.key != "held" }) as? [String: String],
@@ -153,13 +156,26 @@ final class E2E {
                 case ("snapWindow", let name as String):
                     guard snapshots.insert(name).inserted else { throw Failure("duplicate snapshot \(name)") }
                     try await snapshotWindow(name, to: output.appending(path: "\(name).png"))
-                case ("snap", let name as String):
-                    guard name.wholeMatch(of: #/(review\/)?[a-z0-9][a-z0-9-]*/#) != nil, snapshots.insert(name).inserted else {
-                        throw Failure("invalid or duplicate snapshot name \(name)")
+                case ("snap", _):
+                    let capture = value as? [String: Any]
+                    let expected = capture?["expect"] as? [String: Any]
+                    guard let name = (value as? String) ?? (capture?["name"] as? String),
+                          capture == nil || expected?.isEmpty == false,
+                          name.wholeMatch(of: #/(review\/)?[a-z0-9][a-z0-9-]*/#) != nil,
+                          snapshots.insert(name).inserted else {
+                        throw Failure("invalid or duplicate snapshot")
+                    }
+                    if let expected {
+                        try await eventually { mismatches(expected).isEmpty }
+                        otherwise: { mismatches(expected).joined(separator: "; ") }
                     }
                     // Resolve off-screen layout before giving its geometry updates a runloop to settle.
                     content.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(175)) // includes the 120 ms copy transition
+                    if let expected {
+                        let differences = mismatches(expected)
+                        guard differences.isEmpty else { throw Failure(differences.joined(separator: "; ")) }
+                    }
                     try snapshot(content, to: output.appending(path: "\(name).png"))
                 default:
                     throw Failure("invalid \(operation) step")
@@ -173,17 +189,24 @@ final class E2E {
     private static let offscreen = NSPoint(x: -20_000, y: -20_000)
 
     private func measureResize(_ edit: (key: String, value: String), withUndo: Bool,
-                               keeping requiredViews: [String]? = nil, glyphs: [String]? = nil,
+                               keeping requiredViews: [String]? = nil, mayHideWhileWorking: [String] = [],
+                               glyphs: [String]? = nil,
                                whileHeld: Bool = false) async throws {
         // Record displayed sizes at each runloop turn, including asynchronous result and message delivery.
         try await Task.sleep(for: .milliseconds(50))
+        let glyphRecorder = Self.glyphRecorder
+        var reference: [String: [GlyphRecorder.Run]] = [:]
+        if let glyphs, let glyphRecorder {
+            try await eventually {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                reference = glyphRecorder.frames(in: glyphs)
+                return glyphs.allSatisfy { reference[$0]?.isEmpty == false }
+            } otherwise: { "missing reference glyphs in \(glyphs.filter { reference[$0]?.isEmpty != false })" }
+        }
         var frames: [CGSize] = [panel.frame.size]
         var editorWidths: [CGFloat] = []
         let recorder = Self.viewRecorder
         let before = recorder?.mounted ?? [:]
-        let glyphRecorder = Self.glyphRecorder
-        if glyphs != nil { panel.contentView?.layoutSubtreeIfNeeded() }
-        let reference = glyphRecorder?.frames(in: glyphs ?? []) ?? [:]
         var glyphTurns: [(held: Bool, frames: [String: [GlyphRecorder.Run]])] = []
         recorder?.begin()
         var viewEvents: [ViewRecorder.Event] = []
@@ -262,9 +285,17 @@ final class E2E {
         } else if let requiredViews {
             let after = recorder?.mounted ?? [:]
             let survivingRows = Set(before.keys.filter { $0.hasPrefix("row:") && after[$0] != nil })
+            let progress = viewEvents.firstIndex { $0.kind == .working }
             for name in survivingRows.union(requiredViews).sorted() {
-                guard let token = before[name], token == after[name],
-                      !viewEvents.contains(where: { $0.name == name && ($0.kind == .inserted || $0.kind == .removed) }) else {
+                let removed = viewEvents.indices.filter { viewEvents[$0].name == name && viewEvents[$0].kind == .removed }
+                let inserted = viewEvents.indices.filter { viewEvents[$0].name == name && viewEvents[$0].kind == .inserted }
+                if let progress, mayHideWhileWorking.contains(name),
+                   removed.count == 1, inserted.count == 1,
+                   progress < removed[0], removed[0] < inserted[0],
+                   viewEvents[removed[0]].token == before[name], viewEvents[inserted[0]].token == after[name] {
+                    continue
+                }
+                guard let token = before[name], token == after[name], removed.isEmpty, inserted.isEmpty else {
                     throw Failure("view did not stay mounted: \(name)")
                 }
             }
@@ -577,6 +608,7 @@ final class E2E {
             "form": { model.title(for: model.shownForm) },
             "spoken": { model.spokenAnswer },
             "status": { model.status.map { String($0.text.characters) as Any } ?? NSNull() },
+            "factoring": { model.status == .working && model.isFactoring },
             "recent": { model.recent.count },
             "rows": { model.recentRows.map(\.input) },
             "selected": { model.recentSelection as Any? ?? NSNull() },
@@ -665,7 +697,7 @@ final class E2E {
 
 @MainActor
 final class ViewRecorder {
-    enum Kind: String { case inserted, removed, animated, enablement }
+    enum Kind: String { case inserted, removed, animated, enablement, working }
     struct Event {
         let kind: Kind
         let name: String
@@ -676,6 +708,11 @@ final class ViewRecorder {
     private var pending: [Event]?
     func begin() { pending = [] }
     func end() { pending = nil }
+
+    func startedWork() {
+        guard pending != nil else { return }
+        record(.working, "progress", UUID())
+    }
 
     func record(_ kind: Kind, _ name: String, _ token: UUID) {
         if kind == .inserted { mounted[name] = token }

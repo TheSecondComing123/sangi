@@ -15,7 +15,7 @@
   {"measureGlyphs":{"key":"delete","keep":["example:library:asin"]}},
   {"key":"cmd-a"},
   {"type":"sq"},
-  {"expect":{"suggestion":"sqrt(x)"}},
+  {"expect":{"suggestion":"sqrt(x)","example":"2 ⋅ √(2)"}},
   {"measureGlyphs":{"type":"r","keep":["example:library:sqrt"]}},
   {"key":"cmd-a"},
   {"paste":"radius = sqrt(8)"},

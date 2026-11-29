@@ -34,11 +34,13 @@ tar -xOf "$src/$gmp.tar.xz" "$gmp/COPYINGv3" > "$licenses/GMP-GPL-3.0.txt"
 tar -xOf "$src/$gmp.tar.xz" "$gmp/COPYING.LESSERv3" > "$licenses/GMP-LGPL-3.0.txt"
 tar -xOf "$src/$mpfr.tar.xz" "$mpfr/COPYING" > "$licenses/MPFR-GPL-3.0.txt"
 tar -xOf "$src/$mpfr.tar.xz" "$mpfr/COPYING.LESSER" > "$licenses/MPFR-LGPL-3.0.txt"
+tar -xOf "$src/$flint.tar.gz" "$flint/COPYING.LESSER" > "$licenses/FLINT-LGPL-3.0.txt"
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
 cat > "$licenses/SOURCE.txt" <<EOF
 Sangi $version — GPL-3.0-or-later
 libqalculate $qalc_version — GPL-2.0-or-later
 GMP $gmp_version and MPFR $mpfr_version — LGPL-3.0-or-later
+FLINT $flint_version — LGPL-3.0-or-later
 
 Corresponding source, dependency archives, and build scripts are in
 Sangi-$version-source.tar.gz alongside the app download at
@@ -46,6 +48,7 @@ https://github.com/alanthebagel/sangi/releases/tag/v$version
 EOF
 
 plutil -lint "$app/Contents/Info.plist"
+strip -S "$exe"
 codesign --force --sign - --options runtime "$app"
 codesign --verify --strict "$app"
 
@@ -53,6 +56,10 @@ links=$(otool -L "$exe")
 printf '%s\n' "$links"
 if ! awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// { exit 1 }' <<< "$links"; then
     echo 'Found a non-system dynamic dependency.' >&2
+    exit 1
+fi
+if strings - "$exe" | grep -E '/opt/homebrew|/Users/'; then
+    echo 'Found a local build path in the executable.' >&2
     exit 1
 fi
 archs=$(lipo -archs "$exe")

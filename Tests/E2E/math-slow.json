@@ -1,7 +1,6 @@
 [
-  {"type":"factor(2^128+1)"},
-  {"expect":{"status":"Calculating…","answer":""}},
-  {"snap":"slow"},
+  {"type":"factor((2^127-1)*(2^521-1))"},
+  {"snap":{"name":"slow","expect":{"status":"Calculating…","answer":"","factoring":true}}},
   {"key":"cmd-."},
   {"expect":{"status":"Stopped","answer":""}},
   {"key":"esc"},
