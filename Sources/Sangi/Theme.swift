@@ -25,7 +25,6 @@ enum Theme {
 
     static let settingsCard = color(0xFDFBF6, 0x2A2825)
     static let settingsPaper = color(0xF3EEE4, 0x262420)
-    static let seal = color(0xC73E3A, 0xD0483E)
     static let settingsWidth: CGFloat = 620
     static let welcomeWidth: CGFloat = 480
 

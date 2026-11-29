@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs xmlns="http://www.w3.org/2000/svg">
+<clipPath id="radical">
+<path d="M237 523 C275 534 321 496 351 516 C377 534 401 586 420 626 C461 530 478 411 516 336 C525 317 547 313 582 313 C646 311 738 301 779 313 Q788 316 783 325 L774 333 Q784 335 782 342 C773 363 754 381 733 382 C679 381 624 382 581 389 C541 472 500 669 451 729 C432 751 396 750 378 717 C349 667 332 604 307 587 C285 575 265 594 246 585 Q230 579 229 573 L244 556 Q234 549 232 541 Q228 534 237 523Z" fill="white" />
+</clipPath>
+<linearGradient id="lead" x1="0%" y1="0%" x2="36%" y2="100%">
+<stop stop-color="#c64b3f" />
+<stop offset="1" stop-color="#9e322c" />
+</linearGradient>
+</defs>
+<g xmlns="http://www.w3.org/2000/svg" transform="translate(526 515) scale(0.99) translate(-512 -512)">
+<g transform="" clip-path="url(#radical)">
+<path d="M213 495 H338 Q356 515 372 541 Q367 566 352 594 L335 633 H213Z" fill="url(#lead)" />
+</g>
+</g>
+</svg>

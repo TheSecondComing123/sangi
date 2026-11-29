@@ -6,6 +6,8 @@
     <string>Sangi</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.alanthebagel.Sangi</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleName</key>
     <string>Sangi</string>
     <key>CFBundlePackageType</key>

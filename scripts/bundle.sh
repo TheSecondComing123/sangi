@@ -25,6 +25,7 @@ src=.build/vendor/src
 mkdir -p "$app/Contents/MacOS" "$licenses"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 cp "$bin/Sangi" "$exe"
+cp Sources/Sangi/Resources/Icon/AppIcon.icns "$resources/"
 cp -R .build/vendor/prefix/share/qalculate "$resources/qalculate"
 
 cp LICENSE "$licenses/Sangi-GPL-3.0.txt"

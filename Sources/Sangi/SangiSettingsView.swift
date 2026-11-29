@@ -160,12 +160,10 @@ struct FirstLaunchView: View {
     var body: some View {
         VStack(spacing: 16) {
             VStack(spacing: 4) {
-                Image(systemName: "equal")
-                    .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(.white)
+                Image(nsImage: SangiApp.icon)
+                    .resizable()
+                    .scaledToFit()
                     .frame(width: 72, height: 72)
-                    .background(Theme.seal, in: .rect(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(.white.opacity(0.8), lineWidth: 2).padding(6))
                     .accessibilityHidden(true)
                     .padding(.bottom, 12)
                 HStack(alignment: .firstTextBaseline, spacing: 10) {

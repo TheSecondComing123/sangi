@@ -8,7 +8,11 @@ let package = Package(
     name: "Sangi",
     platforms: [.macOS(.v26)],
     targets: [
-        .executableTarget(name: "Sangi", dependencies: ["CQalc"]),
+        .executableTarget(
+            name: "Sangi", dependencies: ["CQalc"],
+            exclude: ["Resources/Icon/Layers"],
+            resources: [.copy("Resources/Icon/AppIcon.icns")]
+        ),
         // libqalculate is C++; this target exposes the two calls Sangi needs as plain C.
         .target(
             name: "CQalc",

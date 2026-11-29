@@ -86,6 +86,16 @@ enum InstanceLock {
 struct SangiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
+    @MainActor static let icon: NSImage = {
+        // SwiftPM runs and snapshot tests have no application bundle icon.
+        if Bundle.main.bundleURL.pathExtension != "app",
+           let url = Bundle.module.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        return NSApp.applicationIconImage
+    }()
+
     var body: some Scene {
         Settings {
             SangiSettingsView(model: BarController.shared.model, delegate: delegate)
@@ -158,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
         shortcutWarning = setShortcut(shortcut)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "equal.square", accessibilityDescription: "Sangi")
+        item.button?.image = MenuBarIcon.image
         item.isVisible = showInMenuBar
         item.menu = statusMenu()
         statusItem = item
@@ -261,6 +271,7 @@ extension AppDelegate {
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Sangi",
+            .applicationIcon: SangiApp.icon,
             .credits: credits,
         ])
     }
