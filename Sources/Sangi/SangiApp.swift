@@ -87,11 +87,17 @@ struct SangiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     @MainActor static let icon: NSImage = {
-        // SwiftPM runs and snapshot tests have no application bundle icon.
+        // SwiftPM runs and snapshot tests have no application bundle icon, so read it
+        // from the checkout above .build/. Resolved at runtime so the release binary
+        // carries no build path.
         if Bundle.main.bundleURL.pathExtension != "app",
-           let url = Bundle.module.url(forResource: "AppIcon", withExtension: "icns"),
-           let image = NSImage(contentsOf: url) {
-            return image
+           let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            var dir = exe.deletingLastPathComponent()
+            while dir.pathComponents.count > 1 {
+                let url = dir.appending(path: "Sources/Sangi/Resources/Icon/AppIcon.icns")
+                if let image = NSImage(contentsOf: url) { return image }
+                dir = dir.deletingLastPathComponent()
+            }
         }
         return NSApp.applicationIconImage
     }()
