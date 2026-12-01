@@ -319,10 +319,12 @@ struct Reading: Equatable {
                            i + 2 < tokens.count, tokens[i + 2].0.first?.isNumber == true { continue }
                         if previous.0.first?.isNumber == true, next.0.first?.isNumber == true, i + 2 < tokens.count,
                            tokens[i + 2].0.wholeMatch(of: name) != nil { continue }
-                        if cuts.isEmpty, !isForm(next.0), Words.correction(for: next.0) == nil, next.0.lowercased() != "base" {
+                        if cuts.isEmpty, !isForm(next.0), next.0.lowercased() != "base" {
                             let text = String(next.0)
-                            if ["x", "y", "z"].contains(text) || isCall(input, after: next.range.upperBound)
-                                || isFunction(text) || (text.count > 2 && "xyz".contains(text.last!) && isFunction(String(text.dropLast()))) { continue }
+                            if isCall(input, after: next.range.upperBound) || isFunction(text) { continue }
+                            if Words.correction(for: next.0) == nil,
+                               ["x", "y", "z"].contains(text) ||
+                                (text.count > 2 && "xyz".contains(text.last!) && isFunction(String(text.dropLast()))) { continue }
                         }
                         if next.0.lowercased() == "in", i + 2 < tokens.count {
                             let following = tokens[i + 2].0.lowercased()
@@ -889,9 +891,9 @@ struct Reading: Equatable {
             contextualForm = target.forms.count > 1 ? target.key : nil
             let mixedUnit = (target.id == .mixedUnits || target.key == "mixed") &&
                 (unitTargets > 0 || sourceMentionsUnits())
-            if mixedUnit || target.nativeView {
-                contextualForm = mixedUnit && target.key == "mixed" ? "mixed" : nil
-                nativeView = mixedUnit ? "mixed" : target.key
+            if mixedUnit {
+                contextualForm = target.key == "mixed" ? "mixed" : nil
+                nativeView = "mixed"
                 record(nil, name: target.conflictName, clause: clause)
             } else if let baseTitle {
                 baseTarget = baseTitle[...]

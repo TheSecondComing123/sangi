@@ -65,6 +65,10 @@ struct MathView: View {
             return AnyView(row([render(whole, s), fraction(numerator, denominator, s)]))
         case .mixed(let whole, let fraction):
             return AnyView(row([render(whole, s), render(fraction, s)]))
+        case .complexPhase(let magnitude, let phase, let notation):
+            if notation == .exponential { return render(MathNode.euler(magnitude, phase), s) }
+            return AnyView(row([render(magnitude.isSum ? .parens(magnitude) : magnitude, s),
+                                binary("∠", s), render(MathNode.polarAngle(phase, notation), s)]))
         case .power(let base, let exponent):
             let script: MathNode
             if inputLayout, case .parens(let grouped) = exponent { script = grouped } else { script = exponent }

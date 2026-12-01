@@ -2,7 +2,7 @@
   {"type":"2+3"},
   {"expect":{"input":"2+3","answer":"5"}},
   {"key":"cmd-?"},
-  {"expect":{"help":true,"focusedSurface":"help","helpExamples":14,"helpForms":["255 in hex","x^2-1 factored","1/(x^2-1) in partial fractions","11/8 as mixed","1/3 to 2 dp","pi/6 to degrees"],"helpKeys":"⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"}},
+  {"expect":{"help":true,"focusedSurface":"help","helpExamples":15,"helpForms":["255 in hex","x^2-1 factored","1/(x^2-1) in partial fractions","11/8 as mixed","1/3 to 2 dp","pi/6 to degrees","3+4i to polar"],"helpKeys":"⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"}},
   {"snap":"forms-help"},
   {"key":"esc"},
   {"expect":{"help":false,"focusedSurface":"input","input":"2+3"}},

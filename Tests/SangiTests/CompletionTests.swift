@@ -316,7 +316,7 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
         #expect(example.matches(result), Comment(rawValue: example.source))
     }
     await model.loadHelpExamples()
-    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 14)
+    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 15)
 }
 
 @Test @MainActor func connectorDraftsRetainBaseAndCommittedUnitsStillWork() async {

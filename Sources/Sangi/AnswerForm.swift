@@ -7,15 +7,16 @@ enum AnswerForm: Int, CaseIterable {
     case combined, factored, expanded, partialFractions, division
     case octal, roman, fraction, mixed, percent, engineering
     case boolean, number, bezout, tuple, congruence, pair, list
-    case radians, degrees, turns
+    case radians, degrees, turns, rectangular, polar, exponential
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
+    static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential][rawValue]
     }
 
     var title: String { id.label }
@@ -84,6 +85,9 @@ extension MathNode {
             return out
         case .divide(let a, let b): return "\\frac{\(a.latex)}{\(b.latex)}"
         case .mixed(let whole, let fraction): return whole.latex + #"\,"# + fraction.latex
+        case .complexPhase(let magnitude, let phase, let notation):
+            if notation == .exponential { return Self.euler(magnitude, phase).latex }
+            return magnitude.latex + #"\angle "# + Self.polarAngle(phase, notation).latex
         case .power(let base, let exponent): return (base.isAtom ? base.latex : "\\left(\(base.latex)\\right)") + "^{\(exponent.latex)}"
         case .negate(let x): return "-" + (x.isSum ? "\\left(\(x.latex)\\right)" : x.latex)
         case .function(let name, let args, let angle):
@@ -162,6 +166,11 @@ extension MathNode {
             return Self.unitFractions[b] ?? ""
         case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
         case .mixed(let whole, let fraction): return "\(whole.spoken) and \(fraction.spoken)"
+        case .complexPhase(let magnitude, let phase, let notation):
+            if notation == .exponential { return Self.euler(magnitude, phase).spoken }
+            let angle = notation == .degrees
+                ? Self.polarAngle(phase, notation).spoken : phase.spoken + " radians"
+            return "magnitude \(magnitude.spoken), phase \(angle)"
         case .power(let a, .number("2")): return "\(a.groupedSpeech) squared"
         case .power(let a, .number("3")): return "\(a.groupedSpeech) cubed"
         case .power(let a, let b): return "\(a.groupedSpeech) to the power of \(b.groupedSpeech)"
@@ -189,7 +198,7 @@ extension MathNode {
             if name == "log", let argument = args.first {
                 return "log base \(args.dropFirst().first?.spoken ?? "ten") of \(argument.spoken)"
             }
-            let units = angle == .degrees ? " in degrees" : ""
+            let units = angle == .degrees ? " in degrees" : angle == .radians ? " in radians" : ""
             return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ") + units
         case .vector(let items):
             if case .vector(let first)? = items.first {
@@ -265,7 +274,12 @@ extension MathNode {
     func code(_ language: CodeLanguage) -> String? { source(.code(language)) }
 
     func exactCopy(_ style: ExactCopy, caretIsXOR: Bool = false, quoteAlgebraSymbols: Bool = false) -> String? {
-        source(style == .unicode ? .unicode : caretIsXOR ? .plainPower : .plain, quoteAlgebraSymbols: quoteAlgebraSymbols)
+        let text = source(style == .unicode ? .unicode : caretIsXOR ? .plainPower : .plain,
+                          quoteAlgebraSymbols: quoteAlgebraSymbols)
+        if case .complexPhase = self, style == .unicode, caretIsXOR {
+            return text?.replacingOccurrences(of: "^", with: "**")
+        }
+        return text
     }
 
     private enum SourceStyle: Equatable {
@@ -427,6 +441,20 @@ extension MathNode {
             }
             let slash = style == .unicode && unitExpression == nil ? "⁄" : "/"
             return numerator + slash + denominator
+        case .complexPhase(let magnitude, let phase, let notation):
+            guard !style.isCode,
+                  let radius = magnitude.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols),
+                  let theta = phase.source(style) else { return nil }
+            let factor = magnitude.needsProductParens ? "(\(radius))" : radius
+            if notation == .exponential {
+                guard let exponent = Self.imaginaryPhase(phase).source(style) else { return nil }
+                return (magnitude == .number("1") ? "" : factor + "*") + "exp(" + exponent + ")"
+            }
+            let angle = phase.needsProductParens || phase.unsignedTerm?.needsProductParens == true
+                ? "(\(theta))" : theta
+            let unit = notation == .degrees ? "deg" : "rad"
+            let argument = "\(angle)*\(unit)"
+            return "\(factor)*(cos(\(argument))+i*sin(\(argument)))"
         case .mixed(let whole, let fraction):
             guard !style.isCode, let a = operand(whole, wrap: false),
                   let b = fraction.source(.plain) else { return nil }
@@ -456,13 +484,15 @@ extension MathNode {
                 return operand(value, wrap: !value.isAtom).map { "√" + $0 }
             }
             if style.isCode {
-                guard angle == nil else { return nil }
+                guard angle == nil || angle == .radians else { return nil }
                 if name == "log", let arguments = list(args) {
                     if arguments.count == 1 { return style.function("log10").map { $0 + "(" + arguments[0] + ")" } }
                     if style != .code(.python) { return nil }
                 }
             }
-            let operands = angle == .degrees ? args.map { MathNode.multiply([$0, .unit("°")]) } : args
+            let operands = if angle == .degrees { args.map { MathNode.multiply([$0, .unit("°")]) } }
+                else if angle == .radians, !style.isCode { args.map { MathNode.multiply([$0, .unit("rad")]) } }
+                else { args }
             let arguments = operands.compactMap {
                 $0.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols, angleArgument: angle != nil || angleArgument)
             }

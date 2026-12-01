@@ -412,7 +412,7 @@ import Testing
     #expect(Words.forms.allSatisfy { $0.label.count <= 17 && $0.description.count <= 40 })
     #expect(Reading("255 in frac").writtenForm == .fraction)
     let complex = await Resolver().evaluate(EvaluationInput("1+i to exponential"))
-    #expect(complex.metadata.kind == .complex && complex.view?.text == "√(2) ⋅ e^((iπ) ∕ 4)")
+    #expect(complex.metadata.kind == .complex && complex.selected == .exponential && complex.view?.text == "√2e^(iπ/4)")
     #expect(complex.status.info == nil)
     for (source, id) in [
         ("1234 as exponential", FormID.scientific),

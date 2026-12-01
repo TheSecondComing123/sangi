@@ -35,10 +35,14 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case multiply([MathNode])
     case divide(MathNode, MathNode)
     case mixed(MathNode, MathNode)
+    enum PhaseNotation: String, Codable, Sendable {
+        case radians, degrees, exponential
+    }
+    case complexPhase(MathNode, MathNode, PhaseNotation)
     case power(MathNode, MathNode)
     case negate(MathNode)
     enum Angle: String, Codable, Sendable {
-        case degrees, explicit
+        case degrees, radians, explicit
     }
     case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
@@ -67,6 +71,10 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("*", _): self = .multiply(children)
         case ("/", 2): self = .divide(children[0], children[1])
         case ("mixed", 2): self = .mixed(children[0], children[1])
+        case ("parens", 1): self = .parens(children[0])
+        case ("complex-phase", 2):
+            guard let notation = PhaseNotation(rawValue: string) else { return nil }
+            self = .complexPhase(children[0], children[1], notation)
         case ("^", 2): self = .power(children[0], children[1])
         case ("-", 1): self = .negate(children[0])
         case ("f", _):
@@ -82,6 +90,28 @@ indirect enum MathNode: Codable, Equatable, Sendable {
             self = .plot(curves)
         default: return nil
         }
+    }
+
+    static func polarAngle(_ phase: MathNode, _ notation: PhaseNotation) -> MathNode {
+        if notation == .degrees { return .multiply([phase, .unit("°")]) }
+        if case .divide = phase.unsignedTerm ?? phase { return .parens(phase) }
+        return phase
+    }
+
+    static func imaginaryPhase(_ phase: MathNode) -> MathNode {
+        switch phase {
+        case .negate(let value): return .negate(imaginaryPhase(value))
+        case .divide(let a, let b): return .divide(imaginaryPhase(a), b)
+        case .multiply(let factors) where factors.last == .variable("π"):
+            return .multiply(Array(factors.dropLast()) + [.variable("i"), .variable("π")])
+        case .variable("π"): return .multiply([.variable("i"), phase])
+        default: return .multiply([phase, .variable("i")])
+        }
+    }
+
+    static func euler(_ magnitude: MathNode, _ phase: MathNode) -> MathNode {
+        let power = MathNode.power(.variable("e"), imaginaryPhase(phase))
+        return magnitude == .number("1") ? power : .multiply([magnitude, power])
     }
 
     static func rows(of items: [MathNode]) -> [[MathNode]] {

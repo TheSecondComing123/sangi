@@ -150,6 +150,8 @@ struct EvaluationEvidence {
     bool roundedToZero = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
+    QalcFormID complexView = QALC_FORM_EXACT;
+    bool rectangular = false, phaseEligible = false;
     QalcFormParameter precision{};
     int significantFigures = 0;
 };
@@ -442,7 +444,7 @@ static MathFunction *symbolicTrig(int id, AngleNotation angle) {
 }
 
 // The display structure as nested JSON arrays: [tag, children…] or [tag, "text"].
-static void write(std::string &out, const MathStructure &m, const PrintOptions &po) {
+static void write(std::string &out, const MathStructure &m, const PrintOptions &po, bool complexRadians = false) {
     auto leaf = [&](const char *tag, const std::string &text) {
         out += "[\""; out += tag; out += "\","; quote(out, text); out += ']';
     };
@@ -450,7 +452,7 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         out += "[\""; out += tag; out += '"';
         if (name) { out += ','; quote(out, *name); }
         if (angle) { out += ','; quote(out, angle); }
-        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po); }
+        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po, complexRadians); }
         out += ']';
     };
     switch (m.type()) {
@@ -468,13 +470,14 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         case STRUCT_POWER: node("^"); break;
         case STRUCT_NEGATE: node("-"); break;
         case STRUCT_VECTOR: node("["); break;
-        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po); out += ']'; break;
+        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po, complexRadians); out += ']'; break;
         case STRUCT_FUNCTION: {
             std::string name = m.function()->preferredDisplayName(true, true).name;
             const char *angle = nullptr;
             if (const auto *call = symbolicCall(m); call && isForwardTrig(call->nativeID)) {
                 angle = call->angle == AngleNotation::implicitRadians ? nullptr
-                    : call->angle == AngleNotation::implicitDegrees ? "degrees" : "explicit";
+                    : call->angle == AngleNotation::implicitDegrees ? "degrees"
+                    : complexRadians && call->angle == AngleNotation::radians ? "radians" : "explicit";
             }
             node("f", &name, angle);
             break;
@@ -3848,6 +3851,342 @@ static std::string decimalVector(const MathStructure &m, const PrintOptions &po,
     return text + "i";
 }
 
+// Formatting uses the retained structure under the calculator session's deadline.
+static bool hasComplexComponent(const MathStructure &value) {
+    if (value.representsComplex()) return true;
+    if (value.representsReal()) return false;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (hasComplexComponent(value[i])) return true;
+    return false;
+}
+
+static bool phaseFits(const MathStructure &value, unsigned &nodes, unsigned depth = 0) {
+    if (++nodes > 512 || depth > 48 || value.isInfinity()) return false;
+    if (value.isNumber()) {
+        if (value.number().includesInfinity()) return false;
+        if (oversizedExact(MathStructure(value.number().realPart()), 4096) ||
+            oversizedExact(MathStructure(value.number().imaginaryPart()), 4096)) return false;
+    }
+    for (size_t i = 0; i < value.size(); ++i)
+        if (!phaseFits(value[i], nodes, depth + 1)) return false;
+    return true;
+}
+
+static MathStructure complexCall(Calculator *c, int id, MathStructure &argument, const EvaluationOptions &eo) {
+    MathStructure call(c->getFunctionById(id), &argument, nullptr);
+    call.eval(eo);
+    return call;
+}
+
+struct ComplexParts {
+    MathStructure real, imaginary;
+};
+
+static bool unresolvedComponents(const MathStructure &value) {
+    if (isCall(value, FUNCTION_ID_RE) || isCall(value, FUNCTION_ID_IM)) return true;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (unresolvedComponents(value[i])) return true;
+    return false;
+}
+
+static ComplexParts partsAtPhase(MathStructure magnitude, MathStructure angle, const EvaluationOptions &eo) {
+    const bool negative = angle.hasNegativeSign();
+    if (negative) {
+        angle.negate();
+        angle.eval(eo);
+    }
+    MathStructure cosine(symbolicTrig(FUNCTION_ID_COS, AngleNotation::radians), &angle, nullptr);
+    MathStructure sine(symbolicTrig(FUNCTION_ID_SIN, AngleNotation::radians), &angle, nullptr);
+    cosine.multiply(magnitude);
+    sine.multiply(magnitude);
+    if (negative) sine.negate();
+    return {evaluated(cosine, eo), evaluated(sine, eo)};
+}
+
+static ComplexParts complexParts(Calculator *c, MathStructure value, const EvaluationOptions &eo) {
+    if (value.isNumber()) return {MathStructure(value.number().realPart()), MathStructure(value.number().imaginaryPart())};
+    if (value.representsReal()) return {value, MathStructure(0)};
+    if (value.isAddition()) {
+        ComplexParts sum{MathStructure(0), MathStructure(0)};
+        for (size_t i = 0; i < value.size() && !c->aborted(); ++i) {
+            auto part = complexParts(c, value[i], eo);
+            sum.real.add(part.real);
+            sum.imaginary.add(part.imaginary);
+        }
+        return {evaluated(sum.real, eo), evaluated(sum.imaginary, eo)};
+    }
+    if (value.isMultiplication()) {
+        size_t nonreal = value.size();
+        for (size_t i = 0; i < value.size(); ++i) {
+            if (value[i].representsReal()) continue;
+            if (nonreal != value.size()) {
+                nonreal = value.size();
+                break;
+            }
+            nonreal = i;
+        }
+        if (nonreal < value.size() && !c->aborted()) {
+            auto part = complexParts(c, value[nonreal], eo);
+            MathStructure scale(1);
+            for (size_t i = 0; i < value.size(); ++i)
+                if (i != nonreal) scale.multiply(value[i]);
+            part.real.multiply(scale);
+            part.imaginary.multiply(scale);
+            return {evaluated(part.real, eo), evaluated(part.imaginary, eo)};
+        }
+    }
+    if (value.isPower() && value[0].isVariable() && value[0].variable()->id() == VARIABLE_ID_E) {
+        auto real = complexCall(c, FUNCTION_ID_RE, value[1], eo);
+        auto angle = complexCall(c, FUNCTION_ID_IM, value[1], eo);
+        MathStructure magnitude(value[0]);
+        magnitude.raise(real);
+        return partsAtPhase(magnitude, angle, eo);
+    }
+    ComplexParts parts{complexCall(c, FUNCTION_ID_RE, value, eo), complexCall(c, FUNCTION_ID_IM, value, eo)};
+    if (!unresolvedComponents(parts.real) && !unresolvedComponents(parts.imaginary)) return parts;
+    if (c->aborted()) return parts;
+    if (value.isPower() && value[1].isNumber() && value[1].number().equals(Number(1, 2))) {
+        // The principal square root has a nonnegative real part and the
+        // same sign of the imaginary part as its nonreal operand.
+        auto base = complexParts(c, value[0], eo);
+        const bool below = base.imaginary.representsNegative();
+        if (!unresolvedComponents(base.real) && (below || base.imaginary.representsPositive())) {
+            auto magnitude = complexCall(c, FUNCTION_ID_ABS, value[0], eo);
+            MathStructure plus(magnitude), minus(magnitude);
+            plus.add(base.real);
+            minus.subtract(base.real);
+            for (auto *part : {&plus, &minus}) {
+                part->divide(2);
+                part->raise(Number(1, 2));
+            }
+            if (below) minus.negate();
+            return {evaluated(plus, eo), evaluated(minus, eo)};
+        }
+    }
+    MathStructure base(value);
+    Number power(1);
+    if (value.isPower() && value[1].isNumber() && value[1].number().isRational() &&
+        value[1].number().isGreaterThan(-1) && value[1].number().isLessThan(1)) {
+        // Scaling a principal phase by a proper fraction stays within the
+        // branch cut, so the polar decomposition of the base can stay exact.
+        base = value[0];
+        power = value[1].number();
+    }
+    auto angle = complexCall(c, FUNCTION_ID_ARG, base, eo);
+    MathStructure unitless;
+    if (angleQuantity(c, angle, &unitless) == AngleNotation::radians) angle = unitless;
+    if (piMultiple(angle) || angle.isZero()) {
+        auto magnitude = complexCall(c, FUNCTION_ID_ABS, base, eo);
+        if (!magnitude.isFunction() && magnitude.representsReal() && !magnitude.isApproximate()) {
+            magnitude.raise(power);
+            angle.multiply(power);
+            return partsAtPhase(evaluated(magnitude, eo), evaluated(angle, eo), eo);
+        }
+    }
+    return parts;
+}
+
+static std::string rectangularDisplay(ComplexParts parts, const EvaluationOptions &eo, const PrintOptions &po,
+                                      std::string &tree) {
+    auto &real = parts.real;
+    auto &imaginary = parts.imaginary;
+    if (real.isUndefined() || imaginary.isUndefined() || imaginary.isZero() ||
+        unresolvedComponents(real) || unresolvedComponents(imaginary)) return {};
+    const bool negative = imaginary.hasNegativeSign() || imaginary.representsNegative();
+    if (negative) {
+        imaginary.negate();
+        imaginary.eval(eo);
+    }
+    real.format(po);
+    imaginary.format(po);
+    std::string answer;
+    if (!real.isZero()) {
+        tree = "[\"+\",";
+        write(tree, real, po, true);
+        tree += ',';
+        answer = real.print(po) + (negative ? " − " : " + ");
+    } else if (negative) answer = "−";
+    if (negative) tree += "[\"-\",";
+    if (imaginary.isOne()) {
+        tree += "[\"v\",\"i\"]";
+        answer += "i";
+    } else {
+        tree += "[\"*\",";
+        const bool iFirst = imaginary.isVariable() &&
+            (imaginary.variable()->id() == VARIABLE_ID_PI || imaginary.variable()->id() == VARIABLE_ID_E);
+        const bool grouped = imaginary.isAddition() || imaginary.isDivision() || imaginary.isInverse() ||
+            (imaginary.isNumber() && imaginary.number().isFraction());
+        if (iFirst) tree += "[\"v\",\"i\"],";
+        if (grouped) tree += "[\"parens\",";
+        write(tree, imaginary, po, true);
+        if (grouped) tree += ']';
+        if (!iFirst) tree += ",[\"v\",\"i\"]";
+        tree += ']';
+        const auto coefficient = imaginary.print(po);
+        if (iFirst) answer += "i" + coefficient;
+        else answer += (grouped ? "(" + coefficient + ")" : coefficient) + "i";
+    }
+    if (negative) tree += ']';
+    if (!real.isZero()) tree += ']';
+    return answer;
+}
+
+// Atan2 proposes a quadrant and angle. Only exact work can certify a multiple of π/12.
+static std::optional<int> specialPhase(Calculator *c, MathStructure value, const ComplexParts &parts,
+                                       const EvaluationOptions &eo, const Number &x, const Number &y,
+                                       const Number &radians) {
+    if (parts.real.isZero()) return y.isNegative() ? -6 : 6;
+    if (parts.imaginary.isZero()) return x.isNegative() ? 12 : 0;
+    if (value.isApproximate() || parts.real.isApproximate() || parts.imaginary.isApproximate()) return {};
+    const double angle = radians.floatValue(), step = std::acos(-1.0) / 12;
+    const int candidate = static_cast<int>(std::round(angle / step));
+    if (std::abs(angle - candidate * step) > 1e-12) return {};
+    auto phase = complexCall(c, FUNCTION_ID_ARG, value, eo);
+    MathStructure unitless;
+    if (angleQuantity(c, phase, &unitless) == AngleNotation::radians) phase = unitless;
+    if (const auto factor = piMultiple(phase); !phase.isApproximate() && factor && factor->equals(Number(candidate, 12)))
+        return candidate;
+
+    const int acute = std::min(std::abs(candidate), 12 - std::abs(candidate));
+    if (acute < 1 || acute > 5) return {};
+    MathStructure tangent(1);
+    if (acute != 3) {
+        tangent.set(3);
+        tangent.raise(Number(acute == 2 ? -1 : 1, 2));
+        if (acute == 1) tangent.negate();
+        if (acute == 1 || acute == 5) tangent.add(2);
+    }
+    MathStructure positiveReal(parts.real), positiveImaginary(parts.imaginary);
+    if (x.isNegative()) positiveReal.negate();
+    if (y.isNegative()) positiveImaginary.negate();
+    tangent.multiply(positiveReal);
+    tangent.subtract(positiveImaginary);
+    const auto difference = evaluated(tangent, eo);
+    return difference.isZero() && !difference.isApproximate() ? std::optional(candidate) : std::nullopt;
+}
+
+static std::string roundedPhase(Calculator *c, Number angle, bool degrees, PrintOptions options) {
+    Number boundary;
+    boundary.pi();
+    if (degrees) {
+        if (!angle.multiply(180) || !angle.divide(boundary)) return {};
+        boundary.set(180);
+    }
+    angle.intervalToMidValue();
+    boundary.intervalToMidValue();
+    Number lower(boundary);
+    lower.negate();
+    // Increase precision if rounding a value near the branch cut would put
+    // the printed angle outside (−π, π] or (−180°, 180°].
+    for (int places = degrees ? 2 : 4; places <= 24 && !c->aborted(); ++places) {
+        const Number scale(1, 1, places);
+        Number scaled(angle);
+        if (!scaled.multiply(scale) || !scaled.round(false)) return {};
+        if (scaled.isZero() && !angle.isZero()) {
+            bool changed = false;
+            return roundForDisplay(c, angle, 4, 0, options, changed);
+        }
+        Number rounded(scaled);
+        if (!rounded.divide(scale)) return {};
+        if (!rounded.isGreaterThan(lower)) {
+            if (places == 24 && degrees && scaled.add(1)) return fixedDecimal(scaled, places);
+            continue;
+        }
+        if (rounded.isGreaterThan(boundary)) continue;
+        auto phase = fixedDecimal(scaled, places);
+        while (!phase.empty() && phase.back() == '0') phase.pop_back();
+        if (!phase.empty() && phase.back() == '.') phase.pop_back();
+        return phase;
+    }
+    return {};
+}
+
+static std::string phaseDisplay(Calculator *c, QalcFormID form, bool degrees, const MathStructure &value,
+                                const EvaluationOptions &eo, const PrintOptions &po, std::string &tree,
+                                bool &rounded) {
+    struct RestorePrecision {
+        Calculator *calculator;
+        int precision;
+        ~RestorePrecision() { calculator->setPrecision(precision); }
+    } precision{c, c->getPrecision()};
+    c->setPrecision(std::max(precision.precision, 32));
+    auto exactOptions = eo;
+    exactOptions.approximation = APPROXIMATION_EXACT;
+    exactOptions.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+    const auto parts = complexParts(c, value, exactOptions);
+    auto numeric = exactOptions;
+    numeric.approximation = APPROXIMATION_APPROXIMATE;
+    auto re = evaluated(parts.real, numeric), im = evaluated(parts.imaginary, numeric);
+    if (c->aborted() || !re.isNumber() || !im.isNumber() || !re.number().isReal() || !im.number().isReal() ||
+        re.number().isInfinite() || im.number().isInfinite()) return {};
+    Number x(re.number()), y(im.number());
+    x.intervalToMidValue();
+    y.intervalToMidValue();
+    if (x.isZero() && y.isZero()) return {};
+    Number angle(y);
+    if (!angle.atan2(x)) return {};
+    const auto special = specialPhase(c, value, parts, exactOptions, x, y, angle);
+    if (c->aborted()) return {};
+    MathStructure operand(value);
+    auto magnitude = complexCall(c, FUNCTION_ID_ABS, operand, exactOptions);
+    if (!magnitude.representsReal() || magnitude.isApproximate())
+        magnitude = complexCall(c, FUNCTION_ID_ABS, operand, numeric);
+    if (!magnitude.representsReal() || magnitude.isInfinity()) return {};
+    c->setPrecision(precision.precision);
+    magnitude.format(po);
+    std::string magnitudeText = magnitude.print(po);
+    c->setPrecision(std::max(precision.precision, 32));
+    if (magnitudeText.rfind("√(", 0) == 0 && magnitudeText.back() == ')' &&
+        magnitudeText.find_first_not_of("0123456789", strlen("√(")) == magnitudeText.size() - 1)
+        magnitudeText = "√" + magnitudeText.substr(strlen("√("), magnitudeText.size() - strlen("√(") - 1);
+    if (magnitude.isAddition() || magnitude.isDivision()) magnitudeText = "(" + magnitudeText + ")";
+    const auto notation = form == QALC_FORM_EXPONENTIAL ? "exponential" : degrees ? "degrees" : "radians";
+    tree = "[\"complex-phase\",";
+    quote(tree, notation);
+    tree += ',';
+    write(tree, magnitude, po);
+    tree += ',';
+
+    std::string phase;
+    if (special && degrees) {
+        phase = Number(*special * 15).print(po);
+        write(tree, MathStructure(*special * 15), po);
+    } else if (special == 0) {
+        phase = "0";
+        tree += "[\"n\",\"0\"]";
+        if (form == QALC_FORM_EXPONENTIAL) phase += "i";
+    } else if (special) {
+        const Number factor(std::abs(*special), 12);
+        const auto numerator = factor.numerator(), denominator = factor.denominator();
+        std::string coefficient;
+        if (!numerator.isOne()) coefficient = numerator.print(po);
+        const std::string sign = *special < 0 ? "−" : "";
+        const bool divide = !denominator.isOne();
+        if (*special < 0) tree += "[\"-\",";
+        if (divide) tree += "[\"/\",";
+        if (!coefficient.empty()) tree += "[\"*\",[\"n\",\"" + coefficient + "\"],";
+        tree += "[\"v\",\"π\"]";
+        if (!coefficient.empty()) tree += ']';
+        if (divide) tree += ",[\"n\",\"" + denominator.print(po) + "\"]]";
+        if (*special < 0) tree += ']';
+        phase = sign + coefficient + (form == QALC_FORM_EXPONENTIAL ? "iπ" : "π");
+        if (divide) phase += "/" + denominator.print(po);
+        if (divide && form == QALC_FORM_POLAR) phase = "(" + phase + ")";
+    } else {
+        phase = roundedPhase(c, angle, degrees, po);
+        if (phase.empty()) return {};
+        tree += "[\"n\",";
+        quote(tree, phase);
+        tree += ']';
+        if (form == QALC_FORM_EXPONENTIAL) phase += "i";
+    }
+    tree += ']';
+    rounded = !special || magnitude.isApproximate() || value.isApproximate();
+    if (form == QALC_FORM_EXPONENTIAL)
+        return (magnitude.isOne() ? "" : magnitudeText) + "e^(" + phase + ")";
+    return magnitudeText + "∠" + phase + (degrees ? "°" : "");
+}
+
 static const MathStructure *roundingCall(const MathStructure &term, const MathStructure &variable) {
     if (term.isFunction() && term.size() && term[0].contains(variable)) {
         switch (term.function()->id()) {
@@ -4613,7 +4952,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     const bool formatOnly = evidence && request.formatted;
     const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
-    const bool exponential = form & 131072;
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
     const bool validate_xor = form & 8192;
@@ -5951,11 +6289,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (integral_error >= 0 || (!result_note.empty() && !solve_variable.empty()));
     if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
-    if (exponential && result.representsComplex() && !result.containsUnknowns()) {
-        auto view = eo;
-        view.complex_number_form = COMPLEX_NUMBER_FORM_EXPONENTIAL;
-        display = c->calculate(result, view);
-    }
     if (exactSymbolicCalls) displayAngles(c, display);
     std::string exactAngle;
     if (solve_variable.empty() && !(form == 0 && po.base == BASE_DECIMAL &&
@@ -5964,10 +6297,40 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
-    std::string componentTree;
+    std::string componentTree, complexTree, complexText;
+    const auto complexView = evidence ? evidence->complexView : QALC_FORM_EXACT;
+    const bool requestPhase = complexView == QALC_FORM_POLAR || complexView == QALC_FORM_EXPONENTIAL;
+    const bool scalar = (requestPhase || !real) && unit_error.empty() && solve_variable.empty() &&
+        !boolean && !exact.isVector() && po.base == BASE_DECIMAL && form == 0 && !hasUnit(exact) && !exact.containsUnknowns();
+    const bool scalarComplex = scalar && !real && hasComplexComponent(exact);
+    unsigned complexity = 0;
+    const bool phaseEligible = (scalarComplex || requestPhase && scalar && real) &&
+        !exact.isZero() && phaseFits(exact, complexity);
+    if (evidence) evidence->phaseEligible = phaseEligible;
+    if (requestPhase) {
+        if (!phaseEligible)
+            return fail("This view needs a finite nonzero complex number within display limits", QALC_STATUS_UNSUPPORTED);
+        c->beginTemporaryStopMessages();
+        bool rounded = false;
+        complexText = phaseDisplay(c, complexView, (complexView == QALC_FORM_POLAR) && (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES),
+                                   exact, eo, po, complexTree, rounded);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (complexText.empty()) return fail("Couldn’t determine the complex phase", QALC_STATUS_UNSUPPORTED);
+        automaticRounded |= rounded;
+    } else if (scalarComplex && phaseEligible) {
+        c->beginTemporaryStopMessages();
+        auto components = eo;
+        components.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+        complexText = rectangularDisplay(complexParts(c, exact, components), components, po, complexTree);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (evidence) evidence->rectangular = !complexText.empty();
+    }
+    if (complexText.size() > scalarDisplayLimit) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
     const bool decimalComponents = form == 1 && solve_variable.empty() &&
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
-    std::string answer = !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
+    std::string answer = !complexText.empty() ? complexText : !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
@@ -6063,6 +6426,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             auto integral = po;
             integral.min_exp = EXP_NONE;
             write(json, exact, integral);
+        } else if (!complexText.empty()) {
+            json = std::move(complexTree);
         } else if (!numberTree.empty()) {
             json = std::move(numberTree);
         } else if (decimalComponents) {
@@ -6240,6 +6605,9 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_RADIANS:
         case QALC_FORM_DEGREES:
         case QALC_FORM_TURNS: evidence.angleView = options.form_id; break;
+        case QALC_FORM_RECTANGULAR:
+        case QALC_FORM_POLAR:
+        case QALC_FORM_EXPONENTIAL: evidence.complexView = options.form_id; break;
         case QALC_FORM_MIXED:
         case QALC_FORM_PERCENT:
         case QALC_FORM_ENGINEERING: evidence.numberForm = options.form_id; break;
@@ -6260,7 +6628,6 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
     if (options.mode & QALC_MODE_VALIDATE_XOR) form |= 8192;
     if (options.mode & QALC_MODE_COMPARE) form |= 32768;
     if (options.mode & QALC_MODE_SIMPLIFY) form |= 65536;
-    if (options.mode & QALC_MODE_COMPLEX_EXPONENTIAL) form |= 131072;
     return form;
 }
 
@@ -6328,7 +6695,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
 
     const auto *retained = request->formatted ? request->formatted : result->value;
     const auto *integerForm = retained ? integerFormName(retained->integerForm) : nullptr;
-    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : retained ? valueKind(retained->exact) : "other";
+    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
     const char *fidelity = evidence.estimate ? "estimate"
         : retained && retained->exact.isApproximate() ? "rounded" : "exact";
     std::string json = "{\"kind\":";
@@ -6369,6 +6736,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         json += available ? ":true," : ":false,";
     };
     offer("integer", flags & 2);
+    offer("rectangular", evidence.rectangular);
+    offer("phaseEligible", evidence.phaseEligible);
     offer("hasUnits", flags & 16);
     offer("isReal", flags & 32);
     offer("canFactor", flags & 64);

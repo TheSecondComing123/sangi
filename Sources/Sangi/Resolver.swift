@@ -14,6 +14,10 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 
     var isNumericRadix: Bool { self == .hex || self == .binary || self == .octal || self == .base }
 
+    var isComplexView: Bool { self == .rectangular || isPhaseView }
+
+    var isPhaseView: Bool { self == .polar || self == .exponential }
+
     var isAngleScale: Bool { self == .radians || self == .degrees || self == .turns }
 
     var isAlgebra: Bool {
@@ -43,6 +47,9 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .radians: QALC_FORM_RADIANS
         case .degrees: QALC_FORM_DEGREES
         case .turns: QALC_FORM_TURNS
+        case .rectangular: QALC_FORM_RECTANGULAR
+        case .polar: QALC_FORM_POLAR
+        case .exponential: QALC_FORM_EXPONENTIAL
         default: QALC_FORM_EXACT
         }
     }
@@ -346,7 +353,7 @@ struct Resolver: Sendable {
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
         if let form = answer.integerForms.first { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
-        let canonical = answer.polynomialForm ?? (hasExactView(answer) ? exactChoice(for: answer) : .decimal)
+        let canonical = answer.polynomialForm ?? (hasExactView(answer) || answer.native?.offers.rectangular == true ? exactChoice(for: answer) : .decimal)
         let scalar = answer.isReal && !answer.isQuantity && !answer.isSolve && !answer.isPolynomial
             && answer.tree?.isVector != true && !answer.text.contains("∞")
             && answer.intent != .compare && kind != .boolean && answer.native?.conversion != true
@@ -374,7 +381,8 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
-        answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
+        if answer.native?.offers.rectangular == true { return .rectangular }
+        return answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
     }
 
     static func acceptsPrecision(_ answer: Answer) -> Bool {
@@ -392,7 +400,7 @@ struct Resolver: Sendable {
     }
 
     static func requestedForm(_ id: FormID, for answer: Answer) -> FormID {
-        if id == .exact { return exactChoice(for: answer).id }
+        if id == .exact, hasExactView(answer) { return exactChoice(for: answer).id }
         if id == .fraction, answer.isInteger, hasExactView(answer) { return .exact }
         return id
     }
@@ -414,7 +422,7 @@ struct Resolver: Sendable {
         let primaryIntegerForm = answer.integerForms.first
         let sourceForm = primaryIntegerForm?.id ?? answer.polynomialForm?.id ??
             (answer.authoredForm.flatMap { $0.isRadix && answer.numericRadixRequest == nil && available.contains($0) ? $0.id : nil }
-             ?? (Self.hasExactView(answer) ? Self.exactChoice(for: answer).id : .decimal))
+             ?? (Self.hasExactView(answer) || answer.native?.offers.rectangular == true ? Self.exactChoice(for: answer).id : .decimal))
         let shown = primaryIntegerForm.flatMap(answer.displayingIntegerForm) ?? answer
         let defaultView = offersAnswer
             ? Self.render(shown, as: sourceForm, in: input, metadata: metadata, original: answer, language: language) : nil
@@ -568,7 +576,7 @@ struct Resolver: Sendable {
                 if status.validity == .valid && !formatted.text.isEmpty {
                     next.status.info = status.info ?? next.status.info
                     shown = Self.render(formatted, as: form, in: resolution.input, metadata: resolution.metadata,
-                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale)
+                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale || form.isPhaseView)
                 } else if status.validity == .unsupported {
                     refusal = status.info?.message
                 }
@@ -715,7 +723,9 @@ struct Resolver: Sendable {
             "\(form.label) needs a rational expression"
         case .expanded:
             "Expanded needs an algebraic expression"
-        case .polar, .exponential, .rectangular:
+        case .polar, .exponential:
+            "\(form.label) needs a nonzero complex number"
+        case .rectangular:
             "\(form.label) needs a complex number"
         case .mixed:
             "Mixed needs a fraction larger than 1"
@@ -746,6 +756,16 @@ struct Resolver: Sendable {
         if case .plot = exact.tree { return FormOffers() }
         let authored = exact.authoredForm
         let automatic = defaultSelection(for: exact).form
+        if let native = exact.native, native.offers.rectangular || native.offers.phaseEligible {
+            var row = AnswerForm.complex
+            if !native.offers.rectangular {
+                if hasExactView(exact) { row[0] = .exact }
+                else { row.removeFirst() }
+            }
+            if !native.offers.phaseEligible || native.authoredUncertainty { row.removeAll { $0.id.isPhaseView } }
+            if code == nil { row.removeAll { $0 == .code } }
+            return FormOffers(row: row, order: row)
+        }
         if exact.isPolynomial {
             if case .text? = exact.tree { return FormOffers(row: [.exact], order: [.exact]) }
             let rational = exact.polynomialForms.contains(.combined)
@@ -778,6 +798,10 @@ struct Resolver: Sendable {
             forms.insert(.mixed, at: index + 1)
         }
         var named: [AnswerForm] = []
+        if let requested, requested.isPhaseView, acceptsPrecision(exact), exact.isReal,
+           !exact.isQuantity, exact.tree != .number("0"), let phase = AnswerForm(idOrLegacyAlias: requested.rawValue) {
+            named.append(phase)
+        }
         if matrix, code != nil { named.append(.code) }
         if integer {
             if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
@@ -841,10 +865,10 @@ struct Resolver: Sendable {
         if form.isNumericRadix {
             return style == .unicode ? text : Radix.plainCopy(text)
         }
-        if [.mixed, .engineering, .percent].contains(form) {
+        if [.mixed, .engineering, .percent].contains(form) || form.isComplexView {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale), !text.hasPrefix("\"") {
+        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView), !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }

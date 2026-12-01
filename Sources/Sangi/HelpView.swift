@@ -43,6 +43,7 @@ struct HelpView: View {
         .init(source: "11/8 as mixed", form: .mixed),
         .init(source: "1/3 to 2 dp", form: .decimal),
         .init(source: "pi/6 to degrees", form: .degrees),
+        .init(source: "3+4i to polar", form: .polar),
     ].filter { Words.byID[$0.form]?.shipped == true }
 
     static func spelling(_ source: String, caretIsXOR: Bool) -> String {

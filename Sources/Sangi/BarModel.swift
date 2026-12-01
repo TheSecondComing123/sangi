@@ -1292,7 +1292,7 @@ final class BarModel {
         default: break
         }
         let alternate = !newExpression && exact != nil && requestedForm != shownForm &&
-            (requestedForm == .factors || requestedForm.isPolynomial) ? requestedForm : nil
+            (requestedForm == .factors || requestedForm.isPolynomial || requestedForm.id.isPhaseView) ? requestedForm : nil
         pendingForm = alternate
         if continuing {
             statusInput = typed
@@ -1480,10 +1480,12 @@ final class BarModel {
             let radix = if selected == .base { exact.numericRadixRequest }
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
-            let retainedRequest = displayRequest ?? automatic ?? radix ?? (selected.isNumberView || selected.id.isAngleScale ? FormRequest(selected.id) : nil)
+            let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
+                (selected == .decimal && exact.native?.offers.rectangular == true)
+            let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
-            case .exact, .fraction: break
+            case .exact, .fraction, .rectangular: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break
@@ -1493,12 +1495,16 @@ final class BarModel {
                         ? await engine.formatAutomatic(retainedRequest, value: value, math: math)
                         : await engine.format(retainedRequest, value: value, math: math)
                     guard !Task.isCancelled, revision == generation else { return }
-                    if formatted.stopped { return halt(formatted, source: expression, key: key, preserve: false) }
-                    if formatted.isBusy { return busy(preserve: false) }
+                    if formatted.stopped { return halt(formatted, source: expression, key: key, preserve: alternate != nil) }
+                    if formatted.isBusy { return busy(preserve: alternate != nil) }
                     if formatted.isError || formatted.text.isEmpty {
                         if radix != nil {
                             available.named.removeAll { $0 == selected }
                             selected = exactChoice
+                        } else if selected.id.isPhaseView, alternate != nil {
+                            requestedForm = shownForm
+                            progress.cancel()
+                            return await say(formatted.message.map { .warning(AttributedString($0)) })
                         } else { selected = defaultSelection.form }
                         displayRequest = nil
                         if let message = formatted.message { next = .warning(AttributedString(message)) }

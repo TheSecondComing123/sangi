@@ -285,7 +285,7 @@ factor x^2 - 2 over ℝ	exact	(x + √(2))(x − √(2))
 nCr(1e6,5e5) mod 1e9+8	exact	959178528
 255 to roman	exact	CCLV
 255 to hex	exact	255
-1+i to polar	exact	1.4142136(cos(0.78539816 rad) + i ⋅ sin(0.78539816 rad))
+1+i to polar	exact	√2∠(π/4)
 80 + 15%	exact	92
 plot sin(x)/x	exact	Plot
 plot sin(x)/x, cos(x), 1/x	exact	Plot
@@ -424,3 +424,4 @@ rem(-17, 5)	exact	−2
 5 min/km to km/h	exact	12 km/h
 90 deg to rad	exact	π ∕ 2 rad
 180 deg to turns	exact	1 ∕ 2 turn
+e^(i*pi/3)	exact	1 ∕ 2 + (√(3) ∕ 2)i

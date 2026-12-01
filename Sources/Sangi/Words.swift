@@ -126,9 +126,9 @@ enum Words {
               aliases: ["partial fraction", "partial fraction decomposition", "decomposed", "apart", "pfd"], kinds: [.rationalExpression]),
         .init(.longDivision, "polynomial quotient and remainder", label: "Long division",
               aliases: ["division", "polynomial division", "mixed"], kinds: [.rationalExpression]),
-        .init(.rectangular, "real and imaginary parts", aliases: ["cartesian", "rect", "standard form"], kinds: complex, shipped: false),
-        .init(.polar, "magnitude and phase", kinds: complex, shipped: false),
-        .init(.exponential, "magnitude times a complex exponential", kinds: complex, shipped: false),
+        .init(.rectangular, "real and imaginary parts", aliases: ["cartesian", "rect", "a+bi", "standard form"], kinds: complex),
+        .init(.polar, "magnitude and phase", aliases: ["angle", "phasor", "r∠θ", "magnitude and angle", "cis"], kinds: complex),
+        .init(.exponential, "magnitude times a complex exponential", aliases: ["euler form", "exp form", "re^iθ"], kinds: complex),
         .init(.radians, "angle measured in radians", kinds: angle),
         .init(.degrees, "angle measured in degrees", kinds: angle),
         .init(.turns, "angle measured in turns", kinds: angle),
@@ -164,7 +164,6 @@ enum Words {
             return legacyBases[key]
         }
         var nativeUnit: Bool { [.degrees, .radians, .turns].contains(id) }
-        var nativeView: Bool { [.polar, .rectangular].contains(id) && key != "standard form" }
         var conflictName: String {
             if let baseTitle { return baseTitle.lowercased() }
             return forms.count > 1 ? key : forms.first?.canonical ?? key

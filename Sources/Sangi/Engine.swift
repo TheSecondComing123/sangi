@@ -135,7 +135,7 @@ struct NativeResultMetadata: Decodable, Sendable {
         let algebraForms: [FormID]
         let algebraForm: FormID?
         let equivalentAlgebra, deferredAlgebra: Int
-        let roman, mixed: Bool
+        let roman, mixed, rectangular, phaseEligible: Bool
         let binaryFraction, octalFraction, hexFraction: Bool?
 
         func offersRadixFraction(_ form: FormID) -> Bool {
@@ -240,6 +240,14 @@ final class Engine: Sendable {
                                previewAssignment: previewAssignment, diagnosticInput: diagnosticInput,
                                canonical: canonical || form.isIntegerView, resuming: resuming, formatting: formatting,
                                math: math, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
+        if !canonical, !unitPreview, let value = answer.value,
+           let requested = form.id.isComplexView ? form : answer.authoredForm, requested.id.isComplexView {
+            let shown = await format(FormRequest(requested.id), value: value, math: math)
+            if !shown.text.isEmpty || shown.stopped { return shown }
+            var fallback = answer
+            fallback.message = Resolver.unavailable(requested.id, source: answer, language: .python)
+            return fallback
+        }
         return form.isIntegerView ? answer.displayingIntegerForm(form) ?? answer : answer
     }
 
@@ -260,7 +268,7 @@ final class Engine: Sendable {
             return await format(FormRequest(.factored), value: value, math: math)
         }
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
-            answer.authoredForm.flatMap { $0.isNumberView ? FormRequest($0.id) : nil }
+            answer.authoredForm.flatMap { $0.isNumberView || $0.id.isComplexView ? FormRequest($0.id) : nil }
         guard !answer.isError, !answer.stopped, let value = answer.value,
               let request = explicit ?? Resolver.defaultSelection(for: answer).formatRequest else { return answer }
         let shown = await formatAutomatic(request, value: value, math: math)
@@ -492,7 +500,6 @@ final class Engine: Sendable {
                         | (reading.implicitDegrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                         | (reading.intent == .compare ? 32768 : 0)
                         | (reading.simplify ? 65536 : 0)
-                        | (reading.contextualForm == "exponential" ? 131072 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
@@ -511,14 +518,16 @@ final class Engine: Sendable {
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
+                        let typedComplex = nativeForm.id.isComplexView || reading.writtenForm?.isComplexView == true ||
+                            reading.contextualForm == "exponential" || reading.contextualForm == "standard form"
                         let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
-                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || unitPreview && formatting != nil {
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || typedComplex || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
                                 reading.baseTitle.flatMap { Int($0.dropFirst(5)) } == nil
-                            let baseForm = preferred ?? nativeForm.id
+                            let baseForm = preferred ?? (nativeForm.id.isComplexView ? .exact : nativeForm.id)
                             var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(baseForm),
                                                                    reading: reading, canonical: canonical && !(typed != nil && legacyBase),
                                                                    math: math)
@@ -649,9 +658,8 @@ final class Engine: Sendable {
                             .diagnostic(in: expression)
                     }
                     let kind = metadata?.kind ?? (flagsDecoded.integer ? .integer : flagsDecoded.real ? .exactReal : .other)
-                    let nativeExponential = reading.contextualForm == "exponential" && kind == .complex
                     let nativeMixedUnits = reading.contextualForm == "mixed" && [.quantity, .angle].contains(kind)
-                    let effectiveForm = nativeExponential || nativeMixedUnits ? nil : reading.contextualForm.flatMap {
+                    let effectiveForm = nativeMixedUnits ? nil : reading.contextualForm.flatMap {
                         Words.form(for: $0, kind: kind)
                     } ?? reading.writtenForm
                     if reading.primeAlias, !flagsDecoded.integer, !isError {
@@ -695,8 +703,6 @@ final class Engine: Sendable {
                     }
                     let authored: AnswerForm? = if reading.primeAlias {
                         flagsDecoded.integer ? .factors : nil
-                    } else if nativeExponential {
-                        nil
                     } else if reading.contextualForm != nil, let effectiveForm {
                         AnswerForm(idOrLegacyAlias: effectiveForm.rawValue)
                     } else { typed }
@@ -766,7 +772,6 @@ final class Engine: Sendable {
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }
         if reading.simplify { options.mode |= QALC_MODE_SIMPLIFY.rawValue }
-        if reading.contextualForm == "exponential" { options.mode |= QALC_MODE_COMPLEX_EXPONENTIAL.rawValue }
         if canonical { options.mode |= QALC_MODE_CANONICAL.rawValue }
         if reading.form == .factors { options.mode |= QALC_MODE_TYPED_FACTORS.rawValue }
         if reading.complex { options.mode |= QALC_MODE_COMPLEX_ROOTS.rawValue }

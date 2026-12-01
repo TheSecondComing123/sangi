@@ -95,7 +95,7 @@ struct MathTests {
         #expect(higher.text == "−cos(x)", Comment(rawValue: higher.text))
         let integral = await engine.evaluate("∫ 0..1 e^(-x²)")
         #expect(integral.approximate && integral.text == "0.746824132812" && integral.note == "error below 10⁻¹²")
-        #expect((await engine.evaluate("1+i to polar")).text.contains("cos("))
+        #expect((await engine.evaluate("1+i to polar")).text == "√2∠(π/4)")
     }
 
     @Test(arguments: [

@@ -1,0 +1,251 @@
+[
+  {
+    "id": "rectangular",
+    "source": "exp(i*pi/3)",
+    "request": {},
+    "expected": {
+      "kind": "complex",
+      "requestedForm": null,
+      "selectedForm": "rectangular",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2 + (√(3) ∕ 2)i",
+      "copy": "1/2 + (sqrt(3)/2)*i",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "polar-special-rad",
+    "source": "-1-i as polar",
+    "request": {},
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "polar",
+      "selectedForm": "polar",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "√2∠(−3π/4)",
+      "copy": "sqrt(2)*(cos((-3*pi/4)*rad)+i*sin((-3*pi/4)*rad))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "polar-special-deg",
+    "source": "-1-i as polar",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "polar",
+      "selectedForm": "polar",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "√2∠−135°",
+      "copy": "sqrt(2)*(cos(-135*deg)+i*sin(-135*deg))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "swiftOnly": true,
+    "cliExit": 0
+  },
+  {
+    "id": "polar-approx",
+    "source": "3+4i as polar",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "polar",
+      "selectedForm": "polar",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ 5∠53.13°",
+      "copy": "5*(cos(53.13*deg)+i*sin(53.13*deg))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "swiftOnly": true,
+    "cliExit": 0
+  },
+  {
+    "id": "polar-approx-rad",
+    "source": "3+4i as polar",
+    "request": {},
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "polar",
+      "selectedForm": "polar",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ 5∠0.9273",
+      "copy": "5*(cos(0.9273*rad)+i*sin(0.9273*rad))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "exponential",
+    "source": "-1-i as exponential",
+    "request": {},
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "exponential",
+      "selectedForm": "exponential",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "√2e^(−3iπ/4)",
+      "copy": "sqrt(2)*exp(-3*i*pi/4)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "zero-polar",
+    "source": "0 as polar",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "polar",
+      "selectedForm": "exact",
+      "selectedBy": "fallback",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "0",
+      "copy": "0",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Polar needs a nonzero complex number",
+        "action": null
+      }
+    },
+    "cliExit": 1
+  }
+]
