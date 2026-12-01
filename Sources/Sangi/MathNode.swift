@@ -34,7 +34,10 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case divide(MathNode, MathNode)
     case power(MathNode, MathNode)
     case negate(MathNode)
-    case function(String, [MathNode])
+    enum Angle: String, Codable, Sendable {
+        case degrees, explicit
+    }
+    case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
     case solutions(String, approximate: Bool, [MathNode])
@@ -61,7 +64,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("/", 2): self = .divide(children[0], children[1])
         case ("^", 2): self = .power(children[0], children[1])
         case ("-", 1): self = .negate(children[0])
-        case ("f", _): self = .function(string, children)
+        case ("f", _):
+            self = .function(string, children, angle: (rest.dropFirst().first as? String).flatMap(Angle.init(rawValue:)))
         case ("[", _): self = .vector(children)
         case ("interval", 2) where rest.count == 5:
             self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
@@ -97,6 +101,18 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         switch self {
         case .number(let v): !v.hasPrefix("−") && !v.hasPrefix("-") && !v.contains("/") && !v.contains("∕")
         case .variable, .unit, .text, .function, .vector, .parens: true
+        default: false
+        }
+    }
+
+    var hasAngleConvention: Bool {
+        switch self {
+        case .function(_, let args, let angle): angle != nil || args.contains(where: \.hasAngleConvention)
+        case .add(let terms), .multiply(let terms), .vector(let terms), .solutions(_, _, let terms):
+            terms.contains(where: \.hasAngleConvention)
+        case .divide(let a, let b), .power(let a, let b), .interval(_, let a, let b, _, _):
+            a.hasAngleConvention || b.hasAngleConvention
+        case .negate(let term), .parens(let term): term.hasAngleConvention
         default: false
         }
     }

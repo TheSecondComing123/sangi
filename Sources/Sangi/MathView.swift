@@ -28,7 +28,7 @@ struct MathView: View {
             if let m = v.wholeMatch(of: MathNode.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
-        case .unit(let v): return inputLayout ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
+        case .unit(let v): return inputLayout || v == "°" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .text(let v):
             if v == "…" { return AnyView(glyph(v, s).foregroundStyle(Theme.ink3)) }
             if inputLayout, [" + ", " − ", " · ", " ⊕ "].contains(v) {
@@ -76,7 +76,7 @@ struct MathView: View {
                 views.append(render(factor.isSum ? .parens(factor) : factor, s))
             }
             return AnyView(row(views))
-        case .function(let name, let args):
+        case .function(let name, let args, _):
             if inputLayout, name == "∫", args.count == 4 {
                 return AnyView(row([
                     AnyView(glyph("∫", s * 1.3).foregroundStyle(Theme.fnc)),

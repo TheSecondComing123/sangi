@@ -41,10 +41,14 @@ extension MathNode {
             let sign = v.hasPrefix("-") ? "-" : ""
             return sign + "\\frac{\(Self.texNumber(String(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])))}{\(Self.texNumber(String(v[v.index(after: slash)...])))}"
         case .variable(let v): return ["π": "\\pi", "∞": "\\infty"][v] ?? v
-        case .unit(let v): return "\\,\\mathrm{\(v)}"
+        case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
         case .text(let v): return Self.plain(v)
         case .add(let terms): return Self.signed(terms.map(\.latex))
         case .multiply(let factors):
+            if factors.last == .unit("°"), factors.count > 1 {
+                let magnitude = factors.count == 2 ? factors[0] : .multiply(Array(factors.dropLast()))
+                return "{\(magnitude.latex)}^{\\circ}"
+            }
             var out = ""
             for (i, factor) in factors.enumerated() {
                 let next = factor.isSum ? "\\left(\(factor.latex)\\right)" : factor.latex
@@ -56,14 +60,15 @@ extension MathNode {
         case .divide(let a, let b): return "\\frac{\(a.latex)}{\(b.latex)}"
         case .power(let base, let exponent): return (base.isAtom ? base.latex : "\\left(\(base.latex)\\right)") + "^{\(exponent.latex)}"
         case .negate(let x): return "-" + (x.isSum ? "\\left(\(x.latex)\\right)" : x.latex)
-        case .function(let name, let args):
+        case .function(let name, let args, let angle):
             if name == "√" || name == "sqrt", args.count == 1 { return "\\sqrt{\(args[0].latex)}" }
             if name == "abs", args.count == 1 { return "\\left|\(args[0].latex)\\right|" }
             let tex = ["asin": "arcsin", "acos": "arccos", "atan": "arctan"][name] ?? name
             let known: Set = ["sin", "cos", "tan", "sec", "csc", "cot", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
                               "ln", "log", "exp", "min", "max", "gcd", "det"]
             let head = known.contains(tex) ? "\\" + tex : "\\operatorname{\(tex)}"
-            return head + "\\left(" + args.map(\.latex).joined(separator: ", ") + "\\right)"
+            let arguments = angle == .degrees ? args.map { "{\($0.latex)}^{\\circ}" } : args.map(\.latex)
+            return head + "\\left(" + arguments.joined(separator: ", ") + "\\right)"
         case .vector(let items):
             let rows = Self.rows(of: items).map { $0.map(\.latex).joined(separator: " & ") }
             return "\\begin{bmatrix} " + rows.joined(separator: " \\\\ ") + " \\end{bmatrix}"
@@ -135,7 +140,7 @@ extension MathNode {
                 if let positive = term.unsignedTerm { return " minus " + positive.spoken }
                 return ", plus " + term.spoken
             }.joined()
-        case .function(let name, let args):
+        case .function(let name, let args, let angle):
             if (name == "√" || name == "sqrt"), let x = args.first, args.count == 1 {
                 return "the square root of \(x.spoken)" + (x.isAtom ? "" : ", end root")
             }
@@ -146,7 +151,11 @@ extension MathNode {
                         "log₁₀": "log base ten", "fresnels": "Fresnel S", "fresnelc": "Fresnel C",
                         "abs": "the absolute value", "cbrt": "the cube root", "asin": "arc sine", "arcsin": "arc sine",
                         "acos": "arc cosine", "arccos": "arc cosine", "atan": "arc tangent", "arctan": "arc tangent"][name] ?? name
-            return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ")
+            if name == "log", let argument = args.first {
+                return "log base \(args.dropFirst().first?.spoken ?? "ten") of \(argument.spoken)"
+            }
+            let units = angle == .degrees ? " in degrees" : ""
+            return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ") + units
         case .vector(let items):
             if case .vector(let first)? = items.first {
                 let rows = items.enumerated().map { index, row in
@@ -194,7 +203,8 @@ extension MathNode {
         }
         if symbol == "%" { return "percent" }
         let name = UnitChoice.choices.first(where: { $0.symbol == symbol })?.name
-            ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius", "Δ°F": "degree Fahrenheit"][symbol]
+            ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius", "Δ°F": "degree Fahrenheit",
+                "gon": "gradian", "gra": "gradian", "tr": "turn"][symbol]
         guard let name else { return symbol }
         if name.hasPrefix("degrees ") { return plural ? name : "degree " + name.dropFirst("degrees ".count) }
         if name.hasPrefix("degree ") { return plural ? "degrees " + name.dropFirst("degree ".count) : name }
@@ -263,13 +273,14 @@ extension MathNode {
         return "\(value) \\times 10^{\(exponent)}"
     }
 
-    private func source(_ style: SourceStyle, quoteAlgebraSymbols: Bool = false) -> String? {
+    private func source(_ style: SourceStyle, quoteAlgebraSymbols: Bool = false, angleArgument: Bool = false) -> String? {
         func list(_ nodes: [MathNode], wrap: (MathNode) -> Bool = { _ in false }) -> [String]? {
             let parts = nodes.compactMap { operand($0, wrap: wrap($0)) }
             return parts.count == nodes.count ? parts : nil
         }
         func operand(_ node: MathNode, wrap: Bool) -> String? {
-            node.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols).map { wrap ? "(\($0))" : $0 }
+            node.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols, angleArgument: angleArgument)
+                .map { wrap ? "(\($0))" : $0 }
         }
 
         switch self {
@@ -310,6 +321,10 @@ extension MathNode {
             }
             return n
         case .variable(let v):
+            if angleArgument, v.wholeMatch(of: Reading.name) != nil,
+               !Reading.nativeSymbols.contains(v), !Reading.constants.contains(v) {
+                return "'\(v)'"
+            }
             if quoteAlgebraSymbols, v.count == 1, let letter = v.first,
                letter.isASCII && letter.isLetter, !["x", "y", "z"].contains(v) {
                 return "'\(v)'"
@@ -327,6 +342,9 @@ extension MathNode {
                 return v == "i" || v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
             }
         case .unit(let value):
+            if angleArgument {
+                return ["°": "deg", "gra": "gon", "grad": "gon", "tr": "turn"][value] ?? value
+            }
             return style.isCode ? nil : style == .unicode ? value : Self.plain(value)
         case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
         case .text, .plot: return nil
@@ -337,8 +355,10 @@ extension MathNode {
             var result = ""
             for (index, factor) in factors.enumerated() {
                 if let unit = factor.unitExpression {
-                    guard let part = unit.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
-                    result += (result.isEmpty || part.hasPrefix("°") || part == "%" ? "" : " ") + part
+                    guard let part = unit.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols,
+                                                 angleArgument: angleArgument) else { return nil }
+                    if !result.isEmpty { result += angleArgument ? "*" : part.hasPrefix("°") || part == "%" ? "" : " " }
+                    result += part
                 } else {
                     let quantity = factors.dropFirst(index + 1).first?.unitExpression != nil
                     guard let part = operand(factor, wrap: factor.isSum || (!quantity && factor.needsProductParens)) else { return nil }
@@ -382,7 +402,7 @@ extension MathNode {
             case .code(.swift): return "Foundation.pow(\(a), \(b))"
             }
         case .negate(let x): return operand(x, wrap: x.isSum).map { (style == .unicode ? "−" : "-") + $0 }
-        case .function(let name, let args):
+        case .function(let name, let args, let angle):
             if style.isCode, ["√", "sqrt"].contains(name), args.count == 1, let positive = args[0].unsignedTerm {
                 guard style == .code(.python), let argument = positive.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
                 return "(math.sqrt(\(argument))*1j)"
@@ -390,7 +410,18 @@ extension MathNode {
             if style == .unicode, ["√", "sqrt"].contains(name), let value = args.first, args.count == 1 {
                 return operand(value, wrap: !value.isAtom).map { "√" + $0 }
             }
-            guard let call = style.function(name), let arguments = list(args) else { return nil }
+            if style.isCode {
+                guard angle == nil else { return nil }
+                if name == "log", let arguments = list(args) {
+                    if arguments.count == 1 { return style.function("log10").map { $0 + "(" + arguments[0] + ")" } }
+                    if style != .code(.python) { return nil }
+                }
+            }
+            let operands = angle == .degrees ? args.map { MathNode.multiply([$0, .unit("°")]) } : args
+            let arguments = operands.compactMap {
+                $0.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols, angleArgument: angle != nil || angleArgument)
+            }
+            guard let call = style.function(name), arguments.count == operands.count else { return nil }
             return call + "(" + arguments.joined(separator: ", ") + ")"
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             guard !style.isCode, let low = lower.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), let high = upper.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }

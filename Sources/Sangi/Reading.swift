@@ -186,6 +186,8 @@ struct Reading: Equatable {
     var complex = false
     var factorField = false
     var plotLabels: [String] = []
+    var authoredAngles: [Range<String.Index>: String] = [:]
+    var implicitDegrees = false
     var percentStart: String?
 
     static let unitAliases = ["lbs": "lb", "kgs": "kg", "mins": "min", "yrs": "yr",
@@ -598,6 +600,7 @@ struct Reading: Equatable {
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
          variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
          trackForms: Bool = false, externalForm: FormID? = nil) {
+        implicitDegrees = math.degrees
         let normalizedText = Self.normalizedCharacters(input)
         let (typed, whitespace) = Self.compactWhitespace(normalizedText)
         defer {
@@ -921,7 +924,32 @@ struct Reading: Equatable {
                 return String($0.0)
             }
         }
+        authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
         scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget)
+    }
+
+    private static func angleTokens(_ tokens: [Regex<Substring>.Match]) -> [Range<String.Index>: String] {
+        let spellings = ["deg": "deg", "degree": "deg", "degrees": "deg", "°": "deg",
+                         "rad": "rad", "radian": "rad", "radians": "rad",
+                         "turn": "turn", "turns": "turn", "rev": "turn", "gon": "gon", "grad": "gon"]
+        let products: Set<Substring> = ["*", "·", "⋅", "×", "/", "∕"]
+        var result: [Range<String.Index>: String] = [:]
+        var previous: Regex<Substring>.Match?
+        for (i, token) in tokens.enumerated() where !token.0.allSatisfy(\.isWhitespace) {
+            defer { previous = token }
+            guard let unit = spellings[token.0.lowercased()] else { continue }
+            if token.0 == "°", i + 1 < tokens.count, ["C", "F"].contains(tokens[i + 1].0) { continue }
+            let afterOperand = previous.map {
+                products.contains($0.0) || [")", "]"].contains($0.0) || $0.0.first?.isNumber == true
+                    || $0.range.upperBound < token.range.lowerBound && bareSymbol($0.0) != nil
+            } ?? false
+            let beforeProduct = tokens.dropFirst(i + 1).first { !$0.0.allSatisfy(\.isWhitespace) }
+                .map { products.contains($0.0) } ?? false
+            if token.0 == "°" || afterOperand || beforeProduct {
+                result[token.range] = unit
+            }
+        }
+        return result
     }
 
     static let infixWords: Set<String> = ["mod", "rem", "xor", "and", "or", "nand", "nor",

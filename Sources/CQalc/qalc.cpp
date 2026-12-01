@@ -177,14 +177,150 @@ static void quote(std::string &out, const std::string &s) {
     out += '"';
 }
 
+enum class AngleNotation { implicitRadians, implicitDegrees, radians, degrees, turns, gradians, quantity };
+
+static bool isForwardTrig(int id) {
+    return id == FUNCTION_ID_SIN || id == FUNCTION_ID_COS || id == FUNCTION_ID_TAN || id == FUNCTION_ID_CIS;
+}
+
+static Unit *angleUnit(Calculator *c, AngleNotation angle) {
+    switch (angle) {
+        case AngleNotation::radians: return c->getRadUnit();
+        case AngleNotation::implicitDegrees: case AngleNotation::degrees: return c->getDegUnit();
+        case AngleNotation::turns: {
+            static Unit *unit = c->getActiveUnit("turn");
+            return unit;
+        }
+        case AngleNotation::gradians: return c->getGraUnit();
+        default: return nullptr;
+    }
+}
+
+static constexpr std::array authoredAngleNotations{
+    AngleNotation::radians, AngleNotation::degrees, AngleNotation::turns, AngleNotation::gradians
+};
+
+// Compound angles keep each unit opaque while Qalc simplifies the surrounding
+// symbolic expression. Expose the real units at evaluation and display time.
+class AngleUnitToken final : public MathFunction {
+public:
+    Unit *const unit;
+
+    explicit AngleUnitToken(Unit *unit) : MathFunction(unit->referenceName(), 0), unit(unit) {}
+    ExpressionItem *copy() const override { return new AngleUnitToken(unit); }
+    int calculate(MathStructure &, const MathStructure &, const EvaluationOptions &) override { return 0; }
+};
+
+static bool substituteAngleUnits(Calculator *c, MathStructure &m, bool expose) {
+    if (c->aborted()) return false;
+    if (expose && m.isFunction()) {
+        if (const auto *token = dynamic_cast<const AngleUnitToken *>(m.function())) {
+            m.set(token->unit);
+            return true;
+        }
+    } else if (!expose && m.isUnit() && !m.prefix()) {
+        for (auto angle : authoredAngleNotations) {
+            if (m.unit() != angleUnit(c, angle)) continue;
+            static std::map<Unit *, AngleUnitToken *> tokens;
+            auto &token = tokens[m.unit()];
+            if (!token) token = new AngleUnitToken(m.unit());
+            m.set(token, nullptr);
+            return true;
+        }
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (substituteAngleUnits(c, m[i], expose)) { m.childUpdated(i + 1); changed = true; }
+    }
+    return changed;
+}
+
+// Retain symbolic calls as their own function nodes. Qalc's trig rewrites and log
+// change of base then cannot discard a pole, an authored unit or the exact base.
+class SymbolicCall final : public MathFunction {
+public:
+    const int nativeID;
+    const AngleNotation angle;
+    const int logBase;
+
+    SymbolicCall(const char *name, int id, AngleNotation notation, int arguments = 1, int base = 0)
+        : MathFunction(name, arguments), nativeID(id), angle(notation), logBase(base) {}
+
+    ExpressionItem *copy() const override { return new SymbolicCall(referenceName().c_str(), nativeID, angle, maxargs(), logBase); }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        Calculator *c = shared();
+        if (nativeID == FUNCTION_ID_LOGN && args.size() == 2) {
+            MathStructure base(args[1]);
+            auto exact = eo;
+            exact.approximation = APPROXIMATION_EXACT;
+            if (!base.isNumber()) base.eval(exact);
+            if (base.isZero() || base.isOne()) {
+                c->error(true, "Log base cannot be zero or one", nullptr);
+                result.setUndefined();
+                return 1;
+            }
+        }
+        if (args.containsUnknowns()) return 0;
+        MathStructure call(c->getFunctionById(nativeID), nullptr);
+        for (size_t i = 0; i < args.size(); ++i) call.addChild(args[i]);
+        auto options = eo;
+        if (isForwardTrig(nativeID)) {
+            options.parse_options.angle_unit = ANGLE_UNIT_NONE;
+            if (Unit *unit = angleUnit(c, angle)) {
+                call[0].multiply(MathStructure(unit));
+                call.childUpdated(1);
+            }
+            if (angle == AngleNotation::quantity && substituteAngleUnits(c, call[0], true)) call.childUpdated(1);
+        } else if (call.size() == 1 && logBase) {
+            call.addChild(MathStructure(logBase));
+        }
+        if (nativeID == FUNCTION_ID_TAN) {
+            auto exact = options;
+            exact.approximation = APPROXIMATION_EXACT;
+            MathStructure cosine(c->getFunctionById(FUNCTION_ID_COS), &call[0], nullptr);
+            cosine.eval(exact);
+            if (cosine.isZero()) {
+                c->error(true, "tan is undefined at this angle", nullptr);
+                result.setUndefined();
+                return 1;
+            }
+        }
+        call.eval(options);
+        if (call.isFunction() && call.function()->id() == nativeID) return 0;
+        result.set(call);
+        return 1;
+    }
+};
+
+static const SymbolicCall *symbolicCall(const MathStructure &m) {
+    return m.isFunction() ? dynamic_cast<const SymbolicCall *>(m.function()) : nullptr;
+}
+
+static MathFunction *symbolicTrig(int id, AngleNotation angle) {
+    // The calculator and retained structures outlive ordinary static destruction.
+    static const auto calls = [] {
+        std::map<std::pair<int, AngleNotation>, MathFunction *> functions;
+        for (auto [id, name] : {std::pair{FUNCTION_ID_SIN, "sin"}, {FUNCTION_ID_COS, "cos"},
+                               {FUNCTION_ID_TAN, "tan"}, {FUNCTION_ID_CIS, "cis"}}) {
+            for (auto angle : {AngleNotation::implicitRadians, AngleNotation::implicitDegrees, AngleNotation::radians,
+                              AngleNotation::degrees, AngleNotation::turns, AngleNotation::gradians, AngleNotation::quantity})
+                functions[{id, angle}] = new SymbolicCall(name, id, angle);
+        }
+        return functions;
+    }();
+    return calls.at({id, angle});
+}
+
 // The display structure as nested JSON arrays: [tag, children…] or [tag, "text"].
 static void write(std::string &out, const MathStructure &m, const PrintOptions &po) {
     auto leaf = [&](const char *tag, const std::string &text) {
         out += "[\""; out += tag; out += "\","; quote(out, text); out += ']';
     };
-    auto node = [&](const char *tag, const std::string *name = nullptr) {
+    auto node = [&](const char *tag, const std::string *name = nullptr, const char *angle = nullptr) {
         out += "[\""; out += tag; out += '"';
         if (name) { out += ','; quote(out, *name); }
+        if (angle) { out += ','; quote(out, angle); }
         for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po); }
         out += ']';
     };
@@ -202,7 +338,12 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po); out += ']'; break;
         case STRUCT_FUNCTION: {
             std::string name = m.function()->preferredDisplayName(true, true).name;
-            node("f", &name);
+            const char *angle = nullptr;
+            if (const auto *call = symbolicCall(m); call && isForwardTrig(call->nativeID)) {
+                angle = call->angle == AngleNotation::implicitRadians ? nullptr
+                    : call->angle == AngleNotation::implicitDegrees ? "degrees" : "explicit";
+            }
+            node("f", &name, angle);
             break;
         }
         default: leaf("x", m.print(po)); break;
@@ -1177,6 +1318,247 @@ static bool sharedUnit(const MathStructure &m, const MathStructure *&unit) {
 
 static constexpr std::array angleFunctions{FUNCTION_ID_ASIN, FUNCTION_ID_ACOS, FUNCTION_ID_ATAN, FUNCTION_ID_ARG, FUNCTION_ID_ATAN2};
 
+static bool hasAngleUnit(Calculator *c, const MathStructure &m) {
+    if (m.isUnit()) return m.unit()->baseUnit() == c->getRadUnit();
+    for (size_t i = 0; i < m.size(); ++i) if (hasAngleUnit(c, m[i])) return true;
+    return false;
+}
+
+// An angle inside a nested function belongs to that function, not to its parent.
+static bool hasArgumentUnit(const MathStructure &m) {
+    if (m.isUnit()) return true;
+    if (m.isFunction()) return false;
+    for (size_t i = 0; i < m.size(); ++i) if (hasArgumentUnit(m[i])) return true;
+    return false;
+}
+
+static AngleNotation takeAngle(Calculator *c, MathStructure &argument, bool degrees) {
+    for (auto angle : authoredAngleNotations) {
+        auto *unit = angleUnit(c, angle);
+        if (!unit) continue;
+        const auto isAngle = [&](const MathStructure &term) { return term.isUnit() && !term.prefix() && term.unit() == unit; };
+        if (isAngle(argument)) {
+            argument.set(1);
+            return angle;
+        }
+        if (!argument.isMultiplication()) continue;
+        for (size_t i = 0; i < argument.size(); ++i) {
+            if (!isAngle(argument[i])) continue;
+            auto magnitude = argument;
+            magnitude.delChild(i + 1);
+            if (magnitude.size() == 1) magnitude.setToChild(1);
+            if (!hasArgumentUnit(magnitude)) {
+                argument = std::move(magnitude);
+                return angle;
+            }
+        }
+    }
+    if (hasArgumentUnit(argument)) return AngleNotation::quantity;
+    return degrees ? AngleNotation::implicitDegrees : AngleNotation::implicitRadians;
+}
+
+static bool applyDegreeDefaults(Calculator *c, MathStructure &m) {
+    if (c->aborted()) return false;
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (applyDegreeDefaults(c, m[i])) { m.childUpdated(i + 1); changed = true; }
+    }
+    if (!m.isFunction() || !m.size()) return changed;
+    const auto *argument = m.function()->getArgumentDefinition(1);
+    if ((argument && argument->type() == ARGUMENT_TYPE_ANGLE) || isCall(m, FUNCTION_ID_CIS)) {
+        auto angle = m[0];
+        if (takeAngle(c, angle, true) == AngleNotation::implicitDegrees) {
+            m[0].multiply(MathStructure(c->getDegUnit()));
+            m.childUpdated(1);
+            return true;
+        }
+    }
+    return changed;
+}
+
+static bool prepareSymbolicCalls(Calculator *c, MathStructure &m, bool degrees) {
+    if (c->aborted()) return false;
+    const int id = m.isFunction() ? m.function()->id() : 0;
+    // These commands analyze the native function tree themselves.
+    if (id == FUNCTION_ID_SOLVE || id == FUNCTION_ID_SOLVE_MULTIPLE || id == FUNCTION_ID_LIMIT ||
+        id == FUNCTION_ID_INTEGRATE || id == FUNCTION_ID_DIFFERENTIATE) return degrees && applyDegreeDefaults(c, m);
+    if (m.isAddition() && m.size() == 2 && m[0].isPower() && m[1].isPower() &&
+        m[0][1].equals(MathStructure(2)) && m[1][1].equals(MathStructure(2))) {
+        const auto &left = m[0][0], &right = m[1][0];
+        if (((isCall(left, FUNCTION_ID_SIN) && isCall(right, FUNCTION_ID_COS)) ||
+             (isCall(left, FUNCTION_ID_COS) && isCall(right, FUNCTION_ID_SIN))) &&
+            left.size() == 1 && right.size() == 1 && (left[0].isSymbolic() || left[0].isVariable()) &&
+            left[0].equals(right[0])) {
+            m.set(1);
+            return true;
+        }
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (prepareSymbolicCalls(c, m[i], degrees)) { m.childUpdated(i + 1); changed = true; }
+    }
+    if (m.size() == 1 && isForwardTrig(id)) {
+        auto argument = m[0];
+        const auto angle = takeAngle(c, argument, degrees);
+        if (m[0].containsUnknowns() && (angle != AngleNotation::quantity || hasAngleUnit(c, argument))) {
+            if (angle == AngleNotation::quantity) substituteAngleUnits(c, argument, false);
+            m.set(symbolicTrig(id, angle), &argument, nullptr);
+            return true;
+        }
+        if (angle == AngleNotation::implicitDegrees) {
+            m[0].multiply(MathStructure(c->getDegUnit()));
+            m.childUpdated(1);
+            return true;
+        }
+    }
+    if (m.isFunction() && m.size() > 0 && m.containsUnknowns()) {
+        if ((id == FUNCTION_ID_LOGN && m.size() == 2) ||
+            (m.size() == 1 && m.function()->referenceName() == "log2")) {
+            static auto log = new SymbolicCall("log", FUNCTION_ID_LOGN, AngleNotation::quantity, 2);
+            if (m.size() == 1) m.addChild(MathStructure(2));
+            m.setFunction(log);
+            return true;
+        }
+        if (m.size() == 1 && m.function()->referenceName() == "log10") {
+            static auto log = new SymbolicCall("log", FUNCTION_ID_LOGN, AngleNotation::quantity, 1, 10);
+            m.setFunction(log);
+            return true;
+        }
+    }
+    return changed;
+}
+
+static bool containsForwardTrig(const MathStructure &m) {
+    if (m.isFunction() && isForwardTrig(m.function()->id())) return true;
+    for (size_t i = 0; i < m.size(); ++i) if (containsForwardTrig(m[i])) return true;
+    return false;
+}
+
+static bool containsScaledSymbolicTrig(Calculator *c, const MathStructure &m) {
+    if (m.isFunction() && isForwardTrig(m.function()->id()) && m.size() == 1 && m[0].containsUnknowns()) {
+        auto argument = m[0];
+        const auto angle = takeAngle(c, argument, false);
+        if (angle != AngleNotation::radians && angle != AngleNotation::implicitRadians) return true;
+    }
+    for (size_t i = 0; i < m.size(); ++i) if (containsScaledSymbolicTrig(c, m[i])) return true;
+    return false;
+}
+
+static bool hasUnsupportedAngleCalculus(Calculator *c, const MathStructure &m, bool degrees, bool root = true) {
+    if (m.size()) {
+        if (isCall(m, FUNCTION_ID_INTEGRATE) && containsScaledSymbolicTrig(c, m[0])) return true;
+        if (!root && isCall(m, FUNCTION_ID_DIFFERENTIATE) && m[0].containsUnknowns() &&
+            containsForwardTrig(m[0]) && (degrees || hasAngleUnit(c, m[0]))) return true;
+    }
+    for (size_t i = 0; i < m.size(); ++i) if (hasUnsupportedAngleCalculus(c, m[i], degrees, false)) return true;
+    return false;
+}
+
+static bool containsPreservedCall(const MathStructure &m) {
+    if (symbolicCall(m)) return true;
+    for (size_t i = 0; i < m.size(); ++i) if (containsPreservedCall(m[i])) return true;
+    return false;
+}
+
+struct DerivativeAngle {
+    MathStructure radians;
+    MathStructure authored;
+    AngleNotation notation;
+};
+
+static bool normalizeDerivativeAngles(Calculator *c, MathStructure &m, const EvaluationOptions &eo, bool degrees,
+                                      std::vector<DerivativeAngle> &origins) {
+    if (c->aborted()) return false;
+    auto original = m.size() == 1 && m.isFunction() && isForwardTrig(m.function()->id())
+        ? std::optional<MathStructure>(m[0]) : std::nullopt;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (!normalizeDerivativeAngles(c, m[i], eo, degrees, origins)) return false;
+        m.childUpdated(i + 1);
+    }
+    if (!original) return true;
+    if (m.function()->id() == FUNCTION_ID_CIS) return false;
+    const auto notation = takeAngle(c, *original, degrees);
+    auto radians = m[0];
+    takeAngle(c, radians, degrees);
+    int divisor = 0;
+    switch (notation) {
+        case AngleNotation::implicitDegrees: case AngleNotation::degrees: divisor = 180; break;
+        case AngleNotation::gradians: divisor = 200; break;
+        case AngleNotation::turns: divisor = 1; break;
+        case AngleNotation::quantity: return false;
+        default: break;
+    }
+    if (divisor) {
+        radians.multiply(MathStructure(c->getVariableById(VARIABLE_ID_PI)));
+        radians.multiply(Number(divisor == 1 ? 2 : 1, divisor));
+    }
+    radians.eval(eo);
+    origins.push_back({radians, *original, notation});
+    radians.multiply(MathStructure(c->getRadUnit()));
+    m[0] = radians;
+    m.childUpdated(1);
+    return !c->aborted();
+}
+
+static bool restoreDerivativeAngles(Calculator *c, MathStructure &m, const EvaluationOptions &eo,
+                                    const std::vector<DerivativeAngle> &origins) {
+    if (c->aborted()) return false;
+    if (m.isFunction() && m.size() == 1 && isForwardTrig(m.function()->id())) {
+        auto argument = m[0];
+        auto notation = takeAngle(c, argument, false);
+        argument.eval(eo);
+        if (auto origin = std::find_if(origins.begin(), origins.end(), [&](const auto &item) {
+            return item.radians.equals(argument);
+        }); origin != origins.end()) {
+            notation = origin->notation;
+            argument = origin->authored;
+            prepareSymbolicCalls(c, argument, notation == AngleNotation::implicitDegrees);
+        } else if (notation == AngleNotation::implicitRadians) {
+            // A native derivative can synthesize a new argument in radians.
+            notation = AngleNotation::radians;
+        }
+        m.set(symbolicTrig(m.function()->id(), notation), &argument, nullptr);
+        return true;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (restoreDerivativeAngles(c, m[i], eo, origins)) { m.childUpdated(i + 1); changed = true; }
+    }
+    return changed;
+}
+
+static void displayAngles(Calculator *c, MathStructure &m) {
+    if (c->aborted()) return;
+    for (size_t i = 0; i < m.size(); ++i) {
+        displayAngles(c, m[i]);
+        m.childUpdated(i + 1);
+    }
+    const auto *call = symbolicCall(m);
+    if (call && isForwardTrig(call->nativeID) && call->angle != AngleNotation::implicitDegrees && m.size() == 1) {
+        if (Unit *unit = angleUnit(c, call->angle)) {
+            m[0].multiply(MathStructure(unit));
+            m.childUpdated(1);
+        }
+        if (call->angle == AngleNotation::quantity && substituteAngleUnits(c, m[0], true)) m.childUpdated(1);
+    }
+}
+
+// Typeset the degree chain factor as one factor instead of dividing the entire product.
+static void groupAngleScale(Calculator *c, MathStructure &m) {
+    if (c->aborted()) return;
+    for (size_t i = 0; i < m.size(); ++i) {
+        groupAngleScale(c, m[i]);
+        m.childUpdated(i + 1);
+    }
+    if (m.isDivision() && m[1].isInteger() && m[0].isMultiplication() && m[0].size() >= 2 &&
+        m[0][0].isVariable() && m[0][0].variable()->id() == VARIABLE_ID_PI && containsPreservedCall(m[0])) {
+        auto numerator = m[0];
+        numerator[0].transform(STRUCT_DIVISION, m[1]);
+        numerator.childUpdated(1);
+        m = std::move(numerator);
+    }
+}
+
 static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOptions &eo) {
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
@@ -2074,7 +2456,56 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     const bool undefined = indeterminate(parsed, eo, checkComparison)
         || (compare && hasUnit(parsed) && incompatibleUnitSum(parsed, eo));
     const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
-    changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo));
+    const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+    const bool trig = parsed.containsUnknowns() && containsForwardTrig(parsed);
+    const bool angleDerivative = trig && isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && parsed.size() >= 2
+        && (degrees || hasAngleUnit(c, parsed[0]));
+    auto angleSyntax = eo.parse_options;
+    angleSyntax.angle_unit = ANGLE_UNIT_NONE;
+    const char *angleCalculusUnsupported = "Symbolic trig calculus in degrees isn't supported yet";
+    auto unsupportedAngle = [&](const char *reason) {
+        auto *answer = fail(reason, QALC_STATUS_UNSUPPORTED);
+        if (!evidence) *flags = 0;  // The legacy bar presents this as a warning.
+        return answer;
+    };
+    std::vector<DerivativeAngle> derivativeAngles;
+    auto exactAngles = eo;
+    exactAngles.approximation = APPROXIMATION_EXACT;
+    exactAngles.calculate_functions = false;
+    exactAngles.parse_options = angleSyntax;
+    if (trig && hasUnsupportedAngleCalculus(c, parsed, degrees)) {
+        c->endTemporaryStopMessages(false);
+        const bool scaled = degrees || containsScaledSymbolicTrig(c, parsed);
+        return unsupportedAngle(scaled ? angleCalculusUnsupported : "Couldn't differentiate this angle exactly");
+    }
+    if (angleDerivative) {
+        if (degrees && std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) {
+            return parsed[0].containsFunction(c->getFunctionById(id));
+        })) {
+            c->endTemporaryStopMessages(false);
+            return unsupportedAngle(angleCalculusUnsupported);
+        }
+        if (degrees) {
+            prepared = c->parse(from, angleSyntax);
+            for (size_t i = 1; i < prepared.size(); ++i) {
+                if (applyDegreeDefaults(c, prepared[i])) prepared.childUpdated(i + 1);
+            }
+        }
+        if (!normalizeDerivativeAngles(c, prepared[0], exactAngles, degrees, derivativeAngles)) {
+            c->endTemporaryStopMessages(false);
+            if (c->aborted()) return nullptr;
+            return unsupportedAngle(degrees ? angleCalculusUnsupported : "Couldn't differentiate this angle exactly");
+        }
+        prepared.childUpdated(1);
+        changed = true;
+        eo.approximation = APPROXIMATION_EXACT;
+        eo.parse_options.angle_unit = ANGLE_UNIT_NONE;
+    } else if (!request.formatted && !undefined && !factor && !expand && parsed.containsUnknowns()) {
+        if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT))
+            prepared = c->parse(from, angleSyntax);
+        changed = prepareSymbolicCalls(c, prepared, degrees);
+    }
+    changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo)) || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
         const auto target = c->getActiveUnit(units);
@@ -2168,7 +2599,15 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     }
     if (c->aborted()) return nullptr;
     std::optional<MathStructure> beforeApproximation;
-    if (!integral_context.active && result.containsType(STRUCT_FUNCTION)) {
+    if (angleDerivative && result.containsUnknowns()) {
+        if (result.isApproximate() || result.containsFunction(c->getFunctionById(FUNCTION_ID_DIFFERENTIATE))) {
+            return unsupportedAngle(degrees ? angleCalculusUnsupported : "Couldn't differentiate this angle exactly");
+        }
+        restoreDerivativeAngles(c, result, exactAngles, derivativeAngles);
+    }
+    const bool exactSymbolic = result.containsUnknowns() && containsPreservedCall(result);
+    if (!exactSymbolic && (!angleDerivative || !result.containsUnknowns()) &&
+        !integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         if (evidence) beforeApproximation = result;
         c->clearMessages();
         eo.approximation = APPROXIMATION_TRY_EXACT;
@@ -2376,7 +2815,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     const bool default_angle = !hasUnit(parsed) && std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) {
         return parsed.containsFunction(c->getFunctionById(id));
     });
-    if (units.empty() && (default_angle || isCall(parsed, FUNCTION_ID_DIFFERENTIATE))) {
+    if (!angleDerivative && units.empty() && (default_angle || isCall(parsed, FUNCTION_ID_DIFFERENTIATE))) {
         if (result.replace(MathStructure(c->getRadUnit()), MathStructure(1))) result.eval(eo);
         if (isCall(parsed, FUNCTION_ID_DIFFERENTIATE)) {
             result.factorize(eo);
@@ -2696,7 +3135,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (form == 0 && hasUnit(result)) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
     if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
     bool negative_scientific = false;
-    if (form == 1) {
+    const bool exactSymbolicCalls = result.containsUnknowns() && containsPreservedCall(result);
+    if (form == 1 && !exactSymbolicCalls) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
         if (!result.isNumber()) {
             eo.approximation = APPROXIMATION_APPROXIMATE;
@@ -2768,7 +3208,9 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         (integral_error >= 0 || (!result_note.empty() && !solve_variable.empty()));
     if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
+    if (exactSymbolicCalls) displayAngles(c, display);
     if (solve_variable.empty()) display.format(po);
+    if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
@@ -2783,7 +3225,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (negative_scientific) answer = "−" + answer;
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
-    if (canonical && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
+    if (canonical && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
         c->beginTemporaryStopMessages();
         PrintOptions decimal = po;
         decimal.is_approximate = nullptr;
@@ -2880,7 +3322,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (evidence) {
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
-        if (error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
+        if (error == "tan is undefined at this angle" || error == "Log base cannot be zero or one" ||
+            error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
             error == "Undefined") evidence->status = QALC_STATUS_UNDEFINED;
     }
     return answer.empty() ? nullptr : strdup(answer.c_str());

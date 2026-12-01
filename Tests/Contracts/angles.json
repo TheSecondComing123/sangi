@@ -1,0 +1,364 @@
+[
+  {
+    "id": "angle-bare-rad",
+    "source": "sin(30)",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "−0.98803162",
+      "copy": "-0.98803162",
+      "retainedFidelity": "rounded",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-bare-deg",
+    "source": "sin(30)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2",
+      "copy": "1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-authored-deg",
+    "source": "sin(30 deg)",
+    "request": {},
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2",
+      "copy": "1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-authored-deg-in-deg",
+    "source": "sin(30 deg)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2",
+      "copy": "1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-authored-rad",
+    "source": "sin(pi/6 rad)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2",
+      "copy": "1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-symbolic",
+    "source": "sin(2x)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "sin(2x)",
+      "copy": "sin(2*x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-symbolic-authored-deg",
+    "source": "sin(x*deg)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "sin(x°)",
+      "copy": "sin(x*deg)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-symbolic-authored-rad",
+    "source": "sin(x*rad)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "sin(x rad)",
+      "copy": "sin(x*rad)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-diff-deg",
+    "source": "diff(sin(x),x)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "(π ∕ 180) ⋅ cos(x)",
+      "copy": "(pi/180)*cos(x*deg)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-diff-rad",
+    "source": "diff(sin(x),x)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "cos(x)",
+      "copy": "cos(x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "log-exact",
+    "source": "log(x*y)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "log(xy)",
+      "copy": "log(x*y)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "tan-cos",
+    "source": "tan(x)*cos(x)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "tan(x) ⋅ cos(x)",
+      "copy": "tan(x)*cos(x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-integral-deg",
+    "source": "integrate(sin(x),x)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "answer": null,
+      "copy": null,
+      "selectedForm": null,
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "unsupported",
+        "message": "Symbolic trig calculus in degrees isn't supported yet"
+      }
+    },
+    "cliExit": 1,
+    "swiftOnly": true
+  }
+]

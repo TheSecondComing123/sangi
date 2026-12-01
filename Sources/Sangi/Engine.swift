@@ -186,7 +186,7 @@ final class Engine: Sendable {
                                 }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
                                 trackForms: typed != nil, externalForm: typed?.request?.form)
                     }
-                    let reading = formatting == nil ? read(source) : Reading("")
+                    let reading = formatting == nil ? read(source) : Reading("", math: math)
                     let intent = assignment ?? reading.intent
                     guard qalc_request_cancelled(request.handle) == 0 else {
                         continuation.resume(returning: Answer(text: "", stopped: true, intent: intent))
@@ -208,7 +208,8 @@ final class Engine: Sendable {
                         return
                     }
                     let bound = Self.bind(formatting == nil ? reading.expression : source, scopes: reading.scopes,
-                                          values: bindings, request: request, collectReferences: assignment != nil)
+                                          angles: reading.authoredAngles, values: bindings, request: request,
+                                          collectReferences: assignment != nil)
                     let boundSource = bound.source
                     var symbols = bound.symbols
                     symbols.merge(formatting?.symbols ?? [:]) { current, _ in current }
@@ -230,7 +231,7 @@ final class Engine: Sendable {
                         | (reading.complex ? 512 : 0)
                         | (!reading.plotLabels.isEmpty ? 1024 : 0)
                         | (reading.factorField ? 2048 : 0)
-                        | (math.degrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
+                        | (reading.implicitDegrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                         | (reading.intent == .compare ? 32768 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
@@ -318,7 +319,7 @@ final class Engine: Sendable {
                                 candidate.replaceSubrange(caret.range, with: "**")
                                 let replacement = read(candidate)
                                 guard replacement.diagnostic?.isError != true else { continue }
-                                let source = Self.bind(replacement.expression, scopes: replacement.scopes,
+                                let source = Self.bind(replacement.expression, scopes: replacement.scopes, angles: replacement.authoredAngles,
                                                        values: bindings, request: nil, aliases: bound.aliases).source
                                 var check: Int32 = 8
                                 free(qalc_eval(request.handle, source, Int32(options) | 16384, 0, &check, nil, nil, nil, nil, nil))
@@ -390,7 +391,7 @@ final class Engine: Sendable {
     private static func nativeOptions(form: FormRequest, reading: Reading, canonical: Bool, math: MathOptions) -> QalcEvalOptions {
         var options = QalcEvalOptions()
         options.form_id = form.form.nativeID
-        options.degrees = math.degrees ? 1 : 0
+        options.degrees = reading.implicitDegrees ? 1 : 0
         options.max_decimals = Int32(clamping: math.decimalPlaces)
         if case .places(let count) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count))
@@ -414,9 +415,10 @@ final class Engine: Sendable {
         var references: Set<String> = []
     }
 
-    private static func bind(_ expression: String, scopes: [ScopeRegion], values: [String: EngineValue],
+    private static func bind(_ expression: String, scopes: [ScopeRegion], angles: [Range<String.Index>: String] = [:],
+                             values: [String: EngineValue],
                              request: Request?, aliases: [String: String] = [:], collectReferences: Bool = false) -> BoundSource {
-        guard !scopes.isEmpty || !values.isEmpty || collectReferences else {
+        guard !scopes.isEmpty || !angles.isEmpty || !values.isEmpty || collectReferences else {
             return BoundSource(source: expression, aliases: aliases)
         }
         var bound = BoundSource(source: "", aliases: aliases)
@@ -479,6 +481,15 @@ final class Engine: Sendable {
             }
             let contextual = scope.contextual > 0
             let explicitUnit = unitContext.consume(tokens, at: i, contextual: contextual, valueKind: kind)
+            if let angle = angles[token.range] {
+                if name == "°" {
+                    if i > 0, tokens[i - 1].0.wholeMatch(of: Reading.name) != nil { bound.source += "*deg" }
+                    else { bound.source += name }
+                } else {
+                    bound.source += angle
+                }
+                continue
+            }
             let isName = token.0.wholeMatch(of: Reading.name) != nil
             if !isName, let symbol = Reading.bareSymbol(token.0), let binders = scope.binders[symbol],
                let binder = binders.last, binder.quotedBinder || binders.count > 1 && binder.eliminatesBinder {

@@ -381,3 +381,6 @@ zeros(x^2-4)	exact	x = −2, 2
 det([a,b;c,d])	exact	ad − bc
 solve(2t+3=7, t)	exact	t = 2
 1 kPa to Pa	exact	1000 Pa
+sin(2x)	exact	sin(2x)
+log(x*y)	exact	log(xy)
+sin(30 deg)	exact	1 ∕ 2

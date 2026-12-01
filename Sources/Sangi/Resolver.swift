@@ -439,6 +439,7 @@ struct Resolver: Sendable {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }
         guard form == .decimal else { return text }
+        if let tree, tree.hasAngleConvention { return tree.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
         return text.replacing(/¯([0-9]+)/) { "(\($0.1))" }
     }
 }

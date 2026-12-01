@@ -606,6 +606,7 @@ final class E2E {
             "input": { model.input },
             "answer": { model.answer },
             "form": { model.title(for: model.shownForm) },
+            "forms": { model.forms.map { model.title(for: $0) } },
             "spoken": { model.spokenAnswer },
             "status": { model.status.map { String($0.text.characters) as Any } ?? NSNull() },
             "factoring": { model.status == .working && model.isFactoring },
