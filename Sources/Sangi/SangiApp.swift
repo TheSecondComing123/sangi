@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         shortcutWarning = setShortcut(shortcut)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = MenuBarIcon.image
+        item.button?.setAccessibilityLabel("Sangi")
         item.isVisible = showInMenuBar
         item.menu = statusMenu()
         statusItem = item
@@ -285,7 +286,7 @@ extension AppDelegate {
 
     func statusMenu() -> NSMenu {
         let menu = NSMenu()
-        let open = menu.addItem(withTitle: "Open Bar", action: #selector(openBar), keyEquivalent: shortcut.character)
+        let open = menu.addItem(withTitle: "Open Sangi", action: #selector(openBar), keyEquivalent: shortcut.character)
         open.keyEquivalentModifierMask = shortcut.flags
         open.target = self
         menu.addItem(withTitle: "Sangi Help", action: #selector(openHelp), keyEquivalent: "?").target = self

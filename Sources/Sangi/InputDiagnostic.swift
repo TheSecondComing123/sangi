@@ -7,6 +7,10 @@ struct InputDiagnostic: Equatable, Sendable {
         let spokenExample: String
         let range: NSRange
         let replacement: String
+
+        var accessibilityName: String {
+            spokenExample.isEmpty ? label : "\(label) \(spokenExample)"
+        }
     }
 
     var range: NSRange?

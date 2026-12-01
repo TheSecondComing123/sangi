@@ -153,7 +153,7 @@ struct Condition: Codable, Sendable, Equatable {
     var vanished: Bool
     var predicate: Predicate
 
-    var spoken: String { text.replacingOccurrences(of: " ≠ ", with: " is not equal to ") }
+    var spokenRestriction: String { text.replacingOccurrences(of: " ≠ ", with: " not equal to ") }
 }
 
 struct Branch: Sendable, Equatable {

@@ -74,6 +74,69 @@ struct SpokenLabel: View {
 }
 
 @MainActor struct InputSyntax {
+    private static let readingUnits = Set(UnitChoice.choices.map(\.symbol))
+
+    static func accessibilityReading(_ source: String, spans: [Reading.WordSpan],
+                                     logReading: String?, isQuantity: Bool) -> String? {
+        guard source.utf16.count <= Reading.previewLimit else { return nil }
+        let fillers = spans.filter { $0.kind == .filler }
+        let mayReadInches = source.contains("in")
+        let mayReadRepetend = Reading.mayContainRepetend(source) || source.contains { "．٫）".contains($0) }
+        guard !fillers.isEmpty || logReading != nil || mayReadInches || mayReadRepetend else { return nil }
+        var reading = source
+        var edits = fillers.map { ($0.range, "") }
+        if !fillers.isEmpty {
+            let cuts = Reading.conversions(in: source)
+            for (index, cut) in cuts.enumerated() where source[cut].lowercased() == "to" {
+                let end = index + 1 < cuts.count ? cuts[index + 1].lowerBound : source.endIndex
+                let target = Reading.trimmed(source[cut.upperBound..<end])
+                if let form = Words.target(target), !form.nativeUnit {
+                    edits.append((NSRange(cut, in: source), "as"))
+                }
+            }
+            for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) {
+                if let range = Range(range, in: reading) { reading.replaceSubrange(range, with: replacement) }
+            }
+            reading = String(Reading.trimmed(reading[...]))
+        }
+        if let logReading {
+            let original = reading
+            reading = original.replacing(Reading.token) { match in
+                guard match.0.lowercased() == "log" else { return String(match.0) }
+                let tail = original[match.range.upperBound...].drop(while: \.isWhitespace)
+                return Reading.isCommonLog(tail) ? logReading : String(match.0)
+            }
+        }
+        if mayReadInches {
+            let original = reading
+            let connectors = Reading.solveAwareConversions(in: original, body: original[...])
+            let tokens = original.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+            var context = Reading.UnitContext()
+            var inches: Set<Range<String.Index>> = []
+            for (index, token) in tokens.enumerated() {
+                let unit = context.consume(tokens, at: index, contextual: false) { readingUnits.contains($0) ? 1 : 0 }
+                guard token.0 == "in", !connectors.contains(token.range), index > 0 else { continue }
+                let previous = tokens[index - 1]
+                if unit || isQuantity && (connectors.contains(previous.range) ||
+                    previous.0 == ")" && previous.range.upperBound < token.range.lowerBound) {
+                    inches.insert(token.range)
+                }
+            }
+            reading = original.replacing(Reading.token) { match in
+                inches.contains(match.range) ? "inches" : String(match.0)
+            }
+        }
+        if mayReadRepetend {
+            let display = Reading.numbers(Reading.normalizedCharacters(reading), display: true).0
+            let spoken = display.replacing(Reading.token) { match in
+                guard let (head, period) = Reading.repetendParts(match.0) else { return String(match.0) }
+                return MathNode.number("\(head)¯\(period)").spoken
+            }
+            if spoken != display { reading = spoken }
+        }
+        return reading == source ? nil : reading
+    }
+
     let nodes: [MathNode]
     let hasRepetend: Bool
     var spoken: String {

@@ -136,6 +136,7 @@ class BarPanel: NSPanel {
             guard let self, isVisible, frame.height > 0 else { return nil }
             return frame.height
         }
+        model.isBarVisible = { [weak self] in self?.isVisible == true }
         let host = NSHostingController(rootView: BarView(model: model))
         // Size constraints make the window follow SwiftUI in the same layout pass; with preferredContentSize the
         // window caught up a frame late, and the content shifted inside the old size meanwhile.
@@ -318,6 +319,11 @@ class BarPanel: NSPanel {
     override func resignKey() {
         super.resignKey()
         if !Self.keepOpen { orderOut(nil) }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        model.cancelFormAnnouncement()
+        super.orderOut(sender)
     }
 
     // A menu bar app has no Edit menu, so the text field's shortcuts are routed here (Caps Lock ignored).

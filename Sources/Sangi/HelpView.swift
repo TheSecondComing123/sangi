@@ -4,6 +4,7 @@ struct HelpView: View {
     var scale: CGFloat
     var caretIsXOR: Bool
     var examples: [String: Answer]
+    var useExample: (String) -> Void
 
     private static func n(_ text: String) -> MathNode { .number(text) }
     private static func x(_ text: String) -> MathNode { .variable(text) }
@@ -167,6 +168,9 @@ struct HelpView: View {
         .frame(minHeight: Theme.hit, alignment: .leading)
         .e2eGlyphs("help:\(source)")
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Inserts this example in the expression field")
+        .accessibilityAction { useExample(source) }
     }
 
     private func plot(_ curves: [PlotSeries]) -> some View {

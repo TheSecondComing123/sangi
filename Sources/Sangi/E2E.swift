@@ -657,6 +657,15 @@ final class E2E {
             "forms": {
                 model.forms.map { model.title(for: $0) } + (model.moreForms.isEmpty ? [] : [model.moreTitle + " ▾"])
             },
+            "formsAX": {
+                guard model.formsAccessible, model.shown.showsResult else { return [] as [[String: Any]] }
+                return model.shown.formSegments.map {
+                    ["label": $0.label, "selected": $0.selected, "position": "\($0.index) of \($0.count)"] as [String: Any]
+                }
+            },
+            "formAnnouncement": { model.lastFormAnnouncement as Any? ?? NSNull() },
+            "formAnnouncementCount": { model.formAnnouncementCount },
+            "readingContent": { model.readingContent as Any? ?? NSNull() },
             "moreForms": { model.moreForms.map { model.title(for: $0) } },
             "focusedSurface": { model.focusedSurface.rawValue },
             "selectedIndex": { model.selectedFormIndex as Any? ?? NSNull() },
@@ -754,6 +763,10 @@ final class E2E {
             "fix": { model.diagnostic?.fix?.replacement as Any? ?? NSNull() },
         ]
         return expected.keys.sorted().compactMap { key in
+            if key == "formAnnouncementStarts", let prefix = expected[key] as? String {
+                return model.lastFormAnnouncement?.hasPrefix(prefix) == true
+                    ? nil : "form announcement expected prefix \(prefix), got \(model.lastFormAnnouncement ?? "none")"
+            }
             if key == "minBarHeight", let minimum = expected[key] as? Double {
                 return panel.frame.height >= minimum ? nil : "bar height expected at least \(minimum), got \(panel.frame.height)"
             }

@@ -8,6 +8,7 @@ enum Theme {
     static let ink3 = color(0x605A51, 0xADA69B, contrast: (0x4A443C, 0xD8D1C4))
     static let fnc = color(0x5B3F8C, 0xC3A1F4, contrast: (0x43286E, 0xDCC6FB))     // edo-murasaki: = ≈ and the library
     static let accent = color(0x165E83, 0x5AA9CF, contrast: (0x0D4A6B, 0x8CCBE6))  // ai: caret, choice, focus
+    static let pendingLabel = color(0x165E83, 0x64B0D6, contrast: (0x0D4A6B, 0x96D1EA))
     static let pick = color(0xDCEBEF, 0x233544, contrast: (0xBCD8E3, 0x2B4A63))
     static let red = color(0xB7282E, 0xF07A70, contrast: (0x8F1D22, 0xFFA49B))       // error glyph
     static let redText = color(0xA22228, 0xF29A90, contrast: (0x7D161B, 0xFFC0B8))   // error words

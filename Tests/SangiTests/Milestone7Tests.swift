@@ -63,7 +63,10 @@ import Testing
                 }
                 for (fillName, fill) in [("paper", paper), ("paperSolid", solid)] {
                     for (inkName, ink) in body { try expect("\(inkName) on \(fillName)", ink, over: fill) }
-                    try expect("ink3 on wash over \(fillName)", Theme.ink3, over: rgb(Theme.wash, over: fill))
+                    let track = try rgb(Theme.wash, over: fill)
+                    try expect("unselected label on wash over \(fillName)", Theme.ink3, over: track)
+                    try expect("pending label on wash over \(fillName)", Theme.pendingLabel, over: track)
+                    try expect("slot and filler on \(fillName)", Theme.ink3, over: fill)
                     try expect("accent on \(fillName)", Theme.accent, over: fill, minimum: 3)
                     try expect("error glyph on \(fillName)", Theme.red, over: fill, minimum: 3)
                 }

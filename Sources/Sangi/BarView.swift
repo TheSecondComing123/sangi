@@ -20,7 +20,8 @@ struct BarView: View {
             VStack(alignment: .leading, spacing: 0) {
                 inputRow(shown, isLong: isLong)
                 if model.helpIsOpen {
-                    HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples)
+                    HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples,
+                             useExample: model.useHelpExample)
                         .e2eView("help")
                 } else {
                     if shown.showsResult {
@@ -86,7 +87,8 @@ struct BarView: View {
         .onChange(of: model.status) {
             if let status = model.status {
                 let text = String(statusText(status).characters)
-                let announcement = model.statusAction.map { text + ", " + ($0 == "Stop ⌘." ? "Stop, Command period" : $0 + ", Command Return") }
+                let key = status.isWorking ? "Command period" : "Command Return"
+                let announcement = model.statusActionAccessibilityName.map { "\(text), \($0), \(key)" }
                 AccessibilityNotification.Announcement(announcement ?? text).post()
             }
         }
@@ -184,7 +186,7 @@ struct BarView: View {
 
     private func answerLabel(_ shown: BarModel.Shown) -> String {
         let value = model.held == nil ? model.spokenAnswer :
-            [shown.tree?.spoken ?? shown.answer, shown.precisionSpeech].compactMap { $0 }.joined(separator: ", ")
+            [shown.tree?.spoken ?? shown.answer, shown.spokenConditions, shown.precisionSpeech].compactMap { $0 }.joined(separator: ", ")
         let label: String
         if let summary = shown.summary { label = summary }
         else if answerOwnsRelation(shown) { label = value }
@@ -192,8 +194,7 @@ struct BarView: View {
             label = "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits)-digit unfactored cofactor")
         } else { label = shown.approximate ? value : "Equals " + value }
         let prefix = shown.stale ? "Previous answer. " : ""
-        let conditions = shown.spokenConditions.map { ". " + $0 } ?? ""
-        return prefix + label + conditions
+        return prefix + label
     }
 
     private func answerOwnsRelation(_ shown: BarModel.Shown) -> Bool {
@@ -312,7 +313,6 @@ struct BarView: View {
             ? InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
                           wordSpans: wordSpans) : nil
         let candidate = shortInput && model.isAppending && (wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
-        let spokenReading = syntax.flatMap { $0.hasRepetend ? Text(verbatim: $0.spoken) : nil }
         let held = model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
@@ -325,7 +325,7 @@ struct BarView: View {
             ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                 TextField("", text: $model.input, selection: $model.inputSelection)
                     .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
-                    .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), spokenReading)
+                    .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), model.readingContent.map { Text(verbatim: $0) })
                     .textFieldStyle(.plain)
                     .font(Theme.math(inputSize))
                     .foregroundStyle(visible ? Color.clear : Theme.ink2)
@@ -802,7 +802,7 @@ struct BarView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, -8)
                 .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
-                .accessibilityLabel("\(fix.label) \(fix.spokenExample)")
+                .accessibilityLabel(fix.accessibilityName)
                 .accessibilityHint("Command Return")
             } else if let label = status.isWorking ? "Stop" : recoveryAction {
                 let continuing = !status.isWorking
@@ -822,7 +822,7 @@ struct BarView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, -8)
                 .help("\(label) (\(key))")
-                .accessibilityLabel(continuing ? label : "Stop calculation")
+                .accessibilityLabel(continuing ? label : BarModel.stopAccessibilityName)
                 .accessibilityHint(continuing ? "Command Return" : "Command period")
             }
         }
@@ -892,10 +892,7 @@ struct BarView: View {
                 .buttonStyle(ParkedButtonStyle())
                 .focusable(false)
                 .disabled(model.held != nil)
-                .accessibilityHidden(model.held != nil)
                 .help(model.formTooltip(form, baseTitle: shown.baseTitle))
-                .accessibilityAddTraits(form == shown.form ? .isSelected : [])
-                .accessibilityValue(form == model.pendingForm ? "Pending" : "")
             }
             if !shown.moreForms.isEmpty {
                 let label = if pickedMore { shown.form == .base ? shown.baseTitle ?? shown.form.title : shown.form.title }
@@ -908,12 +905,10 @@ struct BarView: View {
                 .focusable(false)
                 .disabled(model.held != nil)
                 .help(pickedMore ? model.formTooltip(shown.form, baseTitle: shown.baseTitle) : "More forms")
-                .accessibilityHidden(true)
                 .background(MoreFormsAnchor(model: model))
             }
             Text(hint).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
-                .accessibilityLabel(formFocus ? "Left or right arrow for forms" : "Tab for next form")
-                .accessibilityHidden(hint.isEmpty)
+                .accessibilityHidden(true)
                 .layoutValue(key: FormsLayoutRole.self, value: .hint)
             // Keep a layout subview even when the slot is empty.
             ZStack(alignment: .leading) {
@@ -925,11 +920,38 @@ struct BarView: View {
         }
         .coordinateSpace(name: "form-flow")
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.formDuration), value: shown.form)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Answer form")
         .focusable()
         .focused($focus, equals: .forms)
         .focusEffectDisabled()
+        .accessibilityRepresentation {
+            VStack {
+                if !shown.forms.isEmpty {
+                    Picker("Answer form", selection: Binding<AnswerForm?>(
+                        get: { shown.forms.contains(shown.form) ? shown.form : nil },
+                        set: { if let form = $0 { model.select(form) } }
+                    )) {
+                        ForEach(shown.formSegments, id: \.form) { chip in
+                            Text(chip.label)
+                                .accessibilityValue(chip.form == model.pendingForm ? "Pending" : "")
+                                .tag(chip.form)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityHint(formFocus || model.nativeKeyboardNavigation
+                                       ? "Left and Right Arrow change the form"
+                                       : "Tab and Shift Tab change the form")
+                }
+                if !shown.moreForms.isEmpty {
+                    Button("More forms") { model.openMoreForms?() }
+                        .accessibilityAddTraits(pickedMore ? .isSelected : [])
+                        .accessibilityValue(pickedMore ? model.moreTitle
+                                            : pendingMore ? "Pending \(model.pendingForm.map { model.title(for: $0) } ?? "")" : "")
+                        .accessibilityHint(formFocus ? "Space or Return opens the menu" : "Opens the menu of additional answer forms")
+                }
+            }
+            .disabled(model.held != nil)
+            .accessibilityHidden(!model.formsAccessible)
+        }
         .padding(.leading, Theme.textColumn - Theme.formTrackPull)
         .padding(.trailing, Theme.barInset)
         .padding(.bottom, Theme.rowInset)
@@ -939,7 +961,7 @@ struct BarView: View {
         HStack(spacing: 4) {
             Text(title)
                 .font(.system(size: formSize, weight: selected ? .medium : .regular))
-                .foregroundStyle(selected ? Theme.ink : pending ? Theme.accent : Theme.ink3)
+                .foregroundStyle(selected ? Theme.ink : pending ? Theme.pendingLabel : Theme.ink3)
             if disclosure {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9 * scale))
@@ -1116,10 +1138,15 @@ private struct Enso: View {
     }
 
     var body: some View {
-        Glyph.enso.fill(Theme.ink2)
-            .rotationEffect(.degrees(turning && !still ? 360 : 0))
-            .animation(still ? nil : .linear(duration: Theme.spinDuration).repeatForever(autoreverses: false), value: turning)
-            .onAppear { turning = true }
+        if still {
+            Glyph.enso.fill(Theme.ink2)
+        } else {
+            Glyph.enso.fill(Theme.ink2)
+                .rotationEffect(.degrees(turning ? 360 : 0))
+                .animation(.linear(duration: Theme.spinDuration).repeatForever(autoreverses: false), value: turning)
+                .onAppear { turning = true }
+                .onDisappear { turning = false }
+        }
     }
 }
 

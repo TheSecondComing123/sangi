@@ -81,6 +81,8 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     let hold = FlintHold(1)
     defer { hold.release() }
     try await requestHeldAlternate(model, hold: hold)
+    await model.waitForProgress()
+    #expect(model.statusActionAccessibilityName == "Stop calculation")
     #expect(model.stop())
     #expect(model.status == .stopped("Stopped") && model.pendingForm == nil)
     hold.release()
@@ -100,6 +102,7 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     hold.expire()
     await model.waitForEvaluation()
     #expect(model.statusAction == "Keep going" && model.canKeepGoing)
+    #expect(model.statusActionAccessibilityName == "Keep going")
     #expect(model.shownForm == .combined && model.copyText == combinedCopy)
     model.math.decimalPlaces = 3
     #expect(model.statusAction == "Keep going")
@@ -120,6 +123,7 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     await model.waitForEvaluation()
     model.math.degrees.toggle()
     #expect(model.statusAction == "Retry" && !model.canKeepGoing)
+    #expect(model.statusActionAccessibilityName == "Retry")
     next.release()
     try #require(await next.reached(finished: true))
     let previous = qalc_flint_started()

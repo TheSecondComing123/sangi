@@ -1321,8 +1321,7 @@ struct Reading: Equatable {
         expression = source.replacing(Self.token) { match in
             guard match.0.lowercased() == "log" else { return String(match.0) }
             let tail = source[match.range.upperBound...].drop(while: \.isWhitespace)
-            guard let next = tail.first, !"₀₁₂₃₄₅₆₇₈₉".contains(next),
-                  next != "(" || Self.singleArgument(tail, separators: ",;") != nil else { return String(match.0) }
+            guard Self.isCommonLog(tail) else { return String(match.0) }
             usesCommonLog = true
             return "log10"
         }
@@ -1356,6 +1355,11 @@ struct Reading: Equatable {
         authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
         scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget,
                                    simplify: rewrite == .simplify)
+    }
+
+    static func isCommonLog(_ tail: Substring) -> Bool {
+        guard let next = tail.first, !"₀₁₂₃₄₅₆₇₈₉".contains(next) else { return false }
+        return next != "(" || singleArgument(tail, separators: ",;") != nil
     }
 
     private static func scalarNotation(in tokens: [Regex<Substring>.Match], isFunction: (String) -> Bool,

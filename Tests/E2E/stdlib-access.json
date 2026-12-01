@@ -1,0 +1,30 @@
+[
+  {"paste":"(x^4+5x^3+6x^2)/(x^2-1)"},
+  {"expect":{"form":"Combined","formAnnouncement":null}},
+  {"keys":["tab","tab","tab"]},
+  {"expect":{"form":"Long division","formAnnouncementStarts":"Long division:","formAnnouncementCount":1,"formsAX":[
+    {"label":"Combined","selected":false,"position":"1 of 6"},
+    {"label":"Factored","selected":false,"position":"2 of 6"},
+    {"label":"Partial fractions","selected":false,"position":"3 of 6"},
+    {"label":"Long division","selected":true,"position":"4 of 6"},
+    {"label":"Expanded","selected":false,"position":"5 of 6"},
+    {"label":"LaTeX","selected":false,"position":"6 of 6"}
+  ]}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x^2 + 5*x + 7 + (5*x + 7)/(x^2 - 1)"}},
+  {"key":"cmd-a"},
+  {"paste":"(x^2-1)/(x-1)"},
+  {"expect":{"answer":"x + 1","spokenContains":["for x not equal to 1"],"readingContent":null,"formAnnouncementCount":1}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x + 1  (x ≠ 1)"}},
+  {"key":"cmd-a"},
+  {"paste":"convert (x+1)^2 to factored form"},
+  {"expect":{"form":"Factored","formAnnouncementStarts":"Factored:","formAnnouncementCount":2,"readingContent":"(x+1)^2 as factored"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"(x + 1)^2"}},
+  {"key":"cmd-a"},
+  {"paste":"0.1(6)"},
+  {"expect":{"answer":"0.1¯6","readingContent":"0.1, then 6 repeating","formAnnouncementCount":2}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"0.1(6)"}}
+]

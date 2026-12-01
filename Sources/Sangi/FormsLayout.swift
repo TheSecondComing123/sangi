@@ -94,10 +94,7 @@ struct MoreFormsAnchor: NSViewRepresentable {
     let model: BarModel
 
     func makeNSView(context: Context) -> NSView {
-        let anchor = Anchor()
-        anchor.model = model
-        anchor.setAccessibilityRole(.popUpButton)
-        anchor.setAccessibilityLabel("More forms")
+        let anchor = NSView()
         model.openMoreForms = { [weak anchor, weak model] in
             guard let anchor, anchor.window != nil, let model else { return }
             Self.open(model, at: anchor)
@@ -105,25 +102,7 @@ struct MoreFormsAnchor: NSViewRepresentable {
         return anchor
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        let selected = model.moreForms.contains(model.shownForm)
-        nsView.setAccessibilityElement(model.held == nil)
-        nsView.setAccessibilitySelected(selected)
-        let value = if selected { model.moreTitle }
-            else if let pending = model.pendingForm, model.moreForms.contains(pending) { "Pending \(model.title(for: pending))" }
-            else { "" }
-        nsView.setAccessibilityValue(value.isEmpty ? nil : value)
-    }
-
-    private final class Anchor: NSView {
-        weak var model: BarModel?
-
-        override func accessibilityPerformPress() -> Bool {
-            guard let action = model?.openMoreForms else { return false }
-            action()
-            return true
-        }
-    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 
     private static func open(_ model: BarModel, at anchor: NSView) {
         let forms = model.beginMoreForms()

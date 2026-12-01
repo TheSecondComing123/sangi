@@ -86,6 +86,9 @@ final class BarModel {
         return settledWords?.spans ?? []
     }
 
+    private var settledReading: String?
+    var readingContent: String? { presentedInput == input && !isComposing ? settledReading : nil }
+
     private(set) var answer = ""        // what ⌘C copies, in the form shown
     /// What the bar draws. The previous result is held until the new one lands (at most 150 ms), and Recent stays
     /// after the first key, so the bar resizes once instead of collapsing and regrowing on every keystroke.
@@ -114,6 +117,21 @@ final class BarModel {
         var precisionSpeech: String?
         var modulus: String?
         var variables: [SessionScope.Definition]
+
+        struct FormSegment {
+            let form: AnswerForm
+            let label: String
+            let selected: Bool
+            let index: Int
+            let count: Int
+        }
+
+        var formSegments: [FormSegment] {
+            forms.enumerated().map { index, choice in
+                FormSegment(form: choice, label: choice == .base ? baseTitle ?? choice.title : choice.title,
+                            selected: choice == form, index: index + 1, count: forms.count)
+            }
+        }
 
         var plot: [PlotSeries]? {
             if case .plot(let curves) = tree { return curves }
@@ -179,6 +197,7 @@ final class BarModel {
     private var resolution: Resolution?
     var forms: [AnswerForm] { resolution?.presentationOffers.row ?? [] }
     var moreForms: [AnswerForm] { resolution?.presentationOffers.named ?? [] }
+    var formsAccessible: Bool { !helpIsOpen && (held == nil || presentedInput == input) }
     func isDeferredForm(_ form: AnswerForm) -> Bool { resolution?.presentationOffers.deferred.contains(form) == true }
     var moreTitle: String { moreForms.contains(shownForm) ? title(for: shownForm) : "More" }
     var selectedFormIndex: Int? {
@@ -270,7 +289,9 @@ final class BarModel {
     var textSize: BarTextSize {
         didSet { defaults?.set(textSize.rawValue, forKey: "textSize") }
     }
-    var helpIsOpen = false
+    var helpIsOpen = false {
+        didSet { if helpIsOpen { formAnnouncement.cancel() } }
+    }
     var keyboardFocus = BarFocus.input
     private(set) var menuInitiator: BarFocus?
     @ObservationIgnored var openMoreForms: (() -> Void)?
@@ -336,13 +357,49 @@ final class BarModel {
         if options == math { helpExamples = examples }
     }
 
+    func useHelpExample(_ source: String) {
+        helpIsOpen = false
+        keyboardFocus = .input
+        _ = replaceInput(input.startIndex..<input.endIndex, with: HelpView.spelling(source, caretIsXOR: math.caretIsXOR))
+    }
+
     var spokenAnswer: String {
         if let summary = answerTooLarge { return summary }
         var spoken = shownAnswer
         if shownForm.isCode || shownForm == .latex && exact?.isSolve == true {
             spoken.tree = exact?.tree ?? lastGood?.answer.tree
         }
-        return [spoken.spoken, answerQualifications].compactMap { $0 }.joined(separator: ", ")
+        return [spoken.spoken, spokenSlotCondition, answerQualifications].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    @ObservationIgnored private let formAnnouncement = FormAnnouncement()
+    @ObservationIgnored var isBarVisible: (() -> Bool)?
+    @ObservationIgnored private var lastSpokenForm: String?
+    #if DEBUG
+    private(set) var lastFormAnnouncement: String?
+    private(set) var formAnnouncementCount = 0
+    #endif
+
+    func cancelFormAnnouncement() {
+        formAnnouncement.cancel()
+    }
+
+    private func announceSettledForm(_ form: AnswerForm) {
+        guard !helpIsOpen, !isComposing, isBarVisible?() == true else { return }
+        formAnnouncement.schedule { [weak self] in
+            guard let self, !isComposing, isBarVisible?() == true else { return }
+            let message = "\(title(for: form)): \(spokenAnswer)"
+            guard message != lastSpokenForm else { return }
+            lastSpokenForm = message
+            #if DEBUG
+            if E2E.enabled {
+                lastFormAnnouncement = message
+                formAnnouncementCount += 1
+                return
+            }
+            #endif
+            AccessibilityNotification.Announcement(message).post()
+        }
     }
 
     private var shownLanguage: CodeLanguage?
@@ -384,7 +441,11 @@ final class BarModel {
     @ObservationIgnored var fieldMatchesInput: (() -> Bool)?
     private var selectionForInput: TextSelection?
     var isComposing = false {
-        didSet { if isComposing != oldValue { refreshTargets() } }
+        didSet {
+            guard isComposing != oldValue else { return }
+            if isComposing { cancelFormAnnouncement() }
+            refreshTargets()
+        }
     }
     var variables: [SessionScope.Definition] { scope.definitions }
     var inputSelection: TextSelection? {
@@ -558,6 +619,13 @@ final class BarModel {
         if status?.isWorking == true { return "Stop ⌘." }
         return recoveryAction ?? diagnostic?.fix?.label
     }
+
+    var statusActionAccessibilityName: String? {
+        if let fix = diagnostic?.fix { return fix.accessibilityName }
+        return status?.isWorking == true ? Self.stopAccessibilityName : recoveryAction
+    }
+
+    static let stopAccessibilityName = "Stop calculation"
 
     private(set) var partialDigits: String?
 
@@ -1082,7 +1150,12 @@ final class BarModel {
         let partial = source?.partialSolve == true ? "Other solutions may exist" : nil
         let estimate = if precisionSpeech == nil, source != nil, let note = baseNote,
                           note.hasPrefix("estimated error < ") { Self.speakNote(note) } else { nil as String? }
-        let speech = [precisionSpeech, estimate, scope, parameter, partial].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
+        let hasSlot = (!forms.isEmpty || !moreForms.isEmpty) && pendingConversionSource == nil || slotCondition != nil
+        let slotNote = if hasSlot, precisionSpeech == nil, shownForm != .code || slotCondition == nil,
+                          let baseNote, baseNote != slotCondition, estimate == nil, scope == nil, parameter == nil, partial == nil {
+            spokenNormalTail ?? Self.speakNote(baseNote)
+        } else { nil as String? }
+        let speech = [precisionSpeech, estimate, scope, parameter, partial, slotNote].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
         return speech.isEmpty ? nil : speech.joined(separator: ", ")
     }
 
@@ -1090,7 +1163,7 @@ final class BarModel {
         guard let speech = displayedPrecision?.precisionSpeech else { return nil }
         let rounded = resolution?.view?.normalTailNote == nil && lastGood?.answer.native?.roundedToZero == true
             ? speech + ", rounded to zero" : speech
-        guard slotCondition == nil, let baseNote else { return rounded }
+        guard let baseNote, baseNote != slotCondition else { return rounded }
         return rounded + ", " + (spokenNormalTail ?? Self.speakNote(baseNote))
     }
 
@@ -1152,17 +1225,11 @@ final class BarModel {
     }
 
     private var spokenSlotCondition: String? {
-        guard let visible = slotCondition else {
-            guard precisionSpeech == nil else { return nil }
-            return spokenNormalTail ?? (baseNote?.hasPrefix("Read as ") == true ? baseNote : nil)
-        }
+        guard let visible = slotCondition else { return nil }
         let spoken = visible == "Original denominators must be nonzero"
-            ? visible : visibleConditions.map(\.spoken).joined(separator: ", ")
-        if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), without \(spoken)" }
-        if let baseNote, baseNote != visible {
-            return spoken + ", " + (spokenNormalTail ?? Self.speakNote(baseNote))
-        }
-        return spoken
+            ? "original denominators nonzero" : visibleConditions.map(\.spokenRestriction).joined(separator: ", ")
+        if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), condition omitted: \(spoken)" }
+        return "for " + spoken
     }
 
     private var spokenNormalTail: String? {
@@ -1263,7 +1330,8 @@ final class BarModel {
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
     func evaluate(continuing: Bool = false, preservingSelection: Bool = false, committingTarget: Bool = false,
-                  typingAlias: Bool = false) {
+                  typingAlias: Bool = false, announcingForm: Bool = false) {
+        cancelFormAnnouncement()
         revision &+= 1
         let generation = revision
         evaluation?.cancel()
@@ -1301,6 +1369,7 @@ final class BarModel {
         guard let end else {
             finishDraft()
             clear()
+            lastSpokenForm = nil
             if expression.allSatisfy(\.isWhitespace) { lastGood = nil }
             requestedForm = .exact
             evaluationStatus = nil
@@ -1623,6 +1692,7 @@ final class BarModel {
                 }
             }
             let publishing = Engine.signposts.beginInterval("Publish answer", id: Engine.signposts.makeSignpostID())
+            let formChanged = shownForm != selected
             if shown.conditions.isEmpty { shown.conditions = exact.conditions }
             if shownForm != selected || answer != shown.text { copied = false }
             self.exact = exact
@@ -1631,6 +1701,12 @@ final class BarModel {
             pendingForm = nil
             shownLanguage = shown.codeLanguage
             presentedInput = expression
+            if newExpression || committingTarget {
+                settledReading = if typed == expression, !exact.draftTarget {
+                    InputSyntax.accessibilityReading(typed, spans: evaluationSource == typed ? exact.wordSpans : [],
+                                                     logReading: exact.logReading, isQuantity: exact.isQuantity)
+                } else { nil }
+            }
             shownForm = selected
             let explicitEquivalent = available.equivalent.contains(selected) ? selected : authored
             resolution = Resolver.presentation(source: exact, shown: shown, form: selected,
@@ -1651,6 +1727,15 @@ final class BarModel {
                 keepAndClear(shownAnswer)
                 if input != typed { return }
             }
+            if typed == expression, !exact.draftTarget {
+                let authoredSelection = !restoredFullLine && !exact.formConflict && authored == selected
+                    && (precision == nil || setting != nil)
+                if announcingForm && formChanged || authoredSelection && (newExpression || committingTarget) {
+                    announceSettledForm(selected)
+                } else if !authoredSelection && (newExpression || formChanged) {
+                    lastSpokenForm = nil
+                }
+            }
             await say(next, diagnostic)
         }
     }
@@ -1658,6 +1743,7 @@ final class BarModel {
     /// Stop immediately retires the publication generation. The worker may still finish.
     func stop() -> Bool {
         guard status?.isWorking == true || pendingForm != nil else { return false }
+        cancelFormAnnouncement()
         revision &+= 1
         evaluation?.cancel()
         progress?.cancel()
@@ -1745,6 +1831,7 @@ final class BarModel {
         exact = nil
         pendingDefinitions = nil
         presentedInput = nil
+        settledReading = nil
         answer = ""
         shownForm = .exact
         resolution = nil
@@ -1794,9 +1881,9 @@ final class BarModel {
         guard !isUnfinished, input == presentedInput, !forms.isEmpty else { return false }
         let current = forms.contains(requestedForm) || moreForms.contains(requestedForm) ? requestedForm : shownForm
         if let index = forms.firstIndex(of: current) {
-            select(forms[(index + step + forms.count) % forms.count])
+            select(forms[(index + step + forms.count) % forms.count], announce: true)
         } else {
-            select(step > 0 ? forms[0] : forms[forms.count - 1])
+            select(step > 0 ? forms[0] : forms[forms.count - 1], announce: true)
         }
         return true
     }
@@ -1808,11 +1895,11 @@ final class BarModel {
     }
     #endif
 
-    func select(_ form: AnswerForm) {
+    func select(_ form: AnswerForm, announce: Bool = false) {
         guard pendingForm != form, shownForm != form || requestedForm != form else { return }
         if pendingForm == nil, form != .factors, !form.isPolynomial { holdPresentation() }
         requestedForm = form
-        evaluate(preservingSelection: true)
+        evaluate(preservingSelection: true, announcingForm: announce)
     }
 
     /// Esc steps down from a choice to the input to the panel.
@@ -1841,6 +1928,7 @@ final class BarModel {
     }
 
     func rejectPaste(_ message: String) {
+        cancelFormAnnouncement()
         revision &+= 1
         evaluation?.cancel()
         progress?.cancel()

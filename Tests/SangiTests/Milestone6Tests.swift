@@ -130,7 +130,7 @@ import Testing
 @Test @MainActor func statusMenuKeepsItsActionsWithAMenuBarShortcut() {
     let app = AppDelegate(defaults: .standard) { _ in false }
     let items = app.statusMenu().items.filter { !$0.isSeparatorItem }
-    #expect(items.map(\.title) == ["Open Bar", "Sangi Help", "Settings…", "About Sangi", "Quit Sangi"])
+    #expect(items.map(\.title) == ["Open Sangi", "Sangi Help", "Settings…", "About Sangi", "Quit Sangi"])
     #expect(items[0].keyEquivalent == app.shortcut.character)
     #expect(items[0].keyEquivalentModifierMask == app.shortcut.flags)
     #expect(items[1].keyEquivalent == "?")
