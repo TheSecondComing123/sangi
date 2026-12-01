@@ -80,6 +80,17 @@ struct QalcValue {
     std::shared_ptr<const FactorWork> factors;
     std::shared_ptr<const PolynomialWork> polynomial;
     std::vector<std::string> restrictions;
+    std::string solutionVariable;
+};
+
+struct EvaluationEvidence {
+    polynomial::Form preferred = polynomial::Form::automatic;
+    QalcStatusCode status = QALC_STATUS_OK;
+    const char *kind = nullptr;
+    const char *coverage = nullptr;
+    bool estimate = false;
+    bool aborted = false;
+    std::vector<polynomial::Condition> conditions;
 };
 
 struct QalcRequest {
@@ -425,6 +436,8 @@ using PolynomialForm = polynomial::Form;
 struct PolynomialWork {
     std::vector<Expression> arguments;
     PolynomialForm form;
+    PolynomialForm preferred;
+    bool collectConditions;
     std::shared_ptr<FlintJob<polynomial::Result>> job;
 };
 
@@ -1063,13 +1076,16 @@ static bool modular(Calculator *c, const MathStructure &call, const EvaluationOp
     return true;
 }
 
-static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo) {
-    for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo)) return true;
+static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo, bool checkZeroDenominator = false) {
+    for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo, checkZeroDenominator)) return true;
+    if (checkZeroDenominator && m.isDivision() && m.size() == 2 && evaluated(m[1], eo).isZero())
+        return true;
     if (m.isPower() && m.size() == 2) {
         const auto exponent = evaluated(m[1], eo);
-        if (!exponent.isZero() && !exponent.isInfinity()) return false;
+        if (!exponent.isZero() && !exponent.isInfinity() &&
+            !(checkZeroDenominator && exponent.isNumber() && exponent.number().isNegative())) return false;
         const auto base = evaluated(m[0], eo);
-        return (base.isZero() && exponent.isZero()) || (base.isOne() && exponent.isInfinity());
+        return (base.isZero() && (exponent.isZero() || (checkZeroDenominator && exponent.representsNegative()))) || (base.isOne() && exponent.isInfinity());
     }
     if (!m.containsInfinity(true, true)) return false;
     if (m.isAddition() || m.isMultiplication() || m.isDivision()) {
@@ -1228,33 +1244,57 @@ static bool exactFibonacci(MathStructure &m, MathFunction *function, const Evalu
     return changed;
 }
 
-static std::string domainFailure(const MathStructure &m) {
+struct DomainFailure {
+    std::string message;
+    QalcStatusCode status = QALC_STATUS_ERROR;
+};
+
+static DomainFailure domainFailure(const MathStructure &m, Calculator *c, const EvaluationOptions &eo, const MathStructure *source) {
     if (m.isFunction() && !m.containsUnknowns()) {
         switch (m.function()->id()) {
             case FUNCTION_ID_MOD: case FUNCTION_ID_REM:
-                if (m.size() == 2 && m[1].isZero()) return "Can't take mod 0";
+                if (m.size() == 2 && m[1].isZero()) return {"Can't take mod 0", QALC_STATUS_UNDEFINED};
                 break;
-            case FUNCTION_ID_ATAN2: return "atan2 is undefined at the origin";
-            case FUNCTION_ID_TAN: return "tan is undefined at this angle";
-            case FUNCTION_ID_ZETA: return "zeta is undefined at 1";
-            case FUNCTION_ID_FACTORIAL: return "Factorial is undefined here";
-            case FUNCTION_ID_GAMMA: return "Gamma is undefined here";
-            case FUNCTION_ID_LIMIT: return "Couldn't find this limit";
+            case FUNCTION_ID_ATAN2:
+                return {"atan2 is undefined at the origin", m.size() == 2 && m[0].isZero() && m[1].isZero()
+                    ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR};
+            case FUNCTION_ID_TAN: {
+                if (source && isCall(*source, FUNCTION_ID_TAN) && source->size() == 1) {
+                    auto exact = eo;
+                    exact.approximation = APPROXIMATION_EXACT;
+                    c->beginTemporaryStopMessages();
+                    const MathStructure cosine(c->getFunctionById(FUNCTION_ID_COS), &(*source)[0], nullptr);
+                    const bool pole = evaluated(cosine, exact).isZero();
+                    c->endTemporaryStopMessages(false);
+                    if (pole) return {"tan is undefined at this angle", QALC_STATUS_UNDEFINED};
+                }
+                return {"tan is undefined at this angle"};
+            }
+            case FUNCTION_ID_ZETA:
+                return {"zeta is undefined at 1", m.size() && m[0].isOne() && (m.size() == 1 || m[1].isOne())
+                    ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR};
+            case FUNCTION_ID_FACTORIAL:
+                return {"Factorial is undefined here", m.size() == 1 && exactInteger(m[0]) && m[0].number().isNegative()
+                    ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR};
+            case FUNCTION_ID_GAMMA:
+                return {"Gamma is undefined here", m.size() == 1 && exactInteger(m[0]) && !m[0].number().isPositive()
+                    ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR};
+            case FUNCTION_ID_LIMIT: return {"Couldn't find this limit"};
             case FUNCTION_ID_TOTIENT:
-                if (m.size()) return divisorError(m[0], "phi");
+                if (m.size()) return {divisorError(m[0], "phi")};
                 break;
         }
         const auto &name = m.function()->referenceName();
-        if (name == "fibonacci") return "Couldn't calculate this Fibonacci number";
-        if ((name == "dsum" || name == "dcount") && m.size()) return divisorError(m[0], name == "dsum" ? "σ" : "d");
-        if (name == "crt") return "Couldn't solve these congruences";
-        if (name == "eig") return "Couldn't find the eigenvalues of this matrix";
-        if (name == "null") return "Couldn't find the null space of this matrix";
-        if (name == "clz" || name == "ctz") return name + " needs an integer that fits the bit width";
-        if (name == "egcd") return "egcd needs two integers";
+        if (name == "fibonacci") return {"Couldn't calculate this Fibonacci number"};
+        if ((name == "dsum" || name == "dcount") && m.size()) return {divisorError(m[0], name == "dsum" ? "σ" : "d")};
+        if (name == "crt") return {"Couldn't solve these congruences"};
+        if (name == "eig") return {"Couldn't find the eigenvalues of this matrix"};
+        if (name == "null") return {"Couldn't find the null space of this matrix"};
+        if (name == "clz" || name == "ctz") return {name + " needs an integer that fits the bit width"};
+        if (name == "egcd") return {"egcd needs two integers"};
     }
     for (size_t i = 0; i < m.size(); ++i) {
-        if (auto error = domainFailure(m[i]); !error.empty()) return error;
+        if (auto error = domainFailure(m[i], c, eo, source == &m ? &m[i] : nullptr); !error.message.empty()) return error;
     }
     return {};
 }
@@ -1712,10 +1752,53 @@ static const char *roundingInterval(const MathStructure &equation, const MathStr
     return nullptr;
 }
 
+// A negative discriminant is a proof only for a quadratic with exact real coefficients.
+static bool quadraticWithoutRealRoots(const MathStructure &equation, const MathStructure &variable, EvaluationOptions eo) {
+    eo.approximation = APPROXIMATION_EXACT;
+    MathStructure polynomial(equation[0]);
+    polynomial.subtract(equation[1]);
+    polynomial.eval(eo);
+    if (!polynomial.isRationalPolynomial() || !polynomial.degree(variable).equals(2)) return false;
+    MathStructure a, b, c;
+    polynomial.coefficient(variable, Number(2), a);
+    polynomial.coefficient(variable, Number(1), b);
+    polynomial.coefficient(variable, Number(0), c);
+    auto rational = [](const MathStructure &term) {
+        return term.isNumber() && term.number().isRational() && !term.isApproximate();
+    };
+    if (!rational(a) || !rational(b) || !rational(c) || a.isZero()) return false;
+    Number discriminant = b.number(), product = a.number();
+    return discriminant.multiply(b.number()) && product.multiply(c.number()) && product.multiply(Number(4)) &&
+           discriminant.subtract(product) && discriminant.isNegative();
+}
+
+// A requested algebra view can disambiguate a bare unit letter such as t.
+// Keep a numeric quantity in the unit interpretation, including powers and quotients.
+static bool containsUnitQuantity(const MathStructure &term) {
+    if (term.isMultiplication() || term.isDivision()) {
+        bool units = false, coefficient = false;
+        for (size_t i = 0; i < term.size(); ++i) {
+            const auto &factor = term[i];
+            coefficient |= factor.isNumber();
+            units |= factor.isUnit() || (factor.isPower() && factor[0].isUnit());
+        }
+        if (units && coefficient) return true;
+    }
+    for (size_t i = 0; i < term.size(); ++i) {
+        if (containsUnitQuantity(term[i])) return true;
+    }
+    return false;
+}
+
 static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
-                      const QalcValue *previous) {
-    auto fail = [&](const std::string &reason) -> char * {
+                      const QalcValue *previous, EvaluationEvidence *evidence) {
+    auto fail = [&](const std::string &reason, QalcStatusCode status = QALC_STATUS_ERROR,
+                    const char *coverage = nullptr) -> char * {
+        if (evidence) {
+            evidence->status = status;
+            evidence->coverage = coverage;
+        }
         *flags = 4;
         if (message) *message = strdup(reason.c_str());
         return nullptr;
@@ -1730,6 +1813,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
+    const bool formatOnly = evidence && request.formatted;
+    const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
     const bool validate_xor = form & 8192;
@@ -1811,8 +1896,12 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         const bool boundAlgebra = std::any_of(request.bindings.begin(), request.bindings.end(), [](const auto &binding) {
             return !binding.second->restrictions.empty() || binding.second->exact.containsUnknowns();
         });
-        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra) {
-            if (explicitCommand || requested) {
+        const bool trySymbolForm = preferred != PolynomialForm::automatic && !requested && !explicitCommand &&
+            hasUnit(parsed) && !containsUnitQuantity(parsed);
+        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra || trySymbolForm) {
+            MathStructure original;
+            if (trySymbolForm) original = parsed;
+            if (explicitCommand || requested || trySymbolForm) {
                 auto symbols = eo.parse_options;
                 symbols.units_enabled = false;
                 parsed = c->parse(from, symbols);
@@ -1832,7 +1921,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             if (valid && symbolic(parsed)) {
                 auto strict = eo.parse_options;
                 strict.limit_implicit_multiplication = true;
-                if (explicitCommand || requested) strict.units_enabled = false;
+                if (explicitCommand || requested || trySymbolForm) strict.units_enabled = false;
                 if (unknownPolynomialWord(c->parse(from, strict))) valid = false;
             }
             if (valid && !requested && !factor && !expand && command == PolynomialForm::automatic &&
@@ -1855,16 +1944,19 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                     else if (expand) mode = PolynomialForm::expanded;
                 }
                 auto work = previous ? previous->polynomial : nullptr;
-                if (!work || work->arguments != arguments || work->form != mode) {
+                const bool collectConditions = evidence != nullptr;
+                if (!work || work->arguments != arguments || work->form != mode ||
+                    work->preferred != preferred || work->collectConditions != collectConditions) {
                     std::vector<std::string> variables(syntax.variables.begin(), syntax.variables.end());
-                    auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode] {
-                        return polynomial::evaluate(arguments, variables, mode);
+                    auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode, preferred, collectConditions] {
+                        return polynomial::evaluate(arguments, variables, mode, preferred, collectConditions);
                     });
                     if (!job) {
                         c->endTemporaryStopMessages(false);
-                        return fail("Number theory workers are busy");
+                        return fail("Number theory workers are busy", QALC_STATUS_BUSY);
                     }
-                    work = std::make_shared<PolynomialWork>(PolynomialWork{std::move(arguments), mode, std::move(job)});
+                    work = std::make_shared<PolynomialWork>(PolynomialWork{
+                        std::move(arguments), mode, preferred, collectConditions, std::move(job)});
                 }
                 const auto answer = work->job->wait(c, request.deadline);
                 if (!answer) {
@@ -1875,7 +1967,13 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 }
                 if (!answer->error.empty()) {
                     c->endTemporaryStopMessages(false);
-                    return fail(answer->error);
+                    return fail(answer->error, answer->error == "Division by zero" ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR);
+                }
+                const bool accept = !trySymbolForm || answer->form == preferred;
+                if (evidence && accept && (!answer->display.empty() || !answer->rootVariable.empty())) {
+                    evidence->kind = !answer->rootVariable.empty() ? "solutions"
+                        : (answer->forms & 1) ? "rational-expression" : "polynomial";
+                    evidence->conditions = answer->conditions;
                 }
                 auto emit = [&](const std::string &text, bool expressionResult) {
                     auto parseOptions = eo.parse_options;
@@ -1910,22 +2008,20 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                     return strdup(output.c_str());
                 };
                 if (!answer->rootVariable.empty()) {
-                    if (answer->value == "0") return emit("Every point in the domain is a zero", false);
-                    if (answer->realZeros == 0) return emit("No real zeros", false);
+                    if (answer->value == "0" || answer->realZeros == 0) {
+                        if (evidence) evidence->coverage = answer->value == "0"
+                            ? (answer->conditions.empty() ? "proved-all" : "conditional") : "proved-empty";
+                        return emit(answer->value == "0" ? "Every point in the domain is a zero" : "No real zeros", false);
+                    }
                     polynomialZeros = answer->realZeros;
                     eo.parse_options.units_enabled = false;
                     eo.parse_options.variables_enabled = false;
                     from = input = "solve((" + answer->value + ")=0," + answer->rootVariable + ")";
                     parsed = c->parse(from, eo.parse_options);
                     result_note = answer->note;
-                } else if (!answer->display.empty()) return emit(answer->display, true);
+                } else if (accept && !answer->display.empty()) return emit(answer->display, true);
             }
-        }
-    }
-    for (const char *name : {"together", "cancel", "apart", "zeros", "quotient", "remainder", "divrem"}) {
-        if (parsed.containsFunction(c->getActiveFunction(name))) {
-            c->endTemporaryStopMessages(false);
-            return fail(std::string("Use ") + name + " as a whole-line algebra command");
+            if (trySymbolForm) parsed = original;
         }
     }
     struct IntegralContext {
@@ -1936,16 +2032,31 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             if (active) calculator->endTemporaryEnableIntervalArithmetic();
             if (calculator->getPrecision() != precision) calculator->setPrecision(precision);
         }
-    } integral_context{c, c->getPrecision(), isCall(parsed, FUNCTION_ID_INTEGRATE) && parsed.size() >= 3 &&
-        evaluated(parsed[1], eo).isNumber() && evaluated(parsed[2], eo).isNumber()};
+    } integral_context{c, c->getPrecision(), false};
+    MathStructure result, prepared(parsed);
+    bool boolean = false, changed = false;
+    if (formatOnly) {
+        result = request.formatted->exact;
+        solve_variable = request.formatted->solutionVariable;
+        c->endTemporaryStopMessages(false);
+    } else {
+    // Source evaluation. Retained values enter directly at the display stage below.
+    for (const char *name : {"together", "cancel", "apart", "zeros", "quotient", "remainder", "divrem"}) {
+        if (parsed.containsFunction(c->getActiveFunction(name))) {
+            c->endTemporaryStopMessages(false);
+            return fail(std::string("Use ") + name + " as a whole-line algebra command");
+        }
+    }
+    integral_context.active = isCall(parsed, FUNCTION_ID_INTEGRATE) && parsed.size() >= 3 &&
+        evaluated(parsed[1], eo).isNumber() && evaluated(parsed[2], eo).isNumber();
     if (integral_context.active) {
         c->setPrecision(12);
         c->beginTemporaryEnableIntervalArithmetic();
     }
-    MathStructure prepared(parsed), result;
-    const bool undefined = indeterminate(parsed, eo);
+    const bool checkComparison = evidence && (parsed.isComparison() || isCall(parsed, FUNCTION_ID_SOLVE));
+    const bool undefined = indeterminate(parsed, eo, checkComparison);
     const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
-    bool changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo));
+    changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo));
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
         const auto target = c->getActiveUnit(units);
@@ -1961,7 +2072,6 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     bool oversized_fib = false;
     if (!zero_modulus && !kept_modular && prepared.containsFunction(fib_function))
         changed |= exactFibonacci(prepared, fib_function, eo, oversized_fib);
-    bool boolean = false;
     if (!undefined && units.empty() && isCall(parsed, FUNCTION_ID_IS_PRIME) && parsed.size() == 1) {
         const auto n = evaluated(parsed[0], eo);
         if (n.isInteger() && n.number().isRational()) {
@@ -1973,7 +2083,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 const auto job = FlintJob<bool>::start([value] { return flintPrime(value.get_mpz_t()); });
                 if (!job) {
                     c->endTemporaryStopMessages(false);
-                    return fail("Number theory workers are busy");
+                    return fail("Number theory workers are busy", QALC_STATUS_BUSY);
                 }
                 const auto is_prime = job->wait(c, request.deadline);
                 if (!is_prime) {
@@ -1986,8 +2096,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     }
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
-    if (undefined) return fail("Undefined");
-    if (zero_modulus) return fail("Can't take mod 0");
+    if (undefined) return fail("Undefined", QALC_STATUS_UNDEFINED);
+    if (zero_modulus) return fail("Can't take mod 0", QALC_STATUS_UNDEFINED);
     if (oversized_fib) return fail("Fibonacci index too large for exact evaluation");
     if (parsed.isVector() && !parsed.isMatrix() && from.find(';') != std::string::npos && from.front() == '[')
         return fail("Matrix rows have different lengths");
@@ -2039,7 +2149,9 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             po.prefix = c->getDecimalNullPrefix();
     }
     if (c->aborted()) return nullptr;
+    std::optional<MathStructure> beforeApproximation;
     if (!integral_context.active && result.containsType(STRUCT_FUNCTION)) {
+        if (evidence) beforeApproximation = result;
         c->clearMessages();
         eo.approximation = APPROXIMATION_TRY_EXACT;
         target.setUndefined();
@@ -2067,7 +2179,12 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         c->beginTemporaryStopMessages();
         const auto comparison = evaluated(parsed[0], eo);
         c->endTemporaryStopMessages(false);
-        if (comparison.isOne()) return fail("Every " + solve_variable + " is a solution");
+        if (evidence) evidence->kind = "solutions";
+        if (comparison.isOne()) {
+            const bool proved = evidence && parsed[0][0].isRationalPolynomial() && parsed[0][1].isRationalPolynomial();
+            return fail("Every " + solve_variable + " is a solution", proved ? QALC_STATUS_OK : QALC_STATUS_ERROR,
+                        proved ? "proved-all" : nullptr);
+        }
         for (size_t side = 0; side < 2; ++side) {
             const auto &term = parsed[0][side];
             if (!parsed[0][1 - side].equals(variable) || term.size() != 1 || !term[0].equals(variable)) continue;
@@ -2081,7 +2198,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             const char *reason = roundingInterval(parsed[0], *call, variable, eo, lower, upper, closedLower, closedUpper);
             c->endTemporaryStopMessages(false);
             if (c->aborted()) return nullptr;
-            if (reason) return fail(reason);
+            if (reason) {
+                if (std::strcmp(reason, "No real solution") == 0)
+                    return fail(reason, QALC_STATUS_OK, "proved-empty");
+                return fail(reason);
+            }
 
             auto bounds = po;
             bounds.min_exp = EXP_NONE;
@@ -2128,15 +2249,20 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         }
         if (!complex_roots && (isCall(parsed[0][0], FUNCTION_ID_SIN) || isCall(parsed[0][0], FUNCTION_ID_COS))) {
             const auto right = evaluated(parsed[0][1], eo);
-            if (right.isNumber() && (right.number().isGreaterThan(1) || right.number().isLessThan(-1)))
-                return fail("Complex roots for " + solve_variable);
+            if (right.isNumber() && (right.number().isGreaterThan(1) || right.number().isLessThan(-1))) {
+                const auto &call = parsed[0][0];
+                if (!evidence) return fail("Complex roots for " + solve_variable);
+                if (call.size() == 1 && (call[0].equals(variable) || call[0].representsReal()))
+                    return fail("Complex roots for " + solve_variable, QALC_STATUS_OK, "proved-empty");
+            }
         }
         for (size_t side = 0; side < 2; ++side) {
             const auto &term = parsed[0][side];
             if (!isCall(term, FUNCTION_ID_MOD) || term.size() != 2 || !term[0].equals(variable)) continue;
             const auto m = evaluated(term[1], eo), r = evaluated(parsed[0][1 - side], eo);
             if (!m.isNumber() || !r.isNumber() || !m.number().isPositive() || !r.number().isReal()) continue;
-            if (r.number().isNegative() || !r.number().isLessThan(m.number())) return fail("No real solution");
+            if (r.number().isNegative() || !r.number().isLessThan(m.number()))
+                return fail("No real solution", QALC_STATUS_OK, "proved-empty");
             return fail("Solutions repeat modulo " + m.print(po));
         }
         const bool domain_condition = isCall(result, FUNCTION_ID_SOLVE) && result.size() &&
@@ -2155,9 +2281,19 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 const auto proof = evaluated(parsed[0], defined);
                 c->endTemporaryStopMessages(false);
                 if (domain_condition || proof.isOne()) return fail("Every " + solve_variable + " where the equation is defined is a solution");
-                return fail("Equation holds at every sampled point in −20…20");
+                return fail("Equation holds at every sampled point in −20…20", QALC_STATUS_SEARCH_MISS, "searched");
             }
-            if (!result.size()) return fail(comparison.isZero() ? "No real solution" : "Couldn't find a real root");
+            if (!result.size()) {
+                // A sampled search can miss roots. A constant false equation is separately decidable.
+                if (comparison.isZero() && !parsed[0].contains(variable))
+                    return fail("No real solution", QALC_STATUS_OK, "proved-empty");
+                return fail(comparison.isZero() ? "No real solution" : "Couldn't find a real root",
+                            QALC_STATUS_SEARCH_MISS, "searched");
+            }
+            if (evidence && polynomialZeros < 0) {
+                evidence->coverage = "searched";
+                evidence->estimate = true;
+            }
             numeric = true;
         } else if (isCall(result, FUNCTION_ID_SOLVE) || result.isUndefined()) {
             return fail("No real solution");
@@ -2188,7 +2324,14 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         } else append(result);
         if (polynomialZeros >= 0 && roots.size() != static_cast<size_t>(polynomialZeros))
             return fail("Couldn’t find all " + std::to_string(polynomialZeros) + " real zeros");
-        if (roots.empty()) return fail(has_complex ? "Complex roots for " + solve_variable : "No real solution");
+        if (roots.empty()) {
+            const bool proved = polynomialZeros == 0 || (evidence && !complex_roots && has_complex &&
+                quadraticWithoutRealRoots(parsed[0], variable, eo));
+            if (evidence && has_complex && !proved)
+                return fail("Couldn’t verify whether there are real solutions", QALC_STATUS_UNSUPPORTED);
+            return fail(has_complex ? "Complex roots for " + solve_variable : "No real solution",
+                        proved ? QALC_STATUS_OK : QALC_STATUS_ERROR, proved ? "proved-empty" : nullptr);
+        }
         if (polynomialZeros >= 0) {
             auto numericOptions = eo;
             numericOptions.approximation = APPROXIMATION_APPROXIMATE;
@@ -2206,7 +2349,13 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             + std::to_string(rootRange) + "…" + std::to_string(rootRange);
         c->clearMessages();
     }
-    if (auto error = domainFailure(result); !error.empty()) return fail(error);
+    if (auto error = domainFailure(result, c, eo, evidence ? &parsed : nullptr); !error.message.empty()) {
+        if (error.status == QALC_STATUS_ERROR && beforeApproximation) {
+            const auto exactError = domainFailure(*beforeApproximation, c, eo, &*beforeApproximation);
+            if (exactError.message == error.message) error.status = exactError.status;
+        }
+        return fail(error.message, error.status);
+    }
     if (isCall(parsed, FUNCTION_ID_LIMIT) && result.containsUnknowns()) return fail("Couldn't find this limit");
     const bool default_angle = !hasUnit(parsed) && std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) {
         return parsed.containsFunction(c->getFunctionById(id));
@@ -2327,6 +2476,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
             || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
     }
+    }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
     std::string sanity_warning;
@@ -2341,7 +2491,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 auto work = previous && previous->factors && previous->exact.equals(exact)
                     ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
                 if (work->pending.empty()) work->pending.push_back({abs(original)});
-                if (!factorInteger(c, *work, request.deadline)) return fail("Number theory workers are busy");
+                if (!factorInteger(c, *work, request.deadline)) return fail("Number theory workers are busy", QALC_STATUS_BUSY);
                 if (!work->pending.empty()) {
                     mpz_class rest = 1;
                     for (const auto &piece : work->pending) {
@@ -2392,7 +2542,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 const bool higher_degree = factor_field && result.degree(x).isGreaterThan(2);
                 sanity_warning = std::string(higher_degree ? "Couldn’t factor this polynomial over " :
                                              "Doesn’t factor further over ") + field;
-            } else sanity_warning = "Factors needs a whole number";
+            } else sanity_warning = "Factored needs a whole number";
         }
     }
     if (expand) result.expand(eo, false);
@@ -2409,7 +2559,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     strict.limit_implicit_multiplication = true;
     MathStructure whole_words;
     // Preserve the offending word even when libqalculate splits it into fictitious symbols.
-    if (hasUnit(parsed) || symbolic(result)) {
+    if (!formatOnly && (hasUnit(parsed) || symbolic(result))) {
         c->parse(&whole_words, from, strict);
         if (const MathStructure *word = splitUnitWord(c, whole_words, parsed, eo.parse_options)) {
             unit_error = "Unknown name \"" + word->symbol() + "\"";
@@ -2505,7 +2655,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             }
         }
     }
-    const bool composite_modulus = compositeBinomialModulus(c, parsed, eo);
+    const bool composite_modulus = !formatOnly && compositeBinomialModulus(c, parsed, eo);
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
     if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
@@ -2583,7 +2733,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             }
             if (decimal_digits && form == 0)
                 *decimal_digits = static_cast<int>(mpz_class(n).get_str().size() - negative);
-            if (value) *value = new QalcValue{exact, nullptr};
+            if (value && !formatOnly) *value = new QalcValue{exact, nullptr};
             *flags = result_flags;
             return strdup(digits.c_str());
         }
@@ -2704,12 +2854,20 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (note && !result_note.empty()) *note = strdup(result_note.c_str());
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
-    if (value && error.empty() && !answer.empty()) *value = new QalcValue{exact, nullptr};
+    if (value && !formatOnly && error.empty() && !answer.empty())
+        *value = new QalcValue{exact, nullptr, nullptr, {}, solve_variable};
+    if (evidence) {
+        if (boolean) evidence->kind = "boolean";
+        evidence->estimate |= integral_error >= 0;
+        if (error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
+            error == "Undefined") evidence->status = QALC_STATUS_UNDEFINED;
+    }
     return answer.empty() ? nullptr : strdup(answer.c_str());
 }
 
 static char *runEvaluation(QalcRequest *request, const char *expression, int form, int max_decimals,
-                           int *flags, int *decimal_digits, char **tree, char **message, char **note, QalcValue **value) {
+                           int *flags, int *decimal_digits, char **tree, char **message, char **note, QalcValue **value,
+                           EvaluationEvidence *evidence) {
     Calculator *c = shared();
     {
         std::lock_guard lock(request->mutex);
@@ -2726,13 +2884,15 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     }
     const int precision = c->getPrecision();
     if ((form & 15) == 1) c->setPrecision(std::max(precision, max_decimals + 12));
-    char *answer = evaluate(c, *request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value, approximate_binding, request->previous);
+    char *answer = evaluate(c, *request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value,
+                            approximate_binding, request->previous, evidence);
     if (c->getPrecision() != precision) c->setPrecision(precision);
     for (Variable *variable : temporary) {
         if (variable) variable->destroy();
     }
     {
         std::lock_guard lock(request->mutex);
+        if (evidence) evidence->aborted = c->aborted();
         request->active = nullptr;
         c->stopControl();
         // An interrupted library operation may leave a temporary message scope open.
@@ -2741,21 +2901,9 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     return answer;
 }
 
-char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
-                char **tree, char **message, char **note, QalcValue **value) {
-    *flags = 8;
-    if (tree) *tree = nullptr;
-    if (message) *message = nullptr;
-    if (note) *note = nullptr;
-    if (value) *value = nullptr;
-    if (decimal_digits) *decimal_digits = 0;
-
-    // libqalculate recurses while parsing. The dispatch worker's default stack is too small.
-    // Join before releasing the request, bindings and output pointers or starting another calculation.
-    char *answer = nullptr;
-    std::function<void()> work = [&] {
-        answer = runEvaluation(request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value);
-    };
+// libqalculate recurses while parsing. Give it a larger stack and join before releasing
+// the request, bindings and output pointers or starting another calculation.
+static bool onCalculatorThread(std::function<void()> work) {
     pthread_attr_t attributes;
     pthread_t thread;
     int error = pthread_attr_init(&attributes);
@@ -2770,11 +2918,202 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_
         }
         pthread_attr_destroy(&attributes);
     }
-    if (error != 0) {
+    if (error != 0) return false;
+    pthread_join(thread, nullptr);
+    return true;
+}
+
+char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
+                char **tree, char **message, char **note, QalcValue **value) {
+    *flags = 8;
+    if (tree) *tree = nullptr;
+    if (message) *message = nullptr;
+    if (note) *note = nullptr;
+    if (value) *value = nullptr;
+    if (decimal_digits) *decimal_digits = 0;
+    char *answer = nullptr;
+    if (!onCalculatorThread([&] {
+        answer = runEvaluation(request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value, nullptr);
+    })) {
         *flags = 4;
         if (message) *message = strdup("Couldn't start the calculator");
-        return nullptr;
     }
-    pthread_join(thread, nullptr);
     return answer;
+}
+
+static int legacyOptions(const QalcEvalOptions &options, bool formatting, EvaluationEvidence &evidence) {
+    int form = 0;
+    switch (options.form_id) {
+        case QALC_FORM_EXACT: break;
+        case QALC_FORM_DECIMAL: form = 1; break;
+        case QALC_FORM_HEX: form = 2; break;
+        case QALC_FORM_BINARY: form = 3; break;
+        case QALC_FORM_FACTORED:
+            if (formatting) form = 4;
+            else {
+                evidence.preferred = PolynomialForm::factored;
+                if (!(options.mode & QALC_MODE_CANONICAL)) form |= 16;
+            }
+            break;
+        case QALC_FORM_SCIENTIFIC: form = 5; break;
+        case QALC_FORM_BASE: form = 8; break;
+        case QALC_FORM_COMBINED: evidence.preferred = PolynomialForm::combined; break;
+        case QALC_FORM_EXPANDED: evidence.preferred = PolynomialForm::expanded; break;
+        case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
+        case QALC_FORM_LONG_DIVISION: evidence.preferred = PolynomialForm::division; break;
+    }
+    if (options.mode & QALC_MODE_FACTOR) form |= 16;
+    if (options.mode & QALC_MODE_EXPAND) form |= 32;
+    if (options.unit_preview) form |= 64;
+    if (options.mode & QALC_MODE_CANONICAL) form |= 128;
+    if (options.mode & QALC_MODE_TYPED_FACTORS) form |= 256;
+    if (options.mode & QALC_MODE_COMPLEX_ROOTS) form |= 512;
+    if (options.mode & QALC_MODE_PLOT) form |= 1024;
+    if (options.mode & QALC_MODE_FACTOR_FIELD) form |= 2048;
+    if (options.degrees) form |= 4096;
+    if (options.mode & QALC_MODE_VALIDATE_XOR) form |= 8192;
+    return form;
+}
+
+static const char *valueKind(const MathStructure &value) {
+    if (value.isMatrix()) return "matrix";
+    if (hasUnit(value)) {
+        const MathStructure *unit = value.isUnit() ? &value : nullptr;
+        if (value.isMultiplication()) {
+            for (size_t i = 0; i < value.size(); ++i) {
+                if (value[i].isNumber()) continue;
+                if (unit || !value[i].isUnit()) return "quantity";
+                unit = &value[i];
+            }
+        }
+        return unit && unit->unit()->baseUnit() == shared()->getRadUnit()->baseUnit() ? "angle" : "quantity";
+    }
+    if (value.representsComplex()) return "complex";
+    if (!value.isApproximate() && value.isNumber() && value.number().isRational())
+        return value.isInteger() ? "integer" : "rational";
+    if (value.representsReal() && !value.containsUnknowns()) return "exact-real";
+    return "other";
+}
+
+static void evaluateTyped(QalcRequest *request, const char *expression, const QalcEvalOptions &options, QalcEvalResult *result) {
+    EvaluationEvidence evidence;
+    const int form = legacyOptions(options, request->formatted != nullptr, evidence);
+    const int places = std::clamp(options.parameter.kind == QALC_PARAMETER_PLACES
+        ? options.parameter.value : options.max_decimals, 0, 30);
+    int flags = 8, digits = 0;
+    char *note = nullptr;
+    QalcValue *value = nullptr;
+    result->text = runEvaluation(request, expression, form, places, &flags, &digits, &result->tree_json,
+                                 &result->message, &note, &value, &evidence);
+    const bool cancelled = qalc_request_cancelled(request);
+    result->status_code = cancelled ? QALC_STATUS_STOPPED
+        : (evidence.aborted || (flags & 8)) ? QALC_STATUS_TIMEOUT
+        : evidence.status != QALC_STATUS_OK ? evidence.status
+        : (flags & 4) && !evidence.coverage ? QALC_STATUS_ERROR : QALC_STATUS_OK;
+    if (flags & 256) result->checkpoint = value;
+    else if (result->status_code == QALC_STATUS_OK) result->value = value;
+    else qalc_value_destroy(value);
+
+    const auto *retained = request->formatted ? request->formatted : result->value;
+    const char *kind = evidence.kind ? evidence.kind : retained ? valueKind(retained->exact) : "other";
+    const char *fidelity = evidence.estimate ? "estimate"
+        : retained && retained->exact.isApproximate() ? "rounded" : "exact";
+    std::string json = "{\"kind\":";
+    quote(json, kind);
+    json += ",\"retainedFidelity\":";
+    quote(json, fidelity);
+    json += ",\"displayFidelity\":";
+    quote(json, evidence.estimate ? "estimate" : (flags & 1) ? "rounded" : fidelity);
+    json += ",\"coverage\":";
+    if (evidence.coverage) quote(json, evidence.coverage);
+    else if (result->status_code == QALC_STATUS_OK && result->text && std::strcmp(kind, "solutions") != 0)
+        quote(json, "complete");
+    else json += "null";
+    if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)
+        json += ",\"searchLower\":\"" + std::to_string(-rootRange) + "\",\"searchUpper\":\"" + std::to_string(rootRange) + "\"";
+    json += ",\"conditions\":[";
+    for (size_t i = 0; i < evidence.conditions.size(); ++i) {
+        if (i) json += ',';
+        const auto &condition = evidence.conditions[i];
+        std::string text = condition.text;
+        for (size_t pos = 0; (pos = text.find('-', pos)) != std::string::npos; pos += strlen("−"))
+            text.replace(pos, 1, "−");
+        json += "{\"text\":";
+        quote(json, text);
+        json += condition.vanished ? ",\"vanished\":true}" : ",\"vanished\":false}";
+    }
+    json += "],\"decimalDigits\":" + std::to_string(digits);
+    json += ",\"offers\":{";
+    auto offer = [&](const char *name, bool available) {
+        quote(json, name);
+        json += available ? ":true," : ":false,";
+    };
+    offer("integer", flags & 2);
+    offer("hasUnits", flags & 16);
+    offer("isReal", flags & 32);
+    offer("canFactor", flags & 64);
+    offer("hasDistinctDecimal", flags & 128);
+    offer("isAlgebra", flags & 512);
+    const char *algebraForms[] = {"combined", "factored", "expanded", "partial-fractions", "long-division"};
+    const char *displayed = nullptr;
+    json += "\"algebraForms\":[";
+    bool first = true;
+    for (unsigned i = 0; i < std::size(algebraForms); ++i) {
+        if (unsigned(flags >> 15) == i + 1) displayed = algebraForms[i];
+        if (!(flags & (1 << (10 + i)))) continue;
+        if (!first) json += ',';
+        quote(json, algebraForms[i]);
+        first = false;
+    }
+    json += "],\"algebraForm\":";
+    if (displayed) quote(json, displayed);
+    else json += "null";
+    json += "},\"note\":";
+    if (note) quote(json, note);
+    else json += "null";
+    free(note);
+    json += '}';
+    result->metadata_json = strdup(json.c_str());
+}
+
+static void runTypedOnWorker(QalcRequest *request, const char *expression, const QalcEvalOptions &options,
+                             QalcEvalResult *result) {
+    if (!onCalculatorThread([&] { evaluateTyped(request, expression, options, result); })) {
+        result->status_code = QALC_STATUS_ERROR;
+        result->message = strdup("Couldn't start the calculator");
+    }
+}
+
+void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalOptions *options, QalcEvalResult *result) {
+    qalc_eval_result_clear(result);
+    runTypedOnWorker(request, expression, *options, result);
+}
+
+void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result) {
+    switch (options->form_id) {
+        case QALC_FORM_COMBINED: case QALC_FORM_EXPANDED:
+        case QALC_FORM_PARTIAL_FRACTIONS: case QALC_FORM_LONG_DIVISION: case QALC_FORM_BASE:
+            qalc_eval_result_clear(result);
+            result->status_code = QALC_STATUS_UNSUPPORTED;
+            result->message = strdup("This form cannot format a retained value");
+            return;
+        default: break;
+    }
+    const auto *previous = request->formatted;
+    request->formatted = value;
+    QalcEvalResult formatted{};
+    runTypedOnWorker(request, "", *options, &formatted);
+    request->formatted = previous;
+    qalc_eval_result_clear(result);
+    *result = formatted;
+}
+
+void qalc_eval_result_clear(QalcEvalResult *result) {
+    qalc_value_destroy(result->value);
+    qalc_value_destroy(result->checkpoint);
+    free(result->text);
+    free(result->tree_json);
+    free(result->metadata_json);
+    free(result->message);
+    *result = {};
 }

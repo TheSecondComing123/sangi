@@ -12,21 +12,13 @@ enum SangiEntry {
             setenv("QALCULATE_DEFINITIONS_DIR", resources.appending(path: "qalculate").path, 1)
         }
         let arguments = CommandLine.arguments.dropFirst()
-        if arguments.first == "--eval" { evaluate(arguments.dropFirst()) }
+        if arguments.first == "--eval" {
+            let expressions = arguments.dropFirst()
+            if EvaluationCLI.isOptIn(expressions) { EvaluationCLI.run(expressions) }
+            evaluate(expressions)
+        }
         #if DEBUG
         if E2E.enabled { E2E.main() }
-        if CommandLine.arguments.dropFirst().first == "--eval" {
-            Task {
-                let engine = Engine()
-                while let input = readLine() {
-                    let exact = await engine.evaluate(input)
-                    let decimal = await engine.evaluate(input, form: .decimal)
-                    print("\(input) ⟶ \(exact.isError ? "" : exact.text) ⟶ \(decimal.isError ? "" : decimal.text)")
-                }
-                exit(EXIT_SUCCESS)
-            }
-            dispatchMain()
-        }
         #endif
         // Keep the cache lock even when Application Support is available so a storage failure can't split ownership.
         let fallback = URL.cachesDirectory.appending(path: "Sangi", directoryHint: .isDirectory)
@@ -191,8 +183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 controller.model.input = input
             }
             if let f = arguments.firstIndex(of: "--form"), let name = arguments.dropFirst(f + 1).first,
-               let form = AnswerForm.allCases.first(where: { $0.title.lowercased() == name.lowercased() }) {
-                controller.model.select(form)
+               let form = AnswerForm(idOrLegacyAlias: name) {
+                controller.model.selectForLaunch(form.id)
             }
             BarPanel.keepOpen = true
             controller.show()

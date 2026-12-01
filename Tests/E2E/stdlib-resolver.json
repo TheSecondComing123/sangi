@@ -1,0 +1,16 @@
+[
+  {"paste":"2+2"},
+  {"expect":{"answer":"4","form":"Exact"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"4"}},
+  {"key":"cmd-a"},
+  {"paste":"255 to hex"},
+  {"expect":{"answer":"0xFF","form":"Hex"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"0xFF"}},
+  {"key":"cmd-a"},
+  {"type":"5 kg+3 m"},
+  {"expect":{"answer":"","status":"Can’t add a mass and a length"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"0xFF","copied":false}}
+]

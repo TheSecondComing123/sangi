@@ -5,7 +5,7 @@
   {"snap":"root-and-fraction"},
   {"key":"esc"},
   {"type":"factor 360"},
-  {"expect":{"answer":"2³ ⋅ 3² ⋅ 5","form":"Factors"}},
+  {"expect":{"answer":"2³ ⋅ 3² ⋅ 5","form":"Factored"}},
   {"snap":"factor-command"},
   {"key":"esc"},
   {"type":"5 km/h to m/s"},

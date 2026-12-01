@@ -4,6 +4,61 @@ extern "C" {
 
 typedef struct QalcRequest QalcRequest;
 typedef struct QalcValue QalcValue;
+
+typedef enum {
+    QALC_FORM_EXACT, QALC_FORM_DECIMAL, QALC_FORM_HEX, QALC_FORM_BINARY,
+    QALC_FORM_FACTORED, QALC_FORM_SCIENTIFIC, QALC_FORM_BASE, QALC_FORM_COMBINED,
+    QALC_FORM_EXPANDED, QALC_FORM_PARTIAL_FRACTIONS, QALC_FORM_LONG_DIVISION
+} QalcFormID;
+
+typedef enum {
+    QALC_MODE_FACTOR = 1 << 0, QALC_MODE_EXPAND = 1 << 1, QALC_MODE_CANONICAL = 1 << 2,
+    QALC_MODE_TYPED_FACTORS = 1 << 3, QALC_MODE_COMPLEX_ROOTS = 1 << 4,
+    QALC_MODE_PLOT = 1 << 5, QALC_MODE_FACTOR_FIELD = 1 << 6, QALC_MODE_VALIDATE_XOR = 1 << 7
+} QalcMode;
+
+typedef enum {
+    QALC_PARAMETER_NONE, QALC_PARAMETER_BASE, QALC_PARAMETER_PLACES,
+    QALC_PARAMETER_SIGNIFICANT_FIGURES, QALC_PARAMETER_CODE_LANGUAGE
+} QalcParameterKind;
+
+typedef struct {
+    QalcParameterKind kind;
+    int value;
+} QalcFormParameter;
+
+typedef struct {
+    unsigned int mode;
+    QalcFormID form_id;
+    QalcFormParameter parameter;
+    int degrees;
+    int unit_preview;
+    int max_decimals;
+} QalcEvalOptions;
+
+typedef QalcEvalOptions QalcFormatOptions;
+
+typedef enum {
+    QALC_STATUS_OK, QALC_STATUS_ERROR, QALC_STATUS_STOPPED, QALC_STATUS_TIMEOUT,
+    QALC_STATUS_BUSY, QALC_STATUS_UNDEFINED, QALC_STATUS_SEARCH_MISS, QALC_STATUS_UNSUPPORTED
+} QalcStatusCode;
+
+/// Zero-initialize before first use. The result owns every non-null pointer.
+typedef struct {
+    QalcValue *value;
+    QalcValue *checkpoint;
+    char *text;
+    char *tree_json;
+    char *metadata_json;
+    char *message;
+    QalcStatusCode status_code;
+} QalcEvalResult;
+
+void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalOptions *options, QalcEvalResult *result);
+/// Formats a retained value. A checkpoint, if any, is owned by result.
+void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result);
+void qalc_eval_result_clear(QalcEvalResult *result);
+
 QalcRequest *qalc_request_create(void);
 void qalc_request_destroy(QalcRequest *request);
 void qalc_value_destroy(QalcValue *value);

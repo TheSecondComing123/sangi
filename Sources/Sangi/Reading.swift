@@ -67,6 +67,8 @@ struct Reading: Equatable {
     var simplify = false
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
+    var formConflict: [FormID] = []
+    var writtenForm: FormID?
     var codeLanguage: CodeLanguage?
     var validateXOR = false
     var missingModulus = false
@@ -490,7 +492,8 @@ struct Reading: Equatable {
 
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
-         variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 }) {
+         variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
+         trackForms: Bool = false, externalForm: FormID? = nil) {
         let normalizedText = Self.normalizedCharacters(input)
         let (typed, whitespace) = Self.compactWhitespace(normalizedText)
         defer {
@@ -547,6 +550,12 @@ struct Reading: Equatable {
         var factorsTarget: Substring?
         var otherForm: Substring?
         var baseTarget: Substring?
+        var viewVerb: FormID?
+        var algebraVerb: String?
+        var written: [FormID] = []
+        func record(_ id: FormID) {
+            if trackForms && !written.contains(id) { written.append(id) }
+        }
         if let first = cuts.first {
             s = String(Self.trimmed(typed[..<first.lowerBound]))
             for (i, cut) in cuts.enumerated() {
@@ -554,14 +563,17 @@ struct Reading: Equatable {
                 let key = word.lowercased()
                 if let target = Self.targets[key] {
                     form = target ?? .factors
+                    if let form { record(form.id) }
                     codeLanguage = key == "python" ? .python : nil
                     if target == nil { factorsTarget = word } else { otherForm = word }
                     baseTitle = nil
                 } else if Self.expansionNames.contains(key) {
+                    record(.expanded)
                     otherForm = word
                     if form == .factors { form = .exact }
                     expand = true
                 } else if let title = Self.baseName(key) {
+                    record(.base)
                     form = .base
                     baseTitle = title
                     baseTarget = word
@@ -618,12 +630,14 @@ struct Reading: Equatable {
            let target = Self.targets[m.1.lowercased()] ?? nil {
             s = String(m.2)
             form = form ?? target
+            record(target.id)
         }
         // "hex 255", "binary 10": a form named before a plain number. hex(ff) still reads ff as hexadecimal.
         if let m = s.wholeMatch(of: /([A-Za-z]+)\s+((?:\d(?:[eE](?=[+\-−]?\d))?|[.\s+\-−*×·⋅\/÷^()!])+)/),
            m.2.contains(where: \.isNumber), let target = Self.targets[m.1.lowercased()] ?? nil {
             s = String(m.2)
             form = form ?? target
+            record(target.id)
         }
 
         if let suffix = s.firstMatch(of: /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()) {
@@ -651,15 +665,21 @@ struct Reading: Equatable {
         if let command = s.prefixMatch(of: Self.expressionVerb), let rest = Self.verb(Self.expressionVerb, in: s) {
             let name = command.0.lowercased()
             s = rest
-            if name.hasPrefix("factor") { factor = true }
-            else if name == "expand" { expand = true }
+            if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
+            else if name == "expand" { expand = true; viewVerb = .expanded }
             else if name == "solve" { solving = true }
             else if name == "simplify" { simplify = true }
             else if ["together", "cancel", "apart", "zeros"].contains(name) || name.hasPrefix("partial") {
-                s = (name.hasPrefix("partial") ? "apart" : name) + "(" + rest + ")"
+                algebraVerb = name.hasPrefix("partial") ? "apart" : name
                 solving = name == "zeros"
-                if name == "together" || name == "cancel" { form = form ?? (expand ? .expanded : .combined) }
-                if name == "apart" || name.hasPrefix("partial") { form = form ?? (expand ? .expanded : .partialFractions) }
+                if name == "together" || name == "cancel" {
+                    form = form ?? (expand ? .expanded : .combined)
+                    viewVerb = .combined
+                }
+                if name == "apart" || name.hasPrefix("partial") {
+                    form = form ?? (expand ? .expanded : .partialFractions)
+                    viewVerb = .partialFractions
+                }
             }
         } else if let derivative = s.wholeMatch(of: Self.derivative), let operand = derivative.4 {
             let variable = derivative.2 ?? derivative.3 ?? "x"
@@ -678,13 +698,25 @@ struct Reading: Equatable {
                 s = "int(\(rest))"
             } else { s = "integrate(\(rest))" }
         }
-        if (factor || factorsTarget != nil), let otherForm {
+        if let viewVerb { record(viewVerb) }
+        writtenForm = written.first
+        if let externalForm { record(externalForm) }
+        if written.count > 1 {
+            formConflict = written
+            form = nil
+            baseTitle = nil
+            codeLanguage = nil
+            factor = false
+            expand = false
+            simplify = false
+        } else if !trackForms, (factor || factorsTarget != nil), let otherForm {
             let last = factorsTarget.flatMap { $0.startIndex > otherForm.startIndex ? $0 : nil } ?? otherForm
             let other = Self.baseName(otherForm.lowercased())?.lowercased()
                 ?? (Self.targets[otherForm.lowercased()] ?? nil)?.title.lowercased()
                 ?? "expanded"
-            diagnostic = .issue("Pick one: factors or \(other)", in: typed, on: last.indicesRange, error: false)
+            diagnostic = .issue("Pick one: factored or \(other)", in: typed, on: last.indicesRange, error: false)
         }
+        if let algebraVerb, viewVerb == nil || formConflict.isEmpty { s = algebraVerb + "(" + s + ")" }
         factor = form == .factors || (factor && form == nil && !expand)
         if solving, let suffix = s.firstMatch(of: /\s+for\s+([\p{L}_][\p{L}\p{Nd}_]*)$/) {
             solveVariable = String(suffix.1)

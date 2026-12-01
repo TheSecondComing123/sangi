@@ -25,7 +25,7 @@
   {"expect":{"form":"Partial fractions"}},
   {"key":"cmd-a"},
   {"paste":"(x^3+2)/(x-1) to division"},
-  {"expect":{"form":"Division","answer":"x² + x + 1 + 3 ∕ (x − 1)","note":"x ≠ 1"}},
+  {"expect":{"form":"Long division","answer":"x² + x + 1 + 3 ∕ (x − 1)","note":"x ≠ 1"}},
   {"snap":"division"},
   {"setting":{"textSize":200}},
   {"key":"cmd-a"},

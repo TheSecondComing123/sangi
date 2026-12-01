@@ -1,0 +1,284 @@
+[
+  {
+    "id": "int-exact",
+    "source": "2+2",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "4",
+      "copy": "4",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "int-hex",
+    "source": "255",
+    "request": {
+      "form": "hex"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "hex",
+      "selectedForm": "hex",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "0xFF",
+      "copy": "0xFF",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "int-factored",
+    "source": "360",
+    "request": {
+      "form": "factored"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "2³ ⋅ 3² ⋅ 5",
+      "copy": "2³ ⋅ 3² ⋅ 5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "rational",
+    "source": "1/7+1/3",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "10 ∕ 21",
+      "copy": "10/21",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "decimal-view",
+    "source": "1/7+1/3",
+    "request": {
+      "form": "decimal"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "0.¯476190",
+      "copy": "0.(476190)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "trigger",
+    "source": "x/(x^2+5x+6)-2/(x^2+4x+4)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "partial-fractions",
+        "latex"
+      ],
+      "answer": "(x² − 6) ∕ ((x + 2)² (x + 3))",
+      "copy": "(x^2 - 6)/((x + 2)^2*(x + 3))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −2",
+          "vanished": false
+        },
+        {
+          "text": "x ≠ −3",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "long-division",
+    "source": "(x^3+2)/(x-1)",
+    "request": {
+      "form": "long-division"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "long-division",
+      "selectedForm": "long-division",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "partial-fractions",
+        "long-division",
+        "latex"
+      ],
+      "answer": "x² + x + 1 + 3 ∕ (x − 1)",
+      "copy": "x^2 + x + 1 + 3/(x - 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "invalid",
+    "source": "5 kg+3 m",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input"
+      }
+    }
+  },
+  {
+    "id": "unsupported-form",
+    "source": "x",
+    "request": {
+      "form": "hex"
+    },
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": "hex",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "x",
+      "copy": "x",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable"
+      }
+    }
+  }
+]

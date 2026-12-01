@@ -156,6 +156,9 @@ final class BarModel {
     private var pendingDefinitions: [SessionScope.Definition]?
     private var presentedInput: String?
     private var requestedForm = AnswerForm.exact
+    #if DEBUG
+    private var launchForm: FormID?
+    #endif
     private let engine = Engine()
     private let defaults: UserDefaults?
 
@@ -660,28 +663,6 @@ final class BarModel {
 
     var isFactoring: Bool { requestedForm == .factors || input.utf16.count <= Reading.previewLimit && Reading(input).factor }
 
-    /// The forms on offer, with a fixed order per kind and an eligible requested form appended.
-    private static func forms(for exact: Answer, code: String?) -> [AnswerForm] {
-        if case .plot = exact.tree { return [] }
-        if exact.isPolynomial {
-            if case .text? = exact.tree { return [.exact] }
-            return (exact.polynomialForms.isEmpty ? [.exact] : exact.polynomialForms) + [.latex]
-        }
-        var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
-        if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
-        if exact.isInteger, let typed = exact.typed, typed.isCode || typed == .decimal { forms.append(typed) }
-        if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
-        if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
-        if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
-        if code == nil { forms.removeAll { $0 == .code } }
-        if exact.approximate, exact.note != nil {
-            forms.removeAll { $0 == .exact }
-        } else if !exact.hasDecimal && exact.typed != .decimal {
-            forms.removeAll { $0 == .decimal }
-        }
-        return forms
-    }
-
     func title(for form: AnswerForm) -> String { form == .base ? exact?.baseTitle ?? form.title : form.title }
 
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
@@ -856,9 +837,14 @@ final class BarModel {
                 typedForm = exact.typed
             }
             let language = exact.codeLanguage ?? codeLanguage
-            let code = exact.isQuantity || exact.isSolve || (exact.isInteger && exact.typed != .code)
-                ? nil : exact.tree?.code(language)
-            let available = Self.forms(for: exact, code: code)
+            let code = Resolver.availableCode(for: exact, language: language)
+            let available = Resolver.offers(for: exact, code: code)
+            #if DEBUG
+            if let launchForm {
+                if let form = available.first(where: { $0.id == launchForm }) { requestedForm = form }
+                self.launchForm = nil
+            }
+            #endif
             let selected = available.contains(requestedForm) ? requestedForm : exact.polynomialForm ?? available.first ?? .exact
             if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
@@ -1042,6 +1028,13 @@ final class BarModel {
         return true
     }
 
+    #if DEBUG
+    func selectForLaunch(_ id: FormID) {
+        launchForm = id
+        if let form = AnswerForm(idOrLegacyAlias: id.rawValue) { select(form) }
+    }
+    #endif
+
     func select(_ form: AnswerForm) {
         holdPresentation()
         requestedForm = form
@@ -1121,12 +1114,8 @@ final class BarModel {
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
         guard canCopy else { return nil }
-        if ([.exact, .factors].contains(shownForm) || shownForm.isPolynomial), !answer.hasPrefix("\"") {
-            if shownForm == .factors, !math.caretIsXOR { return answer }
-            return tree?.exactCopy(exactCopy, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact?.isPolynomial == true) ?? answer
-        }
-        guard shownForm == .decimal else { return answer }
-        return answer.replacing(/¯([0-9]+)/) { "(\($0.1))" }
+        return Resolver.copy(answer, tree: tree, form: shownForm.id, style: exactCopy,
+                             caretIsXOR: math.caretIsXOR, algebra: exact?.isPolynomial == true)
     }
 
     /// Divisor count from a prime factorisation: the product of each exponent plus one.

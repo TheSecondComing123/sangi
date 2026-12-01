@@ -38,7 +38,7 @@
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1 0110 1000"}},
   {"key":"tab"},
-  {"expect":{"answer":"2³ ⋅ 3² ⋅ 5","form":"Factors","note":"24 divisors"}},
+  {"expect":{"answer":"2³ ⋅ 3² ⋅ 5","form":"Factored","note":"24 divisors"}},
   {"snap":"factors"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"2³ ⋅ 3² ⋅ 5"}},

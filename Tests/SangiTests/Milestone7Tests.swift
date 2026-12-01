@@ -94,7 +94,7 @@ import Testing
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
         try #require(fields.count == 3, "answers.tsv row \(index + 1)")
         let input = String(fields[0]), expected = String(fields[2])
-        let form = try #require(AnswerForm.allCases.first { $0.title.lowercased() == fields[1] })
+        let form = try #require(AnswerForm(idOrLegacyAlias: String(fields[1])))
         if form == .exact { exactInputs.insert(input) }
         let answer = await engine.evaluate(input, form: form.isCode ? .exact : form)
         let shown = switch form {

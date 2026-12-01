@@ -28,10 +28,51 @@ struct Answer: Sendable {
     var polynomialForms: [AnswerForm] = []
     var polynomialForm: AnswerForm?
     var unfinished = false
+    var native: NativeResultMetadata?
+    var nativeStatus: QalcStatusCode?
+    var writtenForm: FormID?
+    var formConflict: [FormID] = []
+    var checkpoint: EngineValue?
 
     @MainActor var spoken: String {
         if case .solutions = tree { return tree?.spoken ?? text }
         return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
+    }
+}
+
+struct NativeResultMetadata: Decodable, Sendable {
+    let kind: ResultKind
+    let retainedFidelity: Fidelity
+    let displayFidelity: Fidelity
+    let coverage: Coverage.Kind?
+    let searchLower: String?
+    let searchUpper: String?
+    let conditions: [Condition]
+    struct Offers: Decodable, Sendable {
+        let integer, hasUnits, isReal, canFactor, hasDistinctDecimal, isAlgebra: Bool
+        let algebraForms: [FormID]
+        let algebraForm: FormID?
+    }
+    let offers: Offers
+    let decimalDigits: Int
+    let note: String?
+}
+
+/// The old engine output flags exist only at the bridge boundary.
+private struct LegacyFlags {
+    let approximate, integer, error, stopped, units, real, factored, distinctDecimal, resumable, polynomial: Bool
+    let algebraForms: [AnswerForm]
+    let algebraForm: AnswerForm?
+
+    static func decode(_ bits: Int32) -> Self {
+        let forms = AnswerForm.allCases.filter {
+            $0.isPolynomial && bits & (1 << ($0.rawValue - AnswerForm.combined.rawValue + 10)) != 0
+        }
+        return Self(approximate: bits & 1 != 0, integer: bits & 2 != 0, error: bits & 4 != 0,
+                    stopped: bits & 8 != 0, units: bits & 16 != 0, real: bits & 32 != 0,
+                    factored: bits & 64 != 0, distinctDecimal: bits & 128 != 0,
+                    resumable: bits & 256 != 0, polynomial: bits & 512 != 0,
+                    algebraForms: forms, algebraForm: forms.first { $0.rawValue - 8 == Int(bits >> 15) })
     }
 }
 
@@ -49,11 +90,41 @@ final class EngineValue: @unchecked Sendable {
 final class Engine: Sendable {
     fileprivate static let queue = DispatchQueue(label: "sangi.engine", qos: .userInitiated)   // one for every Engine: they share one Calculator
 
+    enum NativeOperation: Sendable { case evaluate, format }
+
+    private let observeNative: (@Sendable (NativeOperation) -> Void)?
+
+    init(observeNative: (@Sendable (NativeOperation) -> Void)? = nil) {
+        self.observeNative = observeNative
+    }
+
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                   formatting: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
+        await run(expression, form: form, unitPreview: unitPreview, bindings: bindings, captureValue: captureValue,
+                  defining: defining, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
+                  formatting: formatting, math: math)
+    }
+
+    func evaluate(_ input: EvaluationInput) async -> Resolution {
+        await Resolver(engine: self).evaluate(input)
+    }
+
+    func evaluateRetaining(_ input: EvaluationInput) async -> Answer {
+        await run(input.source, captureValue: true, canonical: true, math: input.math, typed: input)
+    }
+
+    func format(_ form: FormRequest, value: EngineValue, math: MathOptions) async -> Answer {
+        await run("", formatting: value, math: math, formatRequest: form)
+    }
+
+    private func run(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
+                     bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
+                     diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
+                     formatting: EngineValue? = nil, math: MathOptions, typed: EvaluationInput? = nil,
+                     formatRequest: FormRequest? = nil) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         let request = Request()
         let answer = await withTaskCancellationHandler {
@@ -63,8 +134,13 @@ final class Engine: Sendable {
                         continuation.resume(returning: Answer(text: "", stopped: true))
                         return
                     }
-                    guard expression.utf8.count <= 200_000 else {
+                    guard expression.utf8.count <= EvaluationInput.maxBytes else {
                         continuation.resume(returning: Answer(text: "", isError: true, message: "Input is too large"))
+                        return
+                    }
+                    if typed != nil, expression.utf8.contains(0) || expression.allSatisfy(\.isWhitespace) {
+                        let message = expression.utf8.contains(0) ? "Input contains a null byte" : "Enter an expression"
+                        continuation.resume(returning: Answer(text: "", isError: true, message: message))
                         return
                     }
                     if let name = defining {
@@ -91,7 +167,8 @@ final class Engine: Sendable {
                                 arity: { name in
                                     let count = qalc_function_arity(name)
                                     return count < -1 ? nil : Int(count)
-                                }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) })
+                                }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
+                                trackForms: typed != nil, externalForm: typed?.request?.form)
                     }
                     let reading = formatting == nil ? read(expression) : Reading("")
                     let offset: Int
@@ -100,7 +177,7 @@ final class Engine: Sendable {
                     } else { offset = 0 }
                     if let issue = reading.diagnostic, issue.isError {
                         continuation.resume(returning: Answer(text: "", isError: true, message: issue.message,
-                                                              diagnostic: issue.offset(by: offset)))
+                                                              diagnostic: issue.offset(by: offset), writtenForm: reading.writtenForm))
                         return
                     }
                     if reading.unfinished {
@@ -125,14 +202,50 @@ final class Engine: Sendable {
                         | (reading.factorField ? 2048 : 0)
                         | (math.degrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
-                    if let formatting { qalc_request_format(request.handle, formatting.handle) }
+                    if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
                         let (denominator, _) = Self.bind(start, values: values, request: nil, aliases: aliases)
                         qalc_request_percent_start(request.handle, denominator)
                     }
+                    var metadata: NativeResultMetadata?
+                    var nativeStatus: QalcStatusCode?
+                    var checkpoint: EngineValue?
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
-                        withUnsafeMutablePointer(to: &value) {
-                            qalc_eval(request.handle, boundSource, Int32(options), Int32(clamping: math.decimalPlaces), &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
+                        if typed != nil || formatRequest != nil {
+                            let requested = reading.formConflict.isEmpty ? typed?.request?.form ?? reading.writtenForm : nil
+                            let preferred = requested?.isAlgebra == true ? requested : nil
+                            let authoredBase = reading.form == .base && reading.formConflict.isEmpty
+                            var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(preferred ?? .exact),
+                                                                   reading: reading, canonical: canonical && !authoredBase, math: math)
+                            var result = QalcEvalResult()
+                            defer { qalc_eval_result_clear(&result) }
+                            if let formatting {
+                                self.observeNative?(.format)
+                                qalc_format(request.handle, formatting.handle, &nativeOptions, &result)
+                            } else {
+                                self.observeNative?(.evaluate)
+                                qalc_evaluate(request.handle, boundSource, &nativeOptions, &result)
+                            }
+                            if let json = result.metadata_json {
+                                metadata = try? JSONDecoder().decode(NativeResultMetadata.self, from: Data(bytes: json, count: strlen(json)))
+                            }
+                            digits = Int32(clamping: metadata?.decimalDigits ?? 0)
+                            nativeStatus = result.status_code
+                            checkpoint = result.checkpoint.map(EngineValue.init)
+                            result.checkpoint = nil
+                            value = result.value
+                            result.value = nil
+                            tree = result.tree_json
+                            result.tree_json = nil
+                            message = result.message
+                            result.message = nil
+                            let text = result.text
+                            result.text = nil
+                            return text
+                        }
+                        return withUnsafeMutablePointer(to: &value) {
+                            qalc_eval(request.handle, boundSource, Int32(options), Int32(clamping: math.decimalPlaces),
+                                      &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
                     }
                     defer { free(text); free(tree); free(message); free(note) }
@@ -148,7 +261,20 @@ final class Engine: Sendable {
                             return namesByAlias[alias] ?? alias
                         }
                     }
-                    let isError = flags & 4 != 0
+                    let flagsDecoded: LegacyFlags
+                    if let metadata {
+                        let offers = metadata.offers
+                        flagsDecoded = LegacyFlags(
+                            approximate: metadata.displayFidelity != .exact, integer: offers.integer,
+                            error: nativeStatus == QALC_STATUS_ERROR, stopped: nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT,
+                            units: offers.hasUnits, real: offers.isReal, factored: offers.canFactor,
+                            distinctDecimal: offers.hasDistinctDecimal, resumable: checkpoint != nil, polynomial: offers.isAlgebra,
+                            algebraForms: offers.algebraForms.compactMap { AnswerForm(idOrLegacyAlias: $0.rawValue) },
+                            algebraForm: offers.algebraForm.flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) })
+                    } else {
+                        flagsDecoded = LegacyFlags.decode(flags)
+                    }
+                    let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR
                     var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
                     if engineMessage == "XOR needs whole numbers", math.caretIsXOR {
                         let cuts = Reading.conversions(in: expression)
@@ -192,34 +318,51 @@ final class Engine: Sendable {
                     if let variable = reading.calculusVariable {
                         answerText = answerText.replacingOccurrences(of: "'\(variable)'", with: variable)
                     }
-                    let polynomialForms = AnswerForm.allCases.filter {
-                        $0.isPolynomial && flags & (1 << ($0.rawValue - AnswerForm.combined.rawValue + 10)) != 0
-                    }
-                    let polynomialForm = polynomialForms.first { $0.rawValue - 8 == Int(flags >> 15) }
-                    let typed = if flags & 512 != 0, reading.factor || reading.expand || reading.simplify || reading.form?.isPolynomial == true {
-                        polynomialForm
+                    let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.simplify || reading.form?.isPolynomial == true {
+                        flagsDecoded.algebraForm
                     } else {
-                        reading.form ?? (canonical && reading.factor && flags & 2 != 0 ? .factors : nil)
+                        reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
                     }
                     continuation.resume(returning: Answer(text: answerText,
-                                                          approximate: flags & 1 != 0, isInteger: flags & 2 != 0,
-                                                          isError: flags & 4 != 0, stopped: flags & 8 != 0,
+                                                          approximate: flagsDecoded.approximate, isInteger: flagsDecoded.integer,
+                                                          isError: isError, stopped: flagsDecoded.stopped,
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
                                                           value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
-                                                          baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
-                                                          isReal: flags & 32 != 0, isFactored: flags & 64 != 0,
-                                                          isSolve: reading.solving, note: note.map { String(cString: $0) }, resumable: flags & 256 != 0,
-                                                          hasDecimal: flags & 128 != 0, isPolynomial: flags & 512 != 0,
-                                                          polynomialForms: polynomialForms, polynomialForm: polynomialForm))
+                                                          baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
+                                                          isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
+                                                          isSolve: reading.solving, note: metadata?.note ?? note.map { String(cString: $0) },
+                                                          resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
+                                                          isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
+                                                          polynomialForm: flagsDecoded.algebraForm, native: metadata, nativeStatus: nativeStatus,
+                                                          writtenForm: reading.writtenForm, formConflict: reading.formConflict, checkpoint: checkpoint))
                 }
             }
         } onCancel: {
             qalc_cancel(request.handle)
         }
         return Task.isCancelled ? Answer(text: "", stopped: true) : answer
+    }
+
+    private static func nativeOptions(form: FormRequest, reading: Reading, canonical: Bool, math: MathOptions) -> QalcEvalOptions {
+        var options = QalcEvalOptions()
+        options.form_id = form.form.nativeID
+        options.degrees = math.degrees ? 1 : 0
+        options.max_decimals = Int32(clamping: math.decimalPlaces)
+        if case .places(let count) = form.parameter {
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count))
+        }
+        if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
+        if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }
+        if canonical { options.mode |= QALC_MODE_CANONICAL.rawValue }
+        if reading.form == .factors { options.mode |= QALC_MODE_TYPED_FACTORS.rawValue }
+        if reading.complex { options.mode |= QALC_MODE_COMPLEX_ROOTS.rawValue }
+        if !reading.plotLabels.isEmpty { options.mode |= QALC_MODE_PLOT.rawValue }
+        if reading.factorField { options.mode |= QALC_MODE_FACTOR_FIELD.rawValue }
+        if reading.validateXOR { options.mode |= QALC_MODE_VALIDATE_XOR.rawValue }
+        return options
     }
 
     private static func bind(_ expression: String, values: [String: EngineValue], request: Request?, aliases existingAliases: [String: String] = [:]) -> (String, [String: String]) {

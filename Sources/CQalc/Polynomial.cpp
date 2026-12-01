@@ -321,14 +321,15 @@ class Algebra {
         result.value = print(remaining);
     }
 
-    std::string domain() {
+    std::string domain(const fmpz_mpoly_struct *denominator, std::vector<Condition> *conditions) {
         std::string note;
         Rational guard(context);
         for (const auto &condition : guards) {
             if (!note.empty()) note += ", ";
-            if (variables.size() == 1 &&
-                fmpz_mpoly_set_str_pretty(guard.num(), condition.c_str(), names.data(), context.value) == 0 &&
-                degree(guard.num()) == 1) {
+            const auto start = note.size();
+            const bool parsed = (conditions || variables.size() == 1) &&
+                fmpz_mpoly_set_str_pretty(guard.num(), condition.c_str(), names.data(), context.value) == 0;
+            if (variables.size() == 1 && parsed && degree(guard.num()) == 1) {
                 Univariate line;
                 univariate(line, guard.num());
                 fmpq_t intercept, slope;
@@ -342,6 +343,11 @@ class Algebra {
                 fmpq_clear(slope);
                 fmpq_clear(intercept);
             } else note += condition + " ≠ 0";
+            if (conditions) {
+                Rational quotient(context);
+                conditions->push_back({note.substr(start),
+                    !parsed || !fmpz_mpoly_divides(quotient.num(), denominator, guard.num(), context.value)});
+            }
         }
         return note;
     }
@@ -392,7 +398,7 @@ public:
         if (names.empty()) names.push_back("x");
     }
 
-    Result run(const std::vector<Expression> &arguments, Form form) {
+    Result run(const std::vector<Expression> &arguments, Form form, Form preferred, bool collectConditions) {
         std::vector<Rational> args;
         for (const auto &e : arguments) args.push_back(read(e));
         const auto &r = args[0];
@@ -420,6 +426,7 @@ public:
                 result.forms |= 1u << (int(Form::apart) - 9);
                 if (degree(r.num()) >= degree(r.den())) result.forms |= 1u << (int(Form::division) - 9);
             }
+            if (preferred != Form::automatic && (result.forms & (1u << (int(preferred) - 9)))) form = preferred;
             result.forms |= 1u << (int(form) - 9);
             result.form = form;
             if (form == Form::combined) result.display = ratio(print(r.num()), factored(r.den()));
@@ -439,7 +446,7 @@ public:
                 }
             }
         }
-        result.note = domain();
+        result.note = domain(r.den(), collectConditions ? &result.conditions : nullptr);
         if (result.display.size() + result.value.size() > 24000 || result.note.size() > 12000) tooLarge();
         result.restrictions.assign(guards.begin(), guards.end());
         return result;
@@ -447,9 +454,10 @@ public:
 };
 }
 
-Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form) {
+Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
+                Form preferred, bool collectConditions) {
     try {
-        return Algebra(variables).run(arguments, form);
+        return Algebra(variables).run(arguments, form, preferred, collectConditions);
     } catch (const UnsupportedExponent &) {
         Result result;
         if (form != Form::automatic && form != Form::factored && form != Form::expanded)

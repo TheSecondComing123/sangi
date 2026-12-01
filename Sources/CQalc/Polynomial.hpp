@@ -17,13 +17,20 @@ struct Expression {
     }
 };
 
+struct Condition {
+    std::string text;
+    bool vanished;
+};
+
 struct Result {
     std::string display, value, note, error, rootVariable;
     std::vector<std::string> restrictions;
+    std::vector<Condition> conditions;
     unsigned forms = 0;
     int realZeros = -1;
     Form form = Form::automatic;
 };
 
-Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form);
+Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
+                Form preferred = Form::automatic, bool collectConditions = false);
 }

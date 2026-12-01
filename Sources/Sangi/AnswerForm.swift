@@ -9,8 +9,24 @@ enum AnswerForm: Int, CaseIterable {
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
-    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code", "Base",
-                         "Combined", "Factored", "Expanded", "Partial fractions", "Division"][rawValue] }
+    var id: FormID {
+        [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
+         .combined, .factored, .expanded, .partialFractions, .longDivision][rawValue]
+    }
+
+    var title: String { id.label }
+
+    init?(idOrLegacyAlias name: String) {
+        switch name.lowercased() {
+        case "factors": self = .factors
+        case "factored": self = .factored
+        case "partialfractions", "partial fractions": self = .partialFractions
+        case "division": self = .division
+        case let key:
+            guard let id = FormID(rawValue: key), let form = Self.allCases.first(where: { $0.id == id }) else { return nil }
+            self = form
+        }
+    }
     var isCode: Bool { self == .latex || self == .code }
     var isPolynomial: Bool { rawValue >= Self.combined.rawValue }
 }
