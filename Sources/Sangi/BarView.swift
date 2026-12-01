@@ -200,6 +200,7 @@ struct BarView: View {
     private func answerOwnsRelation(_ shown: BarModel.Shown) -> Bool {
         if shown.summary != nil { return true }
         if case .solutions = shown.tree { return true }
+        if case .affineSolution(let names, _, _, _, _) = shown.tree { return !names.isEmpty }
         if case .solutionSet = shown.tree { return true }
         if case .interval = shown.tree { return true }
         if shown.form == .congruence || shown.form == .bezout { return true }

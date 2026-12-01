@@ -132,6 +132,12 @@ struct NormalTail {
     bool upper;
 };
 
+struct AffineSystem {
+    linear::AffineSolution solution;
+    std::vector<std::string> names;
+    bool complex = false;
+};
+
 enum class MatrixForm { none, rref, basis, residues, rank };
 
 static const char *matrixFormName(MatrixForm form) {
@@ -163,6 +169,7 @@ struct QalcValue {
     MatrixForm matrixForm = MatrixForm::none;
     size_t basisDimension = 0;
     bool spectrumEstimate = false;
+    std::shared_ptr<const AffineSystem> affine;
 };
 
 struct EvaluationEvidence {
@@ -183,6 +190,7 @@ struct EvaluationEvidence {
     bool authoredUncertainty = false;
     bool roundDecimal = false;
     bool roundedToZero = false;
+    bool affineSystem = false, augmentedRREF = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
     QalcFormID complexView = QALC_FORM_EXACT;
@@ -2574,7 +2582,7 @@ public:
 
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
-                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra };
+                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2616,6 +2624,8 @@ public:
         c->addFunction(new MathCommand("cross", crossProduct, 2));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
         c->addFunction(new MathCommand("sangiRoundNearest", nearest, 2));
+        c->addFunction(new MathCommand("linsolve", affineSystem, 2));
+        c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
         for (const char *name : {"together", "cancel", "apart", "zeros"})
             c->addFunction(new MathCommand(name, algebra, 1));
         for (const char *name : {"quotient", "remainder", "divrem"})
@@ -2625,6 +2635,10 @@ public:
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
         if (!runtimeFailure.message.empty()) return 0;
+        if (operation == affineSystem) {
+            runtimeFailure = {"Use linear solve as a whole-line command", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
         if (operation == nullspace || operation == eigenvalues)
             return calculateMatrix(*matrixOperation(this), result, args, eo);
         auto a = evaluated(args[0], eo);
@@ -2813,6 +2827,38 @@ static MathStructure nativeMatrix(const linear::Matrix &matrix) {
         result.addChild(cells);
     }
     return result;
+}
+
+static bool isExactRational(const MathStructure &m) {
+    return m.isNumber() && m.number().isRational() && !m.isApproximate();
+}
+
+static bool affineName(const std::string &name) {
+    return !name.empty() && name.size() <= 128 && !std::isdigit(static_cast<unsigned char>(name.front())) &&
+        std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 128 || std::isalnum(c) || c == '_'; });
+}
+
+static std::optional<linear::Matrix> exactMatrix(const MathStructure &m, size_t maxColumns) {
+    if (!m.isMatrix() || !m.rows() || !m.columns() || m.rows() > 32 || m.columns() > maxColumns) return {};
+    linear::Matrix matrix{m.rows(), m.columns(), {}};
+    matrix.entries.reserve(matrix.rows * matrix.columns);
+    for (size_t row = 0; row < matrix.rows; ++row)
+        for (size_t column = 0; column < matrix.columns; ++column) {
+            const auto &cell = m[row][column];
+            if (!isExactRational(cell)) return {};
+            matrix.entries.emplace_back(cell.number().internalRational());
+        }
+    return matrix;
+}
+
+static MathStructure affineValue(const AffineSystem &system) {
+    MathStructure value;
+    if (system.solution.directions.rows) value.setUndefined();
+    else {
+        value.clearVector();
+        for (const auto &entry : system.solution.particular) value.addChild(MathStructure(rationalNumber(entry)));
+    }
+    return value;
 }
 
 static bool exactQuadraticSpectrum(const std::vector<mpq_class> &coefficients, MathStructure &result) {
@@ -6031,6 +6077,12 @@ public:
     std::string write(const QalcValue &value) {
         if (value.polynomial) return {};
         std::ostringstream out;
+        if (value.affine) {
+            out << "affine " << value.affine->complex << ' ' << value.affine->names.size() << ' ';
+            for (const auto &name : value.affine->names) out << name << ' ';
+            if (!writeNode(out, nativeMatrix(value.affine->solution.echelon), 0) || out.tellp() > maxBytes) return {};
+            return out.str();
+        }
         if (!value.solutionVariable.empty()) {
             if (!atom(value.solutionVariable)) return {};
             if (value.solutionSet) out << (value.complexSet ? "solution-set-complex " : "solution-set ");
@@ -6063,6 +6115,26 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "affine") {
+            AffineSystem system;
+            size_t names;
+            if (!(in >> system.complex >> names) || names > 32) return {};
+            system.names.resize(names);
+            std::set<std::string> distinct;
+            for (auto &name : system.names)
+                if (!(in >> name) || !affineName(name) || !distinct.insert(name).second) return {};
+            MathStructure reduced;
+            if (!readNode(in, shared(), reduced, 0)) return {};
+            auto matrix = exactMatrix(reduced, 33);
+            if (!matrix || matrix->columns < 2 || (names && names != matrix->columns - 1)) return {};
+            system.solution = linear::affineFromEchelon(std::move(*matrix));
+            if (system.solution.status != linear::AffineSolution::Status::ok) return {};
+            in >> std::ws;
+            if (!in.eof()) return {};
+            value.exact = affineValue(system);
+            value.affine = std::make_shared<AffineSystem>(std::move(system));
+            return value;
+        }
         if (kind == "rref") value.matrixForm = MatrixForm::rref;
         else if (kind == "residues") value.matrixForm = MatrixForm::residues;
         else if (kind == "rank") value.matrixForm = MatrixForm::rank;
@@ -6920,6 +6992,289 @@ static std::string visibleDomain(const std::vector<polynomial::Condition> &condi
     return text.size() <= 180 ? text : "Original denominators must be nonzero";
 }
 
+static bool rationalFits(const mpq_class &q, size_t bits) {
+    return mpz_sizeinbase(mpq_numref(q.get_mpq_t()), 2) <= bits &&
+        mpz_sizeinbase(mpq_denref(q.get_mpq_t()), 2) <= bits;
+}
+
+// Read the authored operators before simplification can erase a variable divisor
+// or turn a nonlinear equation into a claim about all points.
+class AffineReader {
+    using Row = std::vector<mpq_class>;
+    const QalcRequest &request;
+    const std::vector<std::string> &names;
+    const EvaluationOptions &options;
+    unsigned nodes = 0;
+
+    static bool constant(const Row &row) {
+        return std::all_of(row.begin(), row.end() - 1, [](const auto &q) { return q == 0; });
+    }
+
+    Row scalar(const mpq_class &number) const {
+        Row result(names.size() + 1);
+        result.back() = number;
+        return result;
+    }
+
+    bool bounded(const Row &row) {
+        if (std::all_of(row.begin(), row.end(), [](const auto &q) { return rationalFits(q, 4096); })) return true;
+        failure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+
+public:
+    RuntimeFailure failure = {"System needs affine equations with exact rational coefficients", QALC_STATUS_UNSUPPORTED};
+
+    AffineReader(const QalcRequest &request, const std::vector<std::string> &names, const EvaluationOptions &options)
+        : request(request), names(names), options(options) {}
+
+    std::optional<Row> read(const MathStructure &m, unsigned depth = 0) {
+        if (CALCULATOR->aborted()) return {};
+        if (++nodes > 8192 || depth > 48) {
+            failure = {"Equations grow beyond the calculation limit", QALC_STATUS_SIZE_LIMIT};
+            return {};
+        }
+        if (isExactRational(m)) {
+            auto result = scalar(mpq_class(m.number().internalRational()));
+            return bounded(result) ? std::optional(std::move(result)) : std::nullopt;
+        }
+        const auto name = symbolName(m);
+        if (m.isSymbolic() || (m.isVariable() && !m.variable()->isKnown())) {
+            const auto index = std::find(names.begin(), names.end(), name);
+            if (index == names.end()) return {};
+            auto result = scalar(0);
+            result[index - names.begin()] = 1;
+            return result;
+        }
+        if (m.isVariable()) {
+            for (const auto &[alias, value] : request.bindings)
+                if (name == alias && isExactRational(value->exact)) return read(value->exact, depth + 1);
+            return {};
+        }
+        if (m.isAddition() || m.isMultiplication()) {
+            auto result = scalar(m.isAddition() ? 0 : 1);
+            for (size_t i = 0; i < m.size(); ++i) {
+                auto next = read(m[i], depth + 1);
+                if (!next) return {};
+                if (m.isAddition()) {
+                    for (size_t column = 0; column < result.size(); ++column) result[column] += (*next)[column];
+                } else {
+                    if (!constant(*next)) {
+                        if (!constant(result)) return {};
+                        result.swap(*next);
+                    }
+                    for (auto &q : result) q *= next->back();
+                }
+                if (!bounded(result)) return {};
+            }
+            return result;
+        }
+        if ((m.isDivision() || m.isPower()) && m.size() == 2 ||
+            (m.isNegate() || m.isInverse()) && m.size() == 1) {
+            auto base = m.isInverse() ? std::optional(scalar(1)) : read(m[0], depth + 1);
+            if (!base) return {};
+            if (m.isNegate()) {
+                for (auto &q : *base) q = -q;
+                return base;
+            }
+            auto operand = read(m[m.isInverse() ? 0 : 1], depth + 1);
+            if (!operand || !constant(*operand)) return {};
+            const auto &q = operand->back();
+            if (!m.isPower()) {
+                if (q == 0) { failure = {"Undefined", QALC_STATUS_UNDEFINED}; return {}; }
+                for (auto &cell : *base) cell /= q;
+                return bounded(*base) ? std::move(base) : std::nullopt;
+            }
+            if (q == 1) return base;
+            if (!constant(*base)) return {};
+            if (base->back() == 0 && q <= 0) { failure = {"Undefined", QALC_STATUS_UNDEFINED}; return {}; }
+            if (q >= -4096 && q <= 4096 && q.get_den() <= 4096) {
+                const auto magnitude = std::ceil(std::abs(q.get_d()));
+                const auto &number = base->back();
+                if (magnitude * std::max(mpz_sizeinbase(mpq_numref(number.get_mpq_t()), 2) - 1,
+                                         mpz_sizeinbase(mpq_denref(number.get_mpq_t()), 2) - 1) <= 4096) {
+                    MathStructure power(rationalNumber(number));
+                    power.raise(MathStructure(rationalNumber(q)));
+                    const auto result = evaluated(power, options);
+                    if (result.isUndefined()) failure = {"Undefined", QALC_STATUS_UNDEFINED};
+                    if (isExactRational(result)) return read(result, depth + 1);
+                    return {};
+                }
+            }
+            failure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+            return {};
+        }
+        if (m.isFunction() && m.function()->id() == FUNCTION_ID_SQRT && m.size() == 1) {
+            auto radicand = read(m[0], depth + 1);
+            if (!radicand || !constant(*radicand)) return {};
+            Number root = rationalNumber(radicand->back());
+            if (root.isNegative() || !root.sqrt() || !root.isRational() || root.isApproximate()) return {};
+            return scalar(mpq_class(root.internalRational()));
+        }
+        return {};
+    }
+};
+
+static bool authoredVector(const MathStructure &m) {
+    return m.isVector() || isCall(m, FUNCTION_ID_VECTOR);
+}
+
+static bool undefinedAffineLiteral(const MathStructure &m, const EvaluationOptions &options) {
+    if (!authoredVector(m)) return simpleConstant(m) && indeterminate(m, options, true);
+    for (size_t i = 0; i < m.size(); ++i)
+        if (undefinedAffineLiteral(m[i], options)) return true;
+    return false;
+}
+
+static RuntimeFailure readAffineInputs(const MathStructure &call, bool equations, CalculatorSession &session,
+                                       EvaluationOptions options, AffineSystem &system, linear::Matrix &a,
+                                       std::vector<mpq_class> &b) {
+    options.approximation = APPROXIMATION_EXACT;
+    if (equations) {
+        if (call.size() != 3 || !authoredVector(call[0]) || !authoredVector(call[1]) ||
+            !call[0].size() || !call[1].size() || !(call[2].isZero() || call[2].isOne()))
+            return {"Use solve([equations], [distinct variables])"};
+        a.rows = call[0].size();
+        a.columns = call[1].size();
+        if (a.rows > 32 || a.columns > 32) return {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+        system.complex = call[2].isOne();
+        std::set<std::string> distinct;
+        for (size_t column = 0; column < a.columns; ++column) {
+            auto name = symbolName(call[1][column]);
+            if (!affineName(name) || !distinct.insert(name).second)
+                return {"Use solve([equations], [distinct variables])"};
+            system.names.push_back(std::move(name));
+        }
+        AffineReader reader(session.owner(), system.names, options);
+        for (size_t row = 0; row < a.rows; ++row) {
+            const auto &equation = call[0][row];
+            if (!equation.isComparison() || equation.comparisonType() != COMPARISON_EQUALS || equation.size() != 2)
+                return {"Use solve([equations], [distinct variables])"};
+            const auto left = reader.read(equation[0]), right = reader.read(equation[1]);
+            if (!left || !right) return reader.failure;
+            for (size_t column = 0; column < a.columns; ++column)
+                a.entries.emplace_back((*left)[column] - (*right)[column]);
+            b.emplace_back(right->back() - left->back());
+        }
+    } else {
+        if (call.size() != 2) return {"linsolve needs a matrix and a right-hand side vector"};
+        auto left = call[0], right = call[1];
+        if (undefinedAffineLiteral(left, options) || undefinedAffineLiteral(right, options))
+            return {"Undefined", QALC_STATUS_UNDEFINED};
+        resolveMatrixCalls(left, session, options);
+        resolveMatrixCalls(right, session, options);
+        if (!session.running() || !runtimeFailure.message.empty()) return {};
+        left.eval(options);
+        right.eval(options);
+        if (!session.running() || !runtimeFailure.message.empty()) return {};
+        if (vectorOperand(left)) left = matrixRow(left);
+        if (!left.isMatrix() || !left.rows() || !left.columns()) return {"Expected a rectangular matrix"};
+        if (left.rows() > 32 || left.columns() > 32) return {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+        const bool column = right.isMatrix() && right.columns() == 1;
+        if ((!column && !vectorOperand(right)) || (column ? right.rows() : right.size()) != left.rows())
+            return {"Right-hand side needs one entry per matrix row"};
+        auto matrix = exactMatrix(left, 32);
+        if (!matrix) return {"linsolve needs exact rational entries", QALC_STATUS_UNSUPPORTED};
+        a = std::move(*matrix);
+        for (size_t row = 0; row < a.rows; ++row) {
+            const auto &cell = column ? right[row][0] : right[row];
+            if (!isExactRational(cell)) return {"linsolve needs exact rational entries", QALC_STATUS_UNSUPPORTED};
+            b.emplace_back(cell.number().internalRational());
+        }
+    }
+    const auto fits = [](const mpq_class &q) { return rationalFits(q, 512); };
+    return std::all_of(a.entries.begin(), a.entries.end(), fits) && std::all_of(b.begin(), b.end(), fits)
+        ? RuntimeFailure{} : RuntimeFailure{matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+}
+
+static std::string affineNumeral(const mpq_class &q) {
+    auto text = q.get_str();
+    if (const auto slash = text.find('/'); slash != std::string::npos) text.replace(slash, 1, " ∕ ");
+    if (text.front() == '-') text.replace(0, 1, "−");
+    return text;
+}
+
+static void writeAffineNames(std::string &json, const std::vector<std::string> &names) {
+    json += '[';
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i) json += ',';
+        quote(json, names[i]);
+    }
+    json += ']';
+}
+
+static std::string renderAffine(const AffineSystem &system, bool augmented, std::string &json, std::string &note) {
+    const auto &solution = system.solution;
+    if (augmented) {
+        json = "[\"augmented-rref\",";
+        writeAffineNames(json, system.names);
+        auto text = std::string("[");
+        const auto &matrix = solution.echelon;
+        for (size_t row = 0; row < matrix.rows; ++row) {
+            if (row) text += "; ";
+            json += ",[\"[\"";
+            for (size_t column = 0; column < matrix.columns; ++column) {
+                if (column) text += column + 1 == matrix.columns ? " | " : "  ";
+                const auto cell = affineNumeral(matrix.entries[row * matrix.columns + column]);
+                text += cell;
+                json += ",[\"n\",";
+                quote(json, cell);
+                json += ']';
+            }
+            json += ']';
+        }
+        json += ']';
+        return text + ']';
+    }
+    const auto free = solution.directions.rows;
+    std::vector<std::string> parameters;
+    size_t index = 1;
+    while (parameters.size() < free) {
+        const auto candidate = free == 1 && index == 1 ? std::string("t") : "t" + std::to_string(index - (free == 1));
+        ++index;
+        if (std::find(system.names.begin(), system.names.end(), candidate) == system.names.end())
+            parameters.push_back(candidate);
+    }
+    json = "[\"affine-solution\",";
+    writeAffineNames(json, system.names);
+    json += ',';
+    writeAffineNames(json, parameters);
+    json += system.complex ? ",true" : ",false";
+    auto text = std::string();
+    if (free && !system.names.empty()) {
+        text += '(';
+        for (size_t column = 0; column < system.names.size(); ++column) {
+            if (column) text += ", ";
+            text += system.names[column];
+        }
+        text += ") = ";
+    }
+    const auto append = [&](auto first, bool assignments) {
+        if (!assignments) text += '[';
+        json += ",[\"[\"";
+        for (size_t column = 0; column < solution.particular.size(); ++column) {
+            if (column) text += ", ";
+            if (assignments) text += system.names[column] + " = ";
+            const auto cell = affineNumeral(first[column]);
+            text += cell;
+            json += ",[\"n\",";
+            quote(json, cell);
+            json += ']';
+        }
+        json += ']';
+        if (!assignments) text += ']';
+    };
+    append(solution.particular.begin(), !free && !system.names.empty());
+    for (size_t row = 0; row < free; ++row) {
+        text += " + " + parameters[row];
+        append(solution.directions.entries.begin() + row * solution.directions.columns, false);
+    }
+    if (free == 1) note = parameters[0] + (system.complex ? " ∈ ℂ" : " ∈ ℝ");
+    else if (free) note = system.complex ? "Parameters are complex" : "Parameters are real";
+    json += ']';
+    return text;
+}
+
 static char *evaluate(Calculator *c, CalculatorSession &session, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous, EvaluationEvidence *evidence) {
@@ -7008,7 +7363,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (end == std::string::npos) break;
             start = end + 1;
         } while (start < from.size());
-    } else c->parse(&parsed, from, eo.parse_options);
+    } else {
+        auto syntax = eo.parse_options;
+        syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0;
+        c->parse(&parsed, from, syntax);
+    }
+    const bool affineEquationCall = parsed.isFunction() && parsed.function() == c->getActiveFunction("sangiAffine");
+    const bool linearSolveCall = parsed.isFunction() && parsed.function() == c->getActiveFunction("linsolve");
+    const QalcValue *retainedAffine = formatOnly && request.formatted->affine ? request.formatted : nullptr;
+    if (!formatOnly && to.empty() && !request.approximateInput && parsed.isVariable() && parsed.variable()->isKnown()) {
+        for (const auto &[name, value] : request.bindings)
+            if (value->affine && parsed.variable()->referenceName() == name) retainedAffine = value;
+    }
+    if (evidence && (affineEquationCall || linearSolveCall || retainedAffine)) {
+        evidence->kind = "solutions";
+        evidence->affineSystem = true;
+    }
     std::vector<MathStructure> rangeIndices;
     const bool prunedRanges = !request.formatted &&
         (parsed.containsFunction(c->getFunctionById(FUNCTION_ID_SUM)) ||
@@ -7042,6 +7412,89 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
         *flags = 0;
         return nullptr;
+    }
+    if (affineEquationCall || linearSolveCall || retainedAffine) {
+        std::shared_ptr<const AffineSystem> retained;
+        if (retainedAffine) {
+            retained = retainedAffine->affine;
+            c->endTemporaryStopMessages(false);
+            request.conditions = retainedAffine->conditions;
+        } else {
+            if (!to.empty() || request.approximateInput) {
+                c->endTemporaryStopMessages(false);
+                return fail("Linear solve needs exact rational coefficients and no unit conversion", QALC_STATUS_UNSUPPORTED);
+            }
+            RetainedDomain domain(c, request, eo, false, true);
+            domain.read(parsed, request.conditions);
+            AffineSystem system;
+            system.complex = complex_roots;
+            linear::Matrix a;
+            std::vector<mpq_class> b;
+            RuntimeFailure failure;
+            if (domain.violated) failure = {"Undefined", QALC_STATUS_UNDEFINED};
+            else if (domain.tooLarge) failure = {"Too many conditions", QALC_STATUS_SIZE_LIMIT};
+            else if (domain.invalidPaste) failure = {"Invalid condition"};
+            else if (!request.conditions.empty())
+                failure = {"Linear solve needs exact coefficients without domain restrictions", QALC_STATUS_UNSUPPORTED};
+            std::vector<CalculatorMessage> messages;
+            c->endTemporaryStopMessages(false, &messages);
+            if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
+            if (!failure.message.empty()) return fail(failure.message, failure.status);
+            for (auto &issue : messages)
+                if (issue.type() == MESSAGE_ERROR || issue.type() == MESSAGE_WARNING) return fail(issue.message());
+            failure = readAffineInputs(parsed, affineEquationCall, session, eo, system, a, b);
+            if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
+            if (!failure.message.empty()) return fail(failure.message, failure.status);
+            for (auto *issue = c->message(); issue; issue = c->nextMessage())
+                if (issue->type() == MESSAGE_ERROR || issue->type() == MESSAGE_WARNING) return fail(issue->message());
+            if (linear::liftedBits(a, &b) > 32'800)
+                return fail("Matrix coefficients grow beyond the calculation limit", QALC_STATUS_SIZE_LIMIT);
+
+            const auto small = [](const mpq_class &q) { return rationalFits(q, 16); };
+            const bool inlineWork = !request.hold && a.rows * (a.columns + 1) <= 16 &&
+                std::all_of(a.entries.begin(), a.entries.end(), small) && std::all_of(b.begin(), b.end(), small);
+            auto compute = [a = std::move(a), b = std::move(b)] { return linear::solveAffine(a, b); };
+            if (inlineWork) system.solution = compute();
+            else {
+                const auto job = FlintJob<linear::AffineSolution>::start(std::move(compute), &session);
+                if (!job) return session.running() ? fail("Busy with an earlier calculation", QALC_STATUS_BUSY) : nullptr;
+                auto solution = job->wait(session, request.deadline);
+                if (!solution) return nullptr;
+                system.solution = std::move(*solution);
+            }
+            if (!session.running()) return nullptr;
+            switch (system.solution.status) {
+                case linear::AffineSolution::Status::ok: break;
+                case linear::AffineSolution::Status::inconsistent:
+                    return fail("No solutions (inconsistent system)", QALC_STATUS_OK, "proved-empty");
+                case linear::AffineSolution::Status::tooLarge:
+                    return fail("System exceeds the exact matrix calculation or display limit", QALC_STATUS_SIZE_LIMIT);
+                case linear::AffineSolution::Status::invalidEchelon:
+                    return fail("Couldn't verify the reduced system", QALC_STATUS_UNSUPPORTED);
+            }
+            retained = std::make_shared<AffineSystem>(std::move(system));
+        }
+        std::string json, annotation;
+        auto answer = renderAffine(*retained, evidence && evidence->augmentedRREF, json, annotation);
+        if (answer.size() > 20'000) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        // Both forms are promised on the result. Check the family size even when
+        // another caller requests the augmented view first.
+        if (!formatOnly && evidence && evidence->augmentedRREF) {
+            std::string unusedTree, unusedNote;
+            if (renderAffine(*retained, false, unusedTree, unusedNote).size() > 20'000)
+                return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        }
+        if (!session.running()) return nullptr;
+        if (tree) *tree = strdup(json.c_str());
+        if (note && !annotation.empty()) *note = strdup(annotation.c_str());
+        *flags = 0;
+        if (evidence) evidence->coverage = "complete";
+        if (value && !formatOnly) {
+            *value = new QalcValue{affineValue(*retained)};
+            (*value)->affine = std::move(retained);
+            (*value)->conditions = request.conditions;
+        }
+        return strdup(answer.c_str());
     }
     if (validate_xor && units.find(" xor ") != std::string::npos && invalidXOR(c->parse(units, eo.parse_options), eo)) {
         c->endTemporaryStopMessages(false);
@@ -8954,6 +9407,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_EXPANDED: evidence.preferred = PolynomialForm::expanded; break;
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
         case QALC_FORM_LONG_DIVISION: evidence.preferred = PolynomialForm::division; break;
+        case QALC_FORM_AUGMENTED_RREF: evidence.augmentedRREF = true; break;
     }
     if (options.mode & QALC_MODE_FACTOR) form |= 16;
     if (options.mode & QALC_MODE_EXPAND) form |= 32;
@@ -9042,6 +9496,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         : retained && retained->exact.isApproximate() ? "rounded" : "exact";
     std::string json = "{\"kind\":";
     quote(json, kind);
+    if (evidence.affineSystem) json += ",\"affineSystem\":true";
     if (const auto *form = matrixFormName(matrixForm)) {
         json += ",\"matrixForm\":";
         quote(json, form);

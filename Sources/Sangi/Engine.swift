@@ -72,6 +72,7 @@ struct Answer: Sendable {
     var solveAlternatives: [String] { native?.solveAlternatives ?? [] }
 
     var partialSolve: Bool { native?.kind == .solutions && native?.coverage == .partial }
+    var isAffineSystem: Bool { native?.affineSystem == true }
 
     var spokenSolveAlternatives: [String] {
         solveAlternatives.map {
@@ -205,6 +206,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let roundedToZero: Bool
     let note: String?
     let matrixForm: String?
+    let affineSystem: Bool?
     let integerForm: FormID?
     let bezoutOperands: [String]?
 }
@@ -318,8 +320,15 @@ final class Engine: Sendable {
         if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
             return await format(FormRequest(.factored), value: value, math: math)
         }
+        if answer.isAffineSystem, answer.authoredForm == .latex, let latex = answer.tree?.latex {
+            var shown = answer
+            shown.text = latex
+            return shown
+        }
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
-            answer.authoredForm.flatMap { $0.isNumberView || $0.id.isComplexView ? FormRequest($0.id) : nil }
+            answer.authoredForm.flatMap {
+                $0.isNumberView || $0.id.isComplexView || $0 == .augmentedRREF && answer.isAffineSystem ? FormRequest($0.id) : nil
+            }
         guard !answer.isError, !answer.stopped, let value = answer.value,
               let request = explicit ?? Resolver.defaultSelection(for: answer).formatRequest else { return answer }
         let shown = await formatAutomatic(request, value: value, math: math)

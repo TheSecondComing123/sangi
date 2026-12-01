@@ -1151,7 +1151,7 @@ final class BarModel {
         let estimate = if precisionSpeech == nil, source != nil, let note = baseNote,
                           note.hasPrefix("estimated error < ") { Self.speakNote(note) } else { nil as String? }
         let hasSlot = (!forms.isEmpty || !moreForms.isEmpty) && pendingConversionSource == nil || slotCondition != nil
-        let slotNote = if hasSlot, precisionSpeech == nil, shownForm != .code || slotCondition == nil,
+        let slotNote = if hasSlot, source?.isAffineSystem != true, precisionSpeech == nil, shownForm != .code || slotCondition == nil,
                           let baseNote, baseNote != slotCondition, estimate == nil, scope == nil, parameter == nil, partial == nil {
             spokenNormalTail ?? Self.speakNote(baseNote)
         } else { nil as String? }
@@ -1189,6 +1189,7 @@ final class BarModel {
             return notes.isEmpty ? nil : notes.joined(separator: "  ·  ")
         }
         if let tail { return tail }
+        if shownForm == .augmentedRREF { return nil }
         if exact?.isPolynomial == true { return lastGood?.answer.conditionText }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
             return MathView.grouped(lastGood?.answer.note ?? note)
@@ -1499,7 +1500,9 @@ final class BarModel {
                 return await say(.info(AttributedString(message)))
             }
             var next = exact.isUndefinedComparison ? nil
-                : exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
+                : exact.message.flatMap {
+                    Status.from($0, isError: exact.isError || exact.isAffineSystem && exact.text.isEmpty, input: typed)
+                }
             var diagnostic = exact.diagnostic
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
                 diagnostic = annotation.diagnostic(in: typed)
@@ -1596,11 +1599,12 @@ final class BarModel {
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
+                selected == .augmentedRREF ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
             let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
-            case .exact, .fraction, .rectangular, .rref, .basis, .residues: break
+            case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break

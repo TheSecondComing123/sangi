@@ -30,6 +30,7 @@ struct InputDiagnostic: Equatable, Sendable {
         if message == "No supported rewrite found" { return "no-supported-rewrite" }
         if message == "Write sum(f, k=a..b)" || message == "Write product(f, k=a..b)" { return "binder-ambiguous" }
         if message == "Choose the variable of integration" { return "integral-variable" }
+        if message == "Matrix size limit is 32×32" { return "size-limit" }
         if message.hasPrefix("A temperature difference converts to ") { return "delta-target" }
         return nil
     }
@@ -82,7 +83,7 @@ struct InputDiagnostic: Equatable, Sendable {
         let source = Reading.trimmed(input[body.lowerBound..<(cuts.first?.lowerBound ?? body.upperBound)])
         let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         if let definition = source.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^()]*\)\s*=(?!=)/),
-           arity(String(definition.1)) == nil {
+           arity(String(definition.1)) == nil, Reading.systemEquations(source) == nil {
             return issue("Can't define functions yet", in: input, on: definition.1.indicesRange)
         }
         if let first = tokens.first, first.0 == "=" {

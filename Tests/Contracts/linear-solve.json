@@ -1,0 +1,254 @@
+[
+  {
+    "id": "affine-unique",
+    "source": "2x+y=5, x-y=1",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "solutions",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": "x = 2, y = 1",
+      "copy": "x = 2, y = 1",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "affine-order",
+    "source": "solve([2x+y=5,x-y=1],[y,x])",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "solutions",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": "y = 1, x = 2",
+      "copy": "y = 1, x = 2",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "linear-family",
+    "source": "linsolve([1,2;2,4],[3,6])",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "solutions",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": "[3, 0] + t[−2, 1]",
+      "copy": "[3, 0] + t[-2, 1]  (t ∈ ℝ)",
+      "slot": "t ∈ ℝ",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "linear-inconsistent",
+    "source": "linsolve([1,2;2,4],[3,7])",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "proved-empty",
+        "code": "proved-empty",
+        "message": "No solutions (inconsistent system)",
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "linear-unique",
+    "source": "linsolve([1,0;0,1],[5,7])",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "solutions",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": "[5, 7]",
+      "copy": "[5, 7]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "nonlinear-reject",
+    "source": "x^2+y=1, x-y=0",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "unsupported",
+        "message": "System needs affine equations with exact rational coefficients",
+        "action": null
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "affine-augmented",
+    "source": "solve([2x+y=5,x-y=1],[y,x])",
+    "request": {
+      "form": "augmented-rref"
+    },
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "augmented-rref",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": "augmented-rref",
+      "selectedBy": "explicit",
+      "answer": "[1  0 | 1; 0  1 | 2]",
+      "copy": "[y, x | b] = [1, 0 | 1; 0, 1 | 2]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "affine-fraction-latex",
+    "source": "x+y=1,x-y=0",
+    "request": {
+      "form": "latex"
+    },
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "latex",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": "latex",
+      "selectedBy": "explicit",
+      "answer": "x = \\frac{1}{2}, y = \\frac{1}{2}",
+      "copy": "x = \\frac{1}{2}, y = \\frac{1}{2}",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  }
+]

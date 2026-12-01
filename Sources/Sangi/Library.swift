@@ -122,6 +122,7 @@ struct LibraryEntry: Sendable {
         .init("ctz n width", "count trailing zero bits", "ctz(12, 8)"),
         .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])", aliases: ["rk"]),
         .init("nullspace matrix", "basis vectors as rows", "nullspace([1, 2; 2, 4])", aliases: ["null", "kernel"], previewForm: .basis),
+        .init("linsolve matrix rhs", "solve an exact linear system", "linsolve([1,2;2,4],[3,6])", previewForm: .solutions),
         .init("eig matrix", "eigenvalues with multiplicity", "eig([1, 2; 3, 4])", aliases: ["eigvals", "eigenvalues"]),
         .init("dot a b", "sum of component products", "dot([1,2],[3,4])"),
         .init("cross a b", "cross product of two 3D vectors", "cross([1,0,0],[0,1,0])"),

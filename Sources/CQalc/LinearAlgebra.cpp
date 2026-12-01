@@ -78,11 +78,16 @@ Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const
 
 } // namespace
 
-std::size_t liftedBits(const Matrix &matrix) {
+std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs) {
     std::size_t total = 0;
     for (std::size_t row = 0; row < matrix.rows; ++row) {
         mpz_class denominator = 1;
         std::size_t numeratorBits = 0;
+        if (rhs) {
+            const auto &value = (*rhs)[row];
+            denominator = value.get_den();
+            numeratorBits = mpz_sizeinbase(mpq_numref(value.get_mpq_t()), 2);
+        }
         for (std::size_t column = 0; column < matrix.columns; ++column) {
             const auto value = matrix.entries[row * matrix.columns + column].get_mpq_t();
             mpz_lcm(denominator.get_mpz_t(), denominator.get_mpz_t(), mpq_denref(value));
@@ -172,6 +177,61 @@ Result compute(Operation operation, const Matrix &matrix, const mpz_class &modul
     }
     }
     return result;
+}
+
+AffineSolution affineFromEchelon(Matrix echelon) {
+    using Status = AffineSolution::Status;
+    const auto columns = echelon.columns;
+    if (!echelon.rows || columns < 2 || echelon.entries.size() != echelon.rows * columns)
+        return {Status::invalidEchelon};
+    const auto variables = columns - 1;
+    std::vector<std::size_t> pivotRows(variables, echelon.rows);
+    std::size_t nextPivot = 0;
+    bool sawZeroRow = false, inconsistent = false;
+    for (std::size_t row = 0; row < echelon.rows; ++row) {
+        const auto start = echelon.entries.begin() + row * columns;
+        const auto pivot = std::find_if(start, start + columns, [](const auto &q) { return q != 0; });
+        if (pivot == start + columns) { sawZeroRow = true; continue; }
+        const auto column = static_cast<std::size_t>(pivot - start);
+        if (sawZeroRow || column < nextPivot || *pivot != 1) return {Status::invalidEchelon};
+        for (std::size_t r = 0; r < echelon.rows; ++r)
+            if (r != row && echelon.entries[r * columns + column] != 0) return {Status::invalidEchelon};
+        nextPivot = column + 1;
+        if (column == variables) inconsistent = true;
+        else pivotRows[column] = row;
+    }
+    if (inconsistent) return {Status::inconsistent};
+
+    AffineSolution result;
+    result.particular.resize(variables);
+    result.directions.columns = variables;
+    for (std::size_t column = 0; column < variables; ++column)
+        if (pivotRows[column] != echelon.rows)
+            result.particular[column] = echelon.entries[pivotRows[column] * columns + variables];
+    for (std::size_t free = 0; free < variables; ++free) {
+        if (pivotRows[free] != echelon.rows) continue;
+        ++result.directions.rows;
+        for (std::size_t column = 0; column < variables; ++column) {
+            if (pivotRows[column] != echelon.rows)
+                result.directions.entries.emplace_back(-echelon.entries[pivotRows[column] * columns + free]);
+            else result.directions.entries.emplace_back(column == free ? 1 : 0);
+        }
+    }
+    result.echelon = std::move(echelon);
+    return result;
+}
+
+AffineSolution solveAffine(const Matrix &a, const std::vector<mpq_class> &b) {
+    Matrix augmented{a.rows, a.columns + 1, {}};
+    augmented.entries.reserve(augmented.rows * augmented.columns);
+    for (std::size_t row = 0; row < a.rows; ++row) {
+        const auto start = a.entries.begin() + row * a.columns;
+        augmented.entries.insert(augmented.entries.end(), start, start + a.columns);
+        augmented.entries.push_back(b[row]);
+    }
+    auto reduced = compute(Operation::rref, augmented, {});
+    if (reduced.status != Result::Status::ok) return {AffineSolution::Status::tooLarge};
+    return affineFromEchelon(std::move(reduced.matrix));
 }
 
 } // namespace linear

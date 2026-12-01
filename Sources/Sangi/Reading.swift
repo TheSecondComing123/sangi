@@ -603,9 +603,19 @@ struct Reading: Equatable {
                 && context(match.range.lowerBound) != "["
         }
         let mixedRanges = mixed.map(\.range)
+        let equationCommas: [String.Index]
+        if let equations = systemEquations(source[...]) {
+            equationCommas = zip(equations, equations.dropFirst()).compactMap {
+                source[$0.endIndex..<$1.startIndex].firstIndex(of: ",")
+            }
+        } else { equationCommas = [] }
         let editable = source.matches(of: /(?:\b\d+(?:(?:[.,_] *| +)\d+)+|\.\d+(?:[.]\d+)+)/).flatMap { m in
             guard startsNumber(m.range.lowerBound, in: source), !overlaps(m.range, in: protected) else {
                 return [Regex<Substring>.Match]()
+            }
+            if equationCommas.contains(where: m.range.contains) {
+                return m.0.matches(of: /\d+(?:[._]\d+| +\d+)*/)
+                    .filter { !overlaps($0.range, in: mixedRanges) }
             }
             let groups = switch context(m.range.lowerBound) {
             case "[": m.0.matches(of: /\d+(?:[._]\d+)+/)
@@ -839,7 +849,7 @@ struct Reading: Equatable {
             }
         }
         let authoredRelations = Relations(s)
-        if authoredRelations.equalities.count > 1 {
+        if authoredRelations.equalities.count > 1, Self.systemEquations(s[...]) == nil {
             diagnostic = .issue("Use == to compare", in: s, on: authoredRelations.equalities[1])
                 .offset(by: body.startIndex.utf16Offset(in: typed))
             return
@@ -1128,7 +1138,8 @@ struct Reading: Equatable {
             s = "isqrt(\(command.1))"
         } else if let command = s.wholeMatch(of: Words.nthPrimePhrase) {
             s = "nthprime(\(command.1))"
-        } else if let command = Words.leadingVerb(in: s), let rest = Self.verb(after: command.endIndex, in: s) {
+        } else if s.prefixMatch(of: /^solve\s*\(\s*\[/.ignoresCase()) == nil,
+                  let command = Words.leadingVerb(in: s), let rest = Self.verb(after: command.endIndex, in: s) {
             let name = Words.spelling(command)
             s = rest
             if s.prefixMatch(of: /of\s+/.ignoresCase()) != nil { s = String(s.dropFirst(2).drop(while: \.isWhitespace)) }
@@ -1240,7 +1251,33 @@ struct Reading: Equatable {
         if let nativeView, !formConflict { s += " to " + nativeView }
         factor = form == .factors || (factor && form == nil && !expand)
         let domain: SolveDomain = complex ? .complex : .real
-        if let call = s.wholeMatch(of: /solve\s*(\(.*\))/.ignoresCase()),
+        if let system = Self.affineSystem(in: s) {
+            if system.variables == nil, system.equations.last.map(Self.isSystemDraft) == true {
+                unfinished = true
+                return
+            }
+            let localNames = system.variables?.compactMap(Self.bareSymbol)
+                ?? Self.orderedFreeSymbols(in: system.equations.joined(separator: ","), variables: variables,
+                                          isFunction: isFunction, valueKind: valueKind)
+            guard !system.equations.isEmpty,
+                  system.equations.allSatisfy({ Self.isSystemEquation($0) }),
+                  !localNames.isEmpty, localNames.count == Set(localNames).count,
+                  system.variables.map({ $0.count == localNames.count }) ?? true else {
+                diagnostic = .issue("Use solve([equations], [distinct variables])", in: typed)
+                return
+            }
+            guard system.equations.count <= 32, localNames.count <= 32 else {
+                diagnostic = .issue("Matrix size limit is 32×32", in: typed)
+                return
+            }
+            intent = .solve(target: nil, domain: domain)
+            let equations = system.equations.map { "(\($0))" }.joined(separator: ",")
+            // Quoted declarations preserve the order and spelling independently of the calculator's units.
+            let declarations = localNames.map { "\"\($0)\"" }.joined(separator: ",")
+            s = "sangiAffine([\(equations)],[\(declarations)],\(domain == .complex ? 1 : 0))"
+        } else if s.prefixMatch(of: /^linsolve\s*\(/.ignoresCase()) != nil {
+            intent = .solve(target: nil, domain: domain)
+        } else if let call = s.wholeMatch(of: /solve\s*(\(.*\))/.ignoresCase()),
            Self.closing(call.1) == s.index(before: s.endIndex) {
             let arguments = Self.split(call.1.dropFirst().dropLast(), on: ",")
             if let body = arguments.first, Relations(String(body)).equalities.count > 1 {
@@ -1709,6 +1746,71 @@ struct Reading: Equatable {
         } && name.map(String.init).contains(where: includesBinder)
     }
 
+    private static func isSystemEquation(_ equation: Substring) -> Bool {
+        let relations = Relations(String(equation))
+        return relations.equalities.count == 1 && !relations.compares && relations.target == nil
+            && split(equation, on: "=").allSatisfy { !$0.isEmpty }
+    }
+
+    private static func isSystemDraft(_ last: Substring) -> Bool {
+        if last.isEmpty { return true }
+        let source = String(last)
+        let relations = Relations(source)
+        return !relations.compares && relations.equalities.count == 1
+            && relations.equalities[0].upperBound == source.endIndex
+    }
+
+    static func systemEquations(_ source: Substring) -> [Substring]? {
+        guard source.contains(","), source.contains("=") else { return nil }
+        let parts = split(source, on: ",")
+        // Include a trailing draft when checking for chained comparisons.
+        // The line-level reader excludes calculus binder equalities.
+        return parts.count > 1 && (parts.last?.isEmpty == true || Relations(String(source)).equalities.count > 1)
+            && parts.dropLast().allSatisfy(isSystemEquation)
+            && parts.last.map({ isSystemEquation($0) || isSystemDraft($0) }) == true ? parts : nil
+    }
+
+    private static func affineSystem(in source: String)
+        -> (equations: [Substring], variables: [Substring]?)? {
+        if let call = source.prefixMatch(of: /^solve\s*\(/.ignoresCase()),
+           let end = closing(source[source.index(before: call.range.upperBound)...]), end == source.indices.last {
+            let args = split(source[call.range.upperBound..<end], on: ",")
+            guard let equations = args.first, equations.first == "[", equations.last == "]" else { return nil }
+            if args.count == 1 { return (split(equations.dropFirst().dropLast(), on: ","), nil) }
+            guard args.count == 2, args[1].first == "[", args[1].last == "]" else { return ([], []) }
+            return (split(equations.dropFirst().dropLast(), on: ","), split(args[1].dropFirst().dropLast(), on: ","))
+        }
+        guard let equations = systemEquations(source[...]) else { return nil }
+        return (equations, nil)
+    }
+
+    private static func orderedFreeSymbols(in source: String, variables: Set<String>,
+                                           isFunction: (String) -> Bool, valueKind: (String) -> Int32) -> [String] {
+        var scopes = ScopeRegion.Cursor(scopeRegions(in: source))
+        var units = UnitContext()
+        let tokens = source.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        let symbols = tokens.enumerated().compactMap { i, match -> (name: String, quoted: Bool)? in
+            scopes.advance(to: match.range.lowerBound)
+            guard !units.consume(tokens, at: i, contextual: true, valueKind: valueKind),
+                  let symbol = bareSymbol(match.0), scopes.binders[symbol]?.isEmpty != false,
+                  match.0 != symbol || !constants.contains(symbol.lowercased()) && !infixWords.contains(symbol.lowercased()),
+                  !variables.contains(symbol),
+                  !functionApplication(tokens, at: i, contextual: true, isFunction: isFunction) else { return nil }
+            return (symbol, match.0 != symbol)
+        }
+        let singleLetters = Set(symbols.map(\.name).filter { $0.count == 1 })
+        let quoted = Set(symbols.filter(\.quoted).map(\.name))
+        var seen: Set<String> = []
+        return symbols.flatMap { symbol -> [String] in
+            let letters = symbol.name.map(String.init)
+            if !quoted.contains(symbol.name), splitContextualProduct(symbol.name, includesBinder: singleLetters.contains),
+               letters.allSatisfy({ singleLetters.contains($0) || variables.contains($0) }) {
+                return letters.filter { !variables.contains($0) }
+            }
+            return [symbol.name]
+        }.filter { seen.insert($0).inserted }
+    }
+
     static func freeCalculusSymbols(in source: String, candidates: Set<String> = [], variables: Set<String> = [],
                                     isFunction: (String) -> Bool, valueKind: (String) -> Int32 = { _ in 0 }) -> Set<String> {
         var scopes = ScopeRegion.Cursor(scopeRegions(in: source))
@@ -1736,7 +1838,8 @@ struct Reading: Equatable {
     private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
                                      simplify: Bool = false) -> [ScopeRegion] {
         let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
-            "solve": (1, .solveTarget), "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
+            "solve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
+            "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
             "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
             "sum": (3, .sumIndex), "product": (3, .sumIndex),
@@ -1747,7 +1850,7 @@ struct Reading: Equatable {
         if simplify && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|sangiaffine|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return scopes }
         struct Frame {
             let call: String
@@ -1766,6 +1869,15 @@ struct Reading: Equatable {
             frame.addArgument(ending: end, in: source)
             let operand = frame.arguments[0]
             let declaration = frame.arguments.indices.contains(signature.index) ? frame.arguments[signature.index] : nil
+            if frame.call == "sangiaffine", let declaration {
+                scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter))
+                for token in source[declaration].matches(of: Self.token) {
+                    guard token.0.first == "\"", let name = bareSymbol(token.0) else { continue }
+                    scopes.append(ScopeRegion(range: operand, binder: name, kind: .solveTarget,
+                                              binding: token.range.lowerBound, quotedBinder: true))
+                }
+                return
+            }
             let binder = declaration.flatMap { bareSymbol(source[$0]) }
                 ?? (frame.call == "zeros" ? rootTarget : nil)
                 ?? (declaration == nil && signature.kind != .freeParameter ? "x" : nil)

@@ -47,6 +47,9 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
     case echelon(MathNode)
+    case augmentedRREF(names: [String], rows: [[MathNode]])
+    case affineSolution(names: [String], parameters: [String], complex: Bool,
+                        particular: [MathNode], directions: [[MathNode]])
     case basis(MathNode, ambientDimension: Int)
     case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
@@ -85,6 +88,22 @@ indirect enum MathNode: Codable, Equatable, Sendable {
             self = .function(string, children, angle: (rest.dropFirst().first as? String).flatMap(Angle.init(rawValue:)))
         case ("[", _): self = .vector(children)
         case ("rref", 1): self = .echelon(children[0])
+        case ("augmented-rref", _):
+            guard let names = rest.first as? [String] else { return nil }
+            let rows = Self.rows(of: rest.dropFirst().compactMap { MathNode($0) })
+            guard let width = rows.first?.count, width > 1,
+                  rows.allSatisfy({ $0.count == width }), names.isEmpty || names.count == width - 1 else { return nil }
+            self = .augmentedRREF(names: names, rows: rows)
+        case ("affine-solution", _) where rest.count > 3:
+            let vectors = rest.dropFirst(3).compactMap { MathNode($0) }
+            guard let names = rest[0] as? [String], let parameters = rest[1] as? [String],
+                  let complex = rest[2] as? Bool, case .vector(let particular)? = vectors.first,
+                  !particular.isEmpty, names.isEmpty || names.count == particular.count,
+                  parameters.count == vectors.count - 1 else { return nil }
+            let directions = Self.rows(of: vectors)
+            guard directions.allSatisfy({ $0.count == particular.count }) else { return nil }
+            self = .affineSolution(names: names, parameters: parameters, complex: complex, particular: particular,
+                                   directions: Array(directions.dropFirst()))
         case ("basis", 1):
             guard let dimension = rest.first as? Int, (1...32).contains(dimension) else { return nil }
             self = .basis(children[0], ambientDimension: dimension)
@@ -145,7 +164,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     /// Starts and ends with digits, so two side by side need a · between them (2³ · 3² · 5).
     var isVector: Bool {
         switch self {
-        case .vector, .echelon, .basis: true
+        case .vector, .echelon, .basis, .augmentedRREF: true
         default: false
         }
     }
@@ -155,6 +174,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     var matrixRows: [[MathNode]]? {
         switch self {
         case .echelon(let matrix), .basis(let matrix, _): matrix.matrixRows
+        case .augmentedRREF(_, let rows): rows
         case .vector(let rows) where rows.first?.isVector == true: Self.rows(of: rows)
         default: nil
         }

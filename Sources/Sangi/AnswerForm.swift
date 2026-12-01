@@ -8,7 +8,7 @@ enum AnswerForm: Int, CaseIterable {
     case octal, roman, fraction, mixed, percent, engineering
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
-    case rref, basis, residues
+    case rref, basis, residues, solutions, augmentedRREF
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -17,7 +17,7 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF][rawValue]
     }
 
     var title: String { id.label }
@@ -101,6 +101,26 @@ extension MathNode {
             let arguments = angle == .degrees ? args.map { "{\($0.latex)}^{\\circ}" } : args.map(\.latex)
             return head + "\\left(" + arguments.joined(separator: ", ") + "\\right)"
         case .echelon(let matrix): return matrix.latex
+        case .augmentedRREF(let names, let rows):
+            guard let columns = rows.first?.count else { return "" }
+            let header = names.isEmpty
+                ? "\\multicolumn{\(columns - 1)}{c|}{A}"
+                : names.map(Self.affineLatexName).joined(separator: " & ")
+            let body = rows.map { $0.map(\.latex).joined(separator: " & ") }.joined(separator: " \\\\ ")
+            return "\\left[\\begin{array}{\(String(repeating: "r", count: columns - 1))|r} "
+                + header + " & b \\\\ " + body + " \\end{array}\\right]"
+        case .affineSolution(let names, let parameters, let complex, let particular, let directions):
+            let names = names.map(Self.affineLatexName)
+            if parameters.isEmpty, !names.isEmpty {
+                return zip(names, particular).map { "\($0) = \($1.latex)" }.joined(separator: ", ")
+            }
+            let lhs = names.isEmpty ? "" : "\\left(" + names.joined(separator: ", ") + "\\right) = "
+            let terms = [MathNode.vector(particular).latex] + zip(parameters, directions).map {
+                Self.affineLatexName($0) + MathNode.vector($1).latex
+            }
+            let domain = parameters.isEmpty ? "" : " \\quad " + parameters.map(Self.affineLatexName).joined(separator: ", ")
+                + (complex ? " \\in \\mathbb{C}" : " \\in \\mathbb{R}")
+            return lhs + terms.joined(separator: " + ") + domain
         case .basis(let matrix, let dimension):
             if matrix == .vector([]) { return #"\{0\}\quad\text{(ambient dimension \#(dimension))}"# }
             return matrix.latex
@@ -212,6 +232,24 @@ extension MathNode {
             let units = angle == .degrees ? " in degrees" : angle == .radians ? " in radians" : ""
             return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ") + units
         case .echelon(let matrix): return matrix.spoken
+        case .augmentedRREF(let names, let rows):
+            let left = names.isEmpty ? "coefficients A" : "coefficient columns " + names.joined(separator: ", ")
+            let entries = rows.enumerated().map { i, row in
+                "Row \(i + 1): " + row.dropLast().map(\.spokenListEntry).joined(separator: ", ")
+                    + "; right-hand side " + (row.last?.spokenListEntry ?? "")
+            }
+            return "\(left), right-hand side b. " + entries.joined(separator: ". ")
+        case .affineSolution(let names, let parameters, let complex, let particular, let directions):
+            if parameters.isEmpty, !names.isEmpty {
+                return zip(names, particular).map { "\($0) equals \($1.spoken)" }.joined(separator: ", ")
+            }
+            let lhs = names.isEmpty ? "" : "Coordinates " + names.joined(separator: ", ") + " equal "
+            let terms = [MathNode.vector(particular).spoken] + zip(parameters, directions).map {
+                $0 + " times the vector " + MathNode.vector($1).spoken
+            }
+            let domain = parameters.isEmpty ? "" : ". Free parameters "
+                + parameters.joined(separator: ", ") + (complex ? " can be any complex numbers" : " can be any real numbers")
+            return lhs + "the vector " + terms.joined(separator: ", plus ") + domain
         case .basis(let matrix, let dimension):
             if matrix == .vector([]) { return "Zero subspace, ambient dimension \(dimension)" }
             return "Basis vectors as rows. " + matrix.spoken
@@ -534,6 +572,26 @@ extension MathNode {
         case .solutions where style.isCode: return nil
         case .echelon(let matrix):
             return matrix.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols)
+        case .augmentedRREF(let names, let rows):
+            guard !style.isCode else { return nil }
+            let labels = names.isEmpty ? "A" : names.joined(separator: ", ")
+            let values = rows.compactMap { row -> String? in
+                guard let cells = list(row), let rhs = cells.last else { return nil }
+                return cells.dropLast().joined(separator: ", ") + " | " + rhs
+            }
+            guard values.count == rows.count else { return nil }
+            return "[\(labels) | b] = [" + values.joined(separator: "; ") + "]"
+        case .affineSolution(let names, let parameters, let complex, let particular, let directions):
+            guard !style.isCode else { return nil }
+            if parameters.isEmpty, !names.isEmpty, let values = list(particular) {
+                return zip(names, values).map { "\($0) = \($1)" }.joined(separator: ", ")
+            }
+            guard let point = operand(.vector(particular), wrap: false),
+                  let basis = list(directions.map(MathNode.vector)) else { return nil }
+            let lhs = names.isEmpty ? "" : "(" + names.joined(separator: ", ") + ") = "
+            let domain = parameters.isEmpty ? "" : "  (" + parameters.joined(separator: ", ")
+                + (complex ? " ∈ ℂ)" : " ∈ ℝ)")
+            return lhs + ([point] + zip(parameters, basis).map { $0 + $1 }).joined(separator: " + ") + domain
         case .basis(let matrix, let dimension):
             guard !style.isCode else { return nil }
             if matrix == .vector([]) { return "nullspace(identity(\(dimension)))" }
@@ -546,6 +604,10 @@ extension MathNode {
         case .parens(let x):
             return operand(x, wrap: true)
         }
+    }
+
+    private static func affineLatexName(_ name: String) -> String {
+        name.replacingOccurrences(of: "_", with: "\\_")
     }
 
     private var integerLiteral: Bool {

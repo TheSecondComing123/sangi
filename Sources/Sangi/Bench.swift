@@ -211,6 +211,7 @@ enum Bench {
             ("modular-binomial", "nCr(2000000,1000000) mod 1000000007"),
             ("matrix", "det(identity(32))"),
             ("matrix-elimination", "rank(\(denseMatrix))"),
+            ("linear-solve-elimination", "linsolve(\(denseMatrix),[" + Array(repeating: "0", count: 32).joined(separator: ",") + "])"),
             ("dataset", "total([" + Array(repeating: "1", count: 4096).joined(separator: ",") + "])"),
             ("finite-sum", "sum(x,1,10000,x)"),
             ("quadrature", "integral(exp(-x^2),0,1)"),

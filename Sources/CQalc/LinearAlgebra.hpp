@@ -21,8 +21,20 @@ struct Result {
     std::vector<mpq_class> coefficients; // Characteristic polynomial, ascending.
 };
 
+struct AffineSolution {
+    enum class Status { ok, inconsistent, tooLarge, invalidEchelon };
+    Status status = Status::ok;
+    Matrix echelon;
+    std::vector<mpq_class> particular;
+    Matrix directions; // One basis vector per row, in free-column order.
+};
+
+AffineSolution solveAffine(const Matrix &a, const std::vector<mpq_class> &b);
+// Reconstruct a retained result from its reduced augmented matrix.
+AffineSolution affineFromEchelon(Matrix echelon);
+
 // Upper bound for the sum of the bit sizes of the rows after clearing their denominators.
-std::size_t liftedBits(const Matrix &matrix);
+std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs = nullptr);
 Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus);
 
 } // namespace linear

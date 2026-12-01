@@ -8,6 +8,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case longDivision = "long-division"
     case radians, degrees, turns
     case mixedUnits = "mixed-units"
+    case augmentedRREF = "augmented-rref"
     case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
 
     var label: String { Words.byID[self]!.label }
@@ -50,6 +51,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .rectangular: QALC_FORM_RECTANGULAR
         case .polar: QALC_FORM_POLAR
         case .exponential: QALC_FORM_EXPONENTIAL
+        case .augmentedRREF: QALC_FORM_AUGMENTED_RREF
         default: QALC_FORM_EXACT
         }
     }
@@ -269,7 +271,7 @@ struct Resolution: Sendable {
     var slot: String? {
         if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
         if let note = view?.normalTailNote ?? view?.estimateNote { return note }
-        let note = sourceAnswer.note
+        let note = sourceAnswer.isAffineSystem && selected != .solutions ? nil : sourceAnswer.note
         return view == nil || note?.hasPrefix("estimated error < ") == true ? nil : note
     }
     var value: EngineValue?
@@ -398,6 +400,7 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
+        if answer.isAffineSystem { return .solutions }
         if let form = answer.matrixForm { return form }
         if answer.native?.offers.rectangular == true { return .rectangular }
         if answer.isDefiniteCalculus || answer.native?.statistics == true { return .exact }
@@ -802,6 +805,10 @@ struct Resolver: Sendable {
     }
 
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
+        if exact.isAffineSystem {
+            let row: [AnswerForm] = [.solutions, .augmentedRREF, .latex]
+            return FormOffers(row: row, order: row)
+        }
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
         if exact.isUndefinedComparison { return FormOffers() }
@@ -984,7 +991,8 @@ struct Resolver: Sendable {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
-            form == .rref || form == .basis || form == .residues), !text.hasPrefix("\"") {
+            form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF),
+            !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }

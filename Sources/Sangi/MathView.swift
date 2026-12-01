@@ -136,6 +136,29 @@ struct MathView: View {
             return matrix(MathNode.rows(of: items), s)
         case .echelon(let matrix):
             return render(matrix, s)
+        case .augmentedRREF(let names, let rows):
+            return matrix(rows, s, augmentedNames: names)
+        case .affineSolution(let names, let parameters, _, let particular, let directions):
+            if parameters.isEmpty, !names.isEmpty {
+                return AnyView(row(zip(names, particular).enumerated().flatMap { index, entry -> [AnyView] in
+                    let assignment = render(.solutions(entry.0, approximate: false, [entry.1]), s)
+                    return index == 0 ? [assignment] : [comma(s), assignment]
+                }))
+            }
+            var views: [AnyView] = []
+            if !names.isEmpty {
+                views.append(glyph("(", s))
+                for (index, name) in names.enumerated() {
+                    if index > 0 { views.append(comma(s)) }
+                    views.append(AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)))
+                }
+                views += [glyph(")", s), relation("=", s)]
+            }
+            views.append(matrix([particular], s))
+            for (parameter, vector) in zip(parameters, directions) {
+                views += [binary("+", s), glyph(Self.mathItalic("t") + parameter.dropFirst(), s), matrix([vector], s)]
+            }
+            return AnyView(row(views))
         case .basis(let matrix, _):
             return matrix == .vector([]) ? glyph("{0}", s) : render(matrix, s)
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
@@ -143,10 +166,9 @@ struct MathView: View {
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
         case .solutions(let name, let approximate, let roots, let compact):
             var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
-                         AnyView(glyph(approximate ? "≈" : "=", s * Theme.relationSize / Theme.answerSize).foregroundStyle(functionInk)
-                            .padding(.horizontal, s * Theme.relationSpace))]
+                         relation(approximate ? "≈" : "=", s)]
             for (i, root) in (compact.map { [$0] } ?? roots).enumerated() {
-                if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
+                if i > 0 { views.append(comma(s)) }
                 views.append(render(root, s))
             }
             return AnyView(row(views))
@@ -375,15 +397,53 @@ struct MathView: View {
             })]))
     }
 
-    private func matrix(_ rows: [[MathNode]], _ s: CGFloat) -> AnyView {
+    private func comma(_ size: CGFloat) -> AnyView {
+        AnyView(glyph(",", size).padding(.trailing, size * Theme.punctuationSpace))
+    }
+
+    private func relation(_ sign: String, _ size: CGFloat) -> AnyView {
+        AnyView(glyph(sign, size * Theme.relationSize / Theme.answerSize).foregroundStyle(functionInk)
+            .padding(.horizontal, size * Theme.relationSpace))
+    }
+
+    private func matrix(_ rows: [[MathNode]], _ s: CGFloat, augmentedNames: [String]? = nil) -> AnyView {
         let inner = s * 0.8
+        let rhs = (rows.first?.count ?? 1) - 1
+        let dividerWidth = s * 0.25
         return axisAligned(Grid(horizontalSpacing: s * 0.6, verticalSpacing: s * 0.58) {
+            if let augmentedNames {
+                GridRow {
+                    if augmentedNames.isEmpty {
+                        render(.variable("A"), inner).gridCellColumns(rhs)
+                    } else {
+                        ForEach(augmentedNames, id: \.self) { render(.variable($0), inner) }
+                    }
+                    Color.clear.frame(width: dividerWidth, height: 0)
+                        .anchorPreference(key: AugmentedDivider.self, value: .center) { $0 }
+                    render(.variable("b"), inner)
+                }
+                .foregroundStyle(Theme.ink3)
+            }
             ForEach(rows.indices, id: \.self) { r in
-                GridRow { ForEach(rows[r].indices, id: \.self) { c in render(rows[r][c], inner) } }
+                GridRow {
+                    ForEach(rows[r].indices, id: \.self) { c in
+                        if augmentedNames != nil, c == rhs { Color.clear.frame(width: dividerWidth, height: 0) }
+                        render(rows[r][c], inner)
+                    }
+                }
             }
         }
         .padding(.horizontal, s * 0.3)
         .padding(.vertical, s * 0.1)
+        .overlayPreferenceValue(AugmentedDivider.self) { anchor in
+            if let anchor {
+                GeometryReader { proxy in
+                    Rectangle().fill(Theme.ink3)
+                        .frame(width: Theme.mathRule)
+                        .position(x: proxy[anchor].x, y: proxy.size.height / 2)
+                }
+            }
+        }
         .overlay { Brackets(weight: max(Theme.mathRule, s * 0.045)) }
         .fixedSize(), size: s)
     }
@@ -431,6 +491,14 @@ private struct RadicalSign: Shape {
         path.addLine(to: CGPoint(x: rect.minX + hook, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         return path
+    }
+}
+
+private struct AugmentedDivider: PreferenceKey {
+    static var defaultValue: Anchor<CGPoint>? { nil }
+
+    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
+        value = value ?? nextValue()
     }
 }
 
