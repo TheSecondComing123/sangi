@@ -24,6 +24,7 @@ struct UnitChoice: Sendable {
         .init("N", "newton"), .init("J", "joule"), .init("W", "watt"), .init("Pa", "pascal"),
         .init("bar", "bar"), .init("psi", "pounds per square inch"), .init("Hz", "hertz"),
         .init("rad", "radian"), .init("°", "degree"), .init("B", "byte"), .init("MiB", "mebibyte"),
+        .init("Δ°C", "degree Celsius difference"), .init("Δ°F", "degree Fahrenheit difference"),
     ]
 }
 

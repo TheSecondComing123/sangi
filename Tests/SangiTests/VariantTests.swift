@@ -284,9 +284,9 @@ func unitsMismatch(_ input: String) async {
         ("5 km to miles", "3 mi + 188 yd + (304 ∕ 127) in"), ("150 min to h", "2 h + 30 min"),
         ("1 month to days", "30 d + 10 h + 30 min"), ("1 year to s", "31557600 s"), ("1 fortnight to days", "14 d"),
         ("5 a to m^2", "500 m²"), ("5 t to kg", "5000 kg"), ("5 G", "5G"), ("5 e", "5e"), ("c to m/s", "299792458 m ∕ s"),
-        ("5 c", "(149896229 ∕ 100000000) km ∕ μs"), ("planck to J*s", "(132521403 ∕ 2E41) J⋅s"), ("5% of 10 kg", "500 g"),
+        ("5 c", "(149896229 ∕ 100000000) km ∕ μs"), ("planck to J*s", "6.62607015E−34 J⋅s"), ("5% of 10 kg", "500 g"),
         ("10 kg + 5%", "10.5 kg"), ("10 kg - 10%", "9 kg"), ("5 km to hex", "5 km"), ("5 km to base 3", "12 km"), ("5 km to BASE 3", "12 km"),
-        ("5 m to decimal", "5 m"), ("5 GB to MB", "5000 MB"), ("5 GiB to GB", "(2097152 ∕ 390625) GB"),
+        ("5 m to decimal", "5 m"), ("5 GB to MB", "5000 MB"), ("5 GiB to GB", "5.36870912 GB"),
         ("5 MB to bits", "40000000 bits"), ("5 km to mixed", "2 nmi + 1.296 km"), ("5 yr", "5 a_j"),
         ("60 km/h to m", "60000 m ∕ h"), ("1 L to m", "0.001 m³"), ("1 acre to m", "(316160658 ∕ 78125) m²"),
         ("5 km^2 to m", "5000000 m²"), ("1 Hz to s", "1 s^−1"), ("1 N to kg*m/s^2", "1 kg⋅m ∕ s²"), ("5 m² to m²", "5 m²"),
@@ -333,7 +333,7 @@ func unitsMismatch(_ input: String) async {
 
     @Test(arguments: [
         ("12 km/h to min/km", "5 min ∕ km"),
-        ("5 min/km to km/h", "12 km ∕ h"),
+        ("5 min/km to km/h", "12 km/h"),
         ("add 2 3", "5"),
     ])
     func silentReadings(_ input: String, _ expected: String) async {

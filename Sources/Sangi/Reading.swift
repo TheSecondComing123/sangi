@@ -708,6 +708,14 @@ struct Reading: Equatable {
         return String(head[...end])
     }
 
+    static func unitTargets(in input: String, cuts: [Range<String.Index>]? = nil) -> [Substring] {
+        let cuts = cuts ?? conversions(in: input)
+        return cuts.enumerated().compactMap { i, cut in
+            let word = trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
+            return word.isEmpty || word != "%" && Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
+        }
+    }
+
     static func isTemperatureTarget(_ word: Substring, after source: Substring) -> Bool {
         ["c", "f", "k"].contains(word.lowercased()) &&
             source.firstMatch(of: /(?:[0-9]\s*°?\s*|°)\s*[CFKcfk]\)*$/) != nil
@@ -997,7 +1005,6 @@ struct Reading: Equatable {
             s = congruences.count == 1 ? "crt([[\(rows)]])" : "crt([\(rows)])"
         }
         s = Self.unitWords(s)
-        s = s.replacing(/Δ\s*°\s*([CF])/) { "delta\($0.1)" }
         // A temperature pair supplies the context for bare C/F, including parenthesized quantities.
         if let m = s.wholeMatch(of: /(.*?)(°?[CFK])(\s*\)*\s*) to (°?[CFK])/.ignoresCase()),
            m.1.last.map({ $0.isWhitespace || $0.isNumber || $0 == ")" }) == true,
@@ -1585,12 +1592,16 @@ struct Reading: Equatable {
         return depth == 0
     }
 
-    private static func unitWords(_ source: String) -> String {
+    static func unitWords(_ source: String) -> String {
         source.replacing(#/
             "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*'
+            | (?<constant>\b(?:speed\s+of\s+light|Planck\s+constant)\b)
+            | Δ\s*°\s*(?<delta>[CF])\b
             | (?<temp>°\s*|\bdeg(?:rees?)?\s+)(?<scale>Celsius|Fahrenheit|[CF])\b
             | (?<unit>\b(?:fl(?:uid)?\s+oz|cu(?:bic)?\s+ft|nautical\s+miles?|light\s+years?|metric\s+tons?|(?:US|imperial)\s+gallons?)\b)
             /#.ignoresCase()) { m in
+            if let constant = m.constant { return constant.lowercased().hasPrefix("speed") ? "SangiSpeedOfLight" : "SangiPlanckConstant" }
+            if let scale = m.delta, m.0.hasPrefix("Δ") { return "delta" + scale.uppercased() }
             if let scale = m.scale { return "°" + scale.prefix(1).uppercased() }
             guard let unit = m.unit?.lowercased().split(whereSeparator: \.isWhitespace).first else { return String(m.0) }
             return ["fl": "floz", "fluid": "floz", "cu": "ft^3", "cubic": "ft^3", "nautical": "nmi",

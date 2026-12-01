@@ -24,6 +24,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return "invalid-precision"
         }
         if message == "No supported rewrite found" { return "no-supported-rewrite" }
+        if message.hasPrefix("A temperature difference converts to ") { return "delta-target" }
         return nil
     }
 
@@ -369,16 +370,23 @@ struct InputDiagnostic: Equatable, Sendable {
         return nil
     }
 
+    static func deltaTarget(_ message: String, in input: String) -> Self? {
+        guard let match = message.wholeMatch(of: /delta-target at ([0-9]+) (Δ°[CF])/),
+              let index = Int(match.1) else { return nil }
+        let replacement = String(match.2)
+        let targets = Reading.unitTargets(in: input)
+        let target = targets.indices.contains(index) ? targets[index].indicesRange : nil
+        return issue("A temperature difference converts to \(replacement)", in: input,
+                     replacing: target, with: replacement, label: "Change to \(replacement)", example: "", error: false)
+    }
+
     static func conversionIssue(_ message: String, in input: String) -> (kind: Substring, source: Substring, target: Substring)? {
         guard let issue = message.wholeMatch(of: /(has no unit|isn’t a unit|Convert to one unit|Can't convert to incompatible units)(?: at target (\d+))?/) else { return nil }
         let cuts = Reading.conversions(in: input)
         guard let first = cuts.first else { return (issue.1, "", "") }
         let equals = Reading.assignment(in: input).flatMap { _ in input.firstIndex(of: "=") }
         let source = Reading.trimmed(input[(equals.map { input.index(after: $0) } ?? input.startIndex)..<first.lowerBound])
-        let targets = cuts.enumerated().compactMap { i, cut -> Substring? in
-            let word = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
-            return word.isEmpty || word != "%" && Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
-        }
+        let targets = Reading.unitTargets(in: input, cuts: cuts)
         let index = issue.2.flatMap { Int($0) } ?? 0
         return (issue.1, source, targets.indices.contains(index) ? targets[index] : "")
     }
@@ -407,8 +415,8 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("No real solution", in: input, replacing: expression.indicesRange,
                          with: String(expression) + " over ℂ", label: "Solve over ℂ", example: "")
         }
-        if message == "Can’t add °C and °F temperatures" || message == "Can’t multiply temperatures",
-           let temperature = input.matches(of: /°\s*[CF]/).last {
+        if message.contains("temperature"),
+           let temperature = input.matches(of: /Δ?°\s*[CF]|\bK\b/).last {
             return issue(message, in: input, on: temperature.range)
         }
         if message == "Can't take mod 0",

@@ -313,10 +313,10 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     }
     for example in HelpView.forms {
         let result = await resolver.evaluate(EvaluationInput(example.source))
-        #expect(result.status.successful && result.selected == example.form, Comment(rawValue: example.source))
+        #expect(example.matches(result), Comment(rawValue: example.source))
     }
     await model.loadHelpExamples()
-    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 13)
+    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 14)
 }
 
 @Test @MainActor func connectorDraftsRetainBaseAndCommittedUnitsStillWork() async {

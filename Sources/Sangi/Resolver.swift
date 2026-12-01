@@ -14,6 +14,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 
     var isNumericRadix: Bool { self == .hex || self == .binary || self == .octal || self == .base }
 
+    var isAngleScale: Bool { self == .radians || self == .degrees || self == .turns }
+
     var isAlgebra: Bool {
         switch self {
         case .factored, .expanded, .combined, .partialFractions, .longDivision: true
@@ -38,6 +40,9 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .expanded: QALC_FORM_EXPANDED
         case .partialFractions: QALC_FORM_PARTIAL_FRACTIONS
         case .longDivision: QALC_FORM_LONG_DIVISION
+        case .radians: QALC_FORM_RADIANS
+        case .degrees: QALC_FORM_DEGREES
+        case .turns: QALC_FORM_TURNS
         default: QALC_FORM_EXACT
         }
     }
@@ -563,7 +568,7 @@ struct Resolver: Sendable {
                 if status.validity == .valid && !formatted.text.isEmpty {
                     next.status.info = status.info ?? next.status.info
                     shown = Self.render(formatted, as: form, in: resolution.input, metadata: resolution.metadata,
-                                        original: source, language: language, decorate: !explicit || form == .decimal)
+                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale)
                 } else if status.validity == .unsupported {
                     refusal = status.info?.message
                 }
@@ -714,6 +719,8 @@ struct Resolver: Sendable {
             "\(form.label) needs a complex number"
         case .mixed:
             "Mixed needs a fraction larger than 1"
+        case .radians, .degrees, .turns:
+            "\(form.label) needs an angle"
         case .mixedUnits:
             "Mixed units needs a quantity"
         case .engineering, .percent:
@@ -806,6 +813,10 @@ struct Resolver: Sendable {
             forms.removeAll { $0 == .decimal }
         }
         if !exact.isInteger, !forms.isEmpty, !forms.contains(.decimal), requested == .decimal { named.append(.decimal) }
+        if exact.native?.kind == .angle {
+            let index = forms.firstIndex(of: .latex) ?? forms.endIndex
+            forms.insert(contentsOf: [.radians, .degrees, .turns], at: index)
+        }
         return FormOffers(row: forms, named: named, order: forms)
     }
 
@@ -833,7 +844,7 @@ struct Resolver: Sendable {
         if [.mixed, .engineering, .percent].contains(form) {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form.isAlgebra), !text.hasPrefix("\"") {
+        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale), !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }

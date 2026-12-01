@@ -163,11 +163,11 @@ ctz(12)	exact	2
 5 kg to g	exact	5000 g
 2 h to s	exact	7200 s
 20 °C to K	exact	293.15 K
-20 Δ°C to K	exact	20 K
+20 Δ°C to K	exact	20 Δ°C
 20 Δ°C to Δ°F	exact	36 Δ°F
-30 °C - 10 °F	exact	(380 ∕ 9) K
-20 °C + 10 K	exact	303.15 K
-2 * 20 °C	exact	40 °C
+30 °C - 10 °F	exact	(380 ∕ 9) Δ°C
+20 °C + 10 K	exact	! Can’t add absolute temperatures. Subtract them, or add a temperature difference
+2 * 20 °C	exact	! Can’t multiply temperatures
 5 km/h to m/s	exact	(25 ∕ 18) m ∕ s
 9.8 m/s² * 3 s	exact	29.4 m ∕ s
 limit(sin(x)/x,x,0)	exact	1
@@ -190,7 +190,7 @@ limit(1/x,x,0)	exact	! Couldn't find this limit
 solve x=x+1	exact	! No real solution
 solve x=x	exact	! Every x is a solution
 f(x)=x^2	exact	! Can't define functions yet
-20 °C + 10 °F	exact	! Can’t add °C and °F temperatures
+20 °C + 10 °F	exact	! Can’t add absolute temperatures. Subtract them, or add a temperature difference
 20 °C / 10 °C	exact	! Can’t multiply temperatures
 20 °C * 20 °C	exact	! Can’t multiply temperatures
 5 kg to m/s	exact	! Can't convert to incompatible units
@@ -416,3 +416,11 @@ issquare(36)	exact	true
 egcd(-18, 24)	bezout	6 = 1·(−18) + 1·24
 crt([2,6;5,9])	congruence	x ≡ 14 (mod 18)
 rem(-17, 5)	exact	−2
+5 lb to kg	exact	2.26796185 kg
+100 °C to °F	exact	212 °F
+(30 °C - 20 °C) to Δ°F	exact	18 Δ°F
+(30 °C - 68 °F) to Δ°F	exact	18 Δ°F
+1 GiB to GB	exact	1.073741824 GB
+5 min/km to km/h	exact	12 km/h
+90 deg to rad	exact	π ∕ 2 rad
+180 deg to turns	exact	1 ∕ 2 turn

@@ -27,7 +27,7 @@ import Testing
         let answer = await engine.evaluate(source, math: degrees)
         let expected: [String: String] = ["atan2(1,1)": "45", "arctan2(1,1)": "45", "atan2(1,1)+atan(1)": "90",
             "sin(atan2(1,1))": "1 ∕ √(2)", "cis(90)": "i", "cis 90": "i", "cis(90°)": "i", "exp(i*pi)": "−1",
-            "asin(1/2) to rad": "(π ∕ 6) rad", "asin(1/2) to degrees": "30°", "arg(1+i) to deg": "45°", "atan2(1,1) to radians": "0.25π rad"]
+            "asin(1/2) to rad": "π ∕ 6 rad", "asin(1/2) to degrees": "30°", "arg(1+i) to deg": "45°", "atan2(1,1) to radians": "π ∕ 4 rad"]
         #expect(!answer.isError && answer.text == expected[source], Comment(rawValue: "\(source) → \(answer.text)"))
     }
     for math in [MathOptions(), degrees] {

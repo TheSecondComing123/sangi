@@ -36,8 +36,8 @@ struct MathTests {
         ("5&3", "1"), ("5|3", "7"), ("~5", "−6"), ("5 xor 3", "6"), ("5 ⊕ 3", "6"),
         ("1 << 40", "1099511627776"), ("7 >> 1", "3"), ("popcount(255)", "8"), ("clz(12,8)", "4"), ("ctz(12)", "2"),
         ("5 cm", "5 cm"), ("5 ft in cm", "152.4 cm"), ("5 kg to g", "5000 g"), ("2 h to s", "7200 s"),
-        ("20 °C to K", "293.15 K"), ("20 Δ°C to K", "20 K"), ("20 Δ°C to Δ°F", "36 Δ°F"),
-        ("30 °C - 10 °F", "(380 ∕ 9) K"), ("20 °C + 10 K", "303.15 K"), ("2 * 20 °C", "40 °C"),
+        ("20 °C to K", "293.15 K"), ("20 Δ°C to K", "20 Δ°C"), ("20 Δ°C to Δ°F", "36 Δ°F"),
+        ("30 °C - 10 °F", "(380 ∕ 9) Δ°C"),
         ("5 km/h to m/s", "(25 ∕ 18) m ∕ s"), ("9.8 m/s² * 3 s", "29.4 m ∕ s"),
         ("limit(sin(x)/x,x,0)", "1"), ("2.5!", "(15 ∕ 8) ⋅ √(π)"),
         ("x!", "factorial(x)"), ("1/infinity", "0"), ("infinity - 1", "+∞")
@@ -54,7 +54,9 @@ struct MathTests {
         ("tan 90°", "tan is undefined at this angle"), ("zeta(1)", "zeta is undefined at 1"),
         ("limit(1/x,x,0)", "Couldn't find this limit"), ("solve x=x+1", "No real solution"),
         ("solve x=x", "Every x is a solution"), ("f(x)=x^2", "Can't define functions yet"),
-        ("20 °C + 10 °F", "Can’t add °C and °F temperatures"), ("20 °C / 10 °C", "Can’t multiply temperatures"),
+        ("20 °C + 10 °F", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),
+        ("20 °C + 10 K", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),
+        ("2 * 20 °C", "Can’t multiply temperatures"), ("20 °C / 10 °C", "Can’t multiply temperatures"),
         ("20 °C * 20 °C", "Can’t multiply temperatures"), ("5 kg to m/s", "Can't convert to incompatible units")
     ])
     func mathDomainStatus(_ input: String, _ expected: String) async {

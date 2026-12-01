@@ -7,6 +7,7 @@ enum AnswerForm: Int, CaseIterable {
     case combined, factored, expanded, partialFractions, division
     case octal, roman, fraction, mixed, percent, engineering
     case boolean, number, bezout, tuple, congruence, pair, list
+    case radians, degrees, turns
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
@@ -14,7 +15,7 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns][rawValue]
     }
 
     var title: String { id.label }
@@ -32,7 +33,7 @@ enum AnswerForm: Int, CaseIterable {
     }
     var isCode: Bool { self == .latex || self == .code }
     var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering }
-    var isIntegerView: Bool { rawValue >= Self.boolean.rawValue }
+    var isIntegerView: Bool { (Self.boolean.rawValue...Self.list.rawValue).contains(rawValue) }
     var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
@@ -237,8 +238,8 @@ extension MathNode {
         }
         if symbol == "%" { return "percent" }
         let name = UnitChoice.choices.first(where: { $0.symbol == symbol })?.name
-            ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius", "Δ°F": "degree Fahrenheit",
-                "gon": "gradian", "gra": "gradian", "tr": "turn"][symbol]
+            ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius difference", "Δ°F": "degree Fahrenheit difference",
+                "turn": "turn", "gon": "gradian", "gra": "gradian", "tr": "turn"][symbol]
         guard let name else { return symbol }
         if name.hasPrefix("degrees ") { return plural ? name : "degree " + name.dropFirst("degrees ".count) }
         if name.hasPrefix("degree ") { return plural ? "degrees " + name.dropFirst("degree ".count) : name }
@@ -394,8 +395,14 @@ extension MathNode {
                     if !result.isEmpty { result += angleArgument ? "*" : part.hasPrefix("°") || part == "%" ? "" : " " }
                     result += part
                 } else {
-                    let quantity = factors.dropFirst(index + 1).first?.unitExpression != nil
-                    guard let part = operand(factor, wrap: factor.isSum || (!quantity && factor.needsProductParens)) else { return nil }
+                    let nextUnit = factors.dropFirst(index + 1).first?.unitExpression
+                    let dividedAngle: Bool
+                    if case .divide = factor.unsignedTerm ?? factor, case .unit(let unit) = nextUnit {
+                        dividedAngle = ["rad", "turn", "°"].contains(unit)
+                    } else {
+                        dividedAngle = false
+                    }
+                    guard let part = operand(factor, wrap: dividedAngle || factor.isSum || (nextUnit == nil && factor.needsProductParens)) else { return nil }
                     if !result.isEmpty, !(style == .unicode && factors[index - 1].isNumeral && part.hasPrefix("√")) {
                         result += style == .unicode ? " · " : "*"
                     }

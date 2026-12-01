@@ -35,7 +35,7 @@
   {"expect":{"note":"61 digits"}},
   {"measureGlyphs":{"type":"+1","held":true,"keep":["answer","scope:radius","note"]}},
   {"key":"cmd-?"},
-  {"expect":{"help":true,"helpExamples":13}},
+  {"expect":{"help":true,"helpExamples":14}},
   {"measureGlyphs":{"type":" ","keep":["help:2^10","help:sqrt(8)","help:factor(360)"]}},
   {"key":"esc"},
   {"key":"cmd-a"},

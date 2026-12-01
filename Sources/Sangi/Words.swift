@@ -101,7 +101,7 @@ enum Words {
     private static let real: Set<ResultKind> = [.integer, .rational, .exactReal]
     private static let algebra: Set<ResultKind> = [.polynomial, .rationalExpression]
     private static let complex: Set<ResultKind> = [.complex]
-    private static let angle: Set<ResultKind> = [.angle, .integer, .rational, .exactReal]
+    private static let angle: Set<ResultKind> = [.angle]
     private static let quantity: Set<ResultKind> = [.quantity]
 
     static let forms: [FormWord] = [
@@ -129,9 +129,9 @@ enum Words {
         .init(.rectangular, "real and imaginary parts", aliases: ["cartesian", "rect", "standard form"], kinds: complex, shipped: false),
         .init(.polar, "magnitude and phase", kinds: complex, shipped: false),
         .init(.exponential, "magnitude times a complex exponential", kinds: complex, shipped: false),
-        .init(.radians, "angle measured in radians", kinds: angle, shipped: false),
-        .init(.degrees, "angle measured in degrees", kinds: angle, shipped: false),
-        .init(.turns, "angle measured in turns", kinds: angle, shipped: false),
+        .init(.radians, "angle measured in radians", kinds: angle),
+        .init(.degrees, "angle measured in degrees", kinds: angle),
+        .init(.turns, "angle measured in turns", kinds: angle),
         .init(.mixedUnits, "quantity in several units", label: "Mixed units", aliases: ["mixed"], kinds: quantity, shipped: false),
         .init(.boolean, "truth value", label: "true/false", aliases: ["true/false"], kinds: [.boolean]),
         .init(.number, "truth value as zero or one", kinds: [.boolean]),

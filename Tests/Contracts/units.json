@@ -1,0 +1,676 @@
+[
+  {
+    "id": "convert-exact",
+    "source": "5 lb to kg",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "2.26796185 kg",
+      "copy": "2.26796185 kg",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "convert-rounded",
+    "source": "100 km/h to m/s",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "measurement",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 27.7778 m/s",
+      "copy": "27.7778 m/s",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "convert-chain",
+    "source": "5 ft to cm to mm",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1524 mm",
+      "copy": "1524 mm",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "mixed-autosplit",
+    "source": "38 in to ft",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "3 ft + 2 in",
+      "copy": "3 ft + 2 in",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-absolute",
+    "source": "100 °C to °F",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "212 °F",
+      "copy": "212°F",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-delta-same",
+    "source": "(30 °C - 20 °C) to Δ°F",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "18 Δ°F",
+      "copy": "18 Δ°F",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-delta-mixed",
+    "source": "(30 °C - 68 °F) to Δ°F",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "18 Δ°F",
+      "copy": "18 Δ°F",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-sum",
+    "source": "20 °C + 18 Δ°F",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "30 °C",
+      "copy": "30°C",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-fix",
+    "source": "(30 °C - 20 °C) to °F",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "10 Δ°C",
+      "copy": "10 Δ°C",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "delta-target",
+        "message": "A temperature difference converts to Δ°F",
+        "action": "Change to Δ°F"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "temperature-invalid",
+    "source": "20 °C + 30 °C",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Can’t add absolute temperatures. Subtract them, or add a temperature difference",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "data",
+    "source": "1 GiB to GB",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1.073741824 GB",
+      "copy": "1.073741824 GB",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "data-bits",
+    "source": "8 byte to bits",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "64 bits",
+      "copy": "64 bits",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "pace",
+    "source": "5 min/km to km/h",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "12 km/h",
+      "copy": "12 km/h",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "constant-c",
+    "source": "speed of light in m/s",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "299792458 m/s",
+      "copy": "299792458 m/s",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "constant-h",
+    "source": "Planck constant",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "6.62607015E−34 J⋅s",
+      "copy": "6.62607015E-34 J s",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-authored",
+    "source": "90 deg to rad",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "π ∕ 2 rad",
+      "copy": "(pi/2) rad",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-authored-deg",
+    "source": "90 deg to rad",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "π ∕ 2 rad",
+      "copy": "(pi/2) rad",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-implicit",
+    "source": "pi/6 to degrees",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "30°",
+      "copy": "30°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "Read as radians",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-implicit-deg",
+    "source": "pi/6 to degrees",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "measurement",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "≈ 0.523599°",
+      "copy": "0.523599°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "Read as degrees",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "angle-rounded",
+    "source": "1 rad to deg",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "measurement",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "≈ 57.2958°",
+      "copy": "57.2958°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "angle-turn",
+    "source": "180 deg to turns",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "1 ∕ 2 turn",
+      "copy": "(1/2) turn",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  }
+]

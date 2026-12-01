@@ -87,6 +87,9 @@ static Calculator *shared() {
                                      {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
+        c->addVariable(new KnownVariable("", "SangiSpeedOfLight", c->parse("299792458 m/s")));
+        c->addVariable(new KnownVariable("", "SangiPlanckConstant", c->parse("6.62607015e-34 J*s")));
+        c->addVariable(new KnownVariable("", "SangiAuthoredMinus", MathStructure(-1)));
         registerMathFunctions(c);
         installBoundedFunctions(c);
         if (auto kelvin = c->getActiveUnit("K")) {
@@ -146,6 +149,7 @@ struct EvaluationEvidence {
     bool roundDecimal = false;
     bool roundedToZero = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
+    QalcFormID angleView = QALC_FORM_EXACT;
     QalcFormParameter precision{};
     int significantFigures = 0;
 };
@@ -453,7 +457,11 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         case STRUCT_NUMBER: leaf(po.base == BASE_DECIMAL ? "n" : "x", m.number().print(po)); break;
         case STRUCT_VARIABLE: leaf("v", m.variable()->preferredDisplayName(true, true).name); break;
         case STRUCT_SYMBOLIC: leaf("v", m.symbol()); break;
-        case STRUCT_UNIT: leaf("u", m.print(po)); break;
+        case STRUCT_UNIT: {
+            const auto name = m.print(po);
+            leaf("u", name == "tr" ? "turn" : name);
+            break;
+        }
         case STRUCT_ADDITION: node("+"); break;
         case STRUCT_MULTIPLICATION: node("*"); break;
         case STRUCT_DIVISION: node("/"); break;
@@ -2444,20 +2452,27 @@ static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo, b
     return false;
 }
 
-static unsigned temperature(Calculator *c, const MathStructure &m) {
-    if (m.isUnit()) {
-        if (m.unit() == c->getActiveUnit("celsius")) return 1;
-        if (m.unit() == c->getActiveUnit("fahrenheit")) return 2;
+enum class TemperatureScale { celsius, fahrenheit, kelvin, rankine, deltaC, deltaF };
+
+static Unit *temperatureUnit(Calculator *c, TemperatureScale scale) {
+    static const std::array units{c->getActiveUnit("celsius"), c->getActiveUnit("fahrenheit"),
+        c->getActiveUnit("K"), c->getActiveUnit("rankine"), c->getActiveUnit("deltaC"), c->getActiveUnit("deltaF")};
+    return units[static_cast<size_t>(scale)];
+}
+
+static std::optional<TemperatureScale> temperatureScale(Calculator *c, const MathStructure &m) {
+    if (!m.isUnit()) return {};
+    for (auto scale : {TemperatureScale::celsius, TemperatureScale::fahrenheit, TemperatureScale::kelvin,
+                       TemperatureScale::rankine, TemperatureScale::deltaC, TemperatureScale::deltaF}) {
+        if (m.unit() == temperatureUnit(c, scale) && (!m.prefix() || scale == TemperatureScale::kelvin)) return scale;
     }
-    if (m.isMultiplication() && m.size() == 2) {
-        for (size_t i = 0; i < 2; ++i)
-            if (m[i].representsNumber() && !hasUnit(m[i])) return temperature(c, m[1 - i]);
-    }
-    return 0;
+    return {};
 }
 
 static bool thermalDenominator(Calculator *c, const MathStructure &m, bool denominator = false) {
-    if (m.isUnit()) return denominator && temperature(c, m);
+    if (m.isUnit()) return denominator && temperatureScale(c, m).has_value();
+    if (m.isDivision() && m.size() == 2)
+        return thermalDenominator(c, m[0], denominator) || thermalDenominator(c, m[1], !denominator);
     if (m.isPower() && m.size() == 2 && m[1].representsNegative())
         return thermalDenominator(c, m[0], !denominator);
     for (size_t i = 0; i < m.size(); ++i)
@@ -2465,27 +2480,232 @@ static bool thermalDenominator(Calculator *c, const MathStructure &m, bool denom
     return false;
 }
 
-static std::string temperatureError(Calculator *c, const MathStructure &m) {
-    unsigned scales = 0, count = 0;
-    for (size_t i = 0; i < m.size(); ++i) {
-        const auto &term = m[i];
-        if (hasUnit(term)) {
-            if (auto error = temperatureError(c, term); !error.empty()) return error;
+static bool difference(TemperatureScale scale) {
+    return scale == TemperatureScale::deltaC || scale == TemperatureScale::deltaF;
+}
+
+static TemperatureScale differenceScale(TemperatureScale scale) {
+    return scale == TemperatureScale::fahrenheit || scale == TemperatureScale::rankine
+        ? TemperatureScale::deltaF : TemperatureScale::deltaC;
+}
+
+static bool fahrenheit(TemperatureScale scale) {
+    return scale == TemperatureScale::fahrenheit || scale == TemperatureScale::rankine || scale == TemperatureScale::deltaF;
+}
+
+struct Temperature {
+    MathStructure magnitude;
+    TemperatureScale scale;
+    Prefix *prefix = nullptr;
+
+    void convert(TemperatureScale target, Prefix *targetPrefix = nullptr) {
+        if (target == scale && prefix == targetPrefix) return;
+        if (prefix) magnitude *= MathStructure(prefix->value());
+        if (scale == TemperatureScale::fahrenheit) magnitude += MathStructure(45967, 100);
+        if (scale == TemperatureScale::celsius) magnitude += MathStructure(27315, 100);
+        if (fahrenheit(scale) != fahrenheit(target))
+            magnitude *= fahrenheit(scale) ? MathStructure(5, 9) : MathStructure(9, 5);
+        if (target == TemperatureScale::fahrenheit) magnitude -= MathStructure(45967, 100);
+        if (target == TemperatureScale::celsius) magnitude -= MathStructure(27315, 100);
+        if (targetPrefix) magnitude /= MathStructure(targetPrefix->value());
+        scale = target;
+        prefix = targetPrefix;
+    }
+
+    MathStructure quantity(Calculator *c) const {
+        auto result = magnitude;
+        MathStructure unit(temperatureUnit(c, scale));
+        unit.setPrefix(prefix);
+        result.transform(STRUCT_MULTIPLICATION, unit);
+        return result;
+    }
+};
+
+// Use the format-preserving parse to distinguish subtraction from adding a negative
+// reading. The ordinary parse flattens some signs before the affine category is known.
+class TemperatureSyntax {
+    Calculator *c;
+    const QalcRequest &request;
+public:
+    std::string error;
+    TemperatureSyntax(Calculator *calculator, const QalcRequest &owner) : c(calculator), request(owner) {}
+
+    const MathStructure *binding(const MathStructure &m) const {
+        if (!m.isVariable() || !m.variable()->isKnown()) return nullptr;
+        const auto found = std::find_if(request.bindings.begin(), request.bindings.end(), [&](const auto &binding) {
+            return binding.first == m.variable()->referenceName();
+        });
+        return found == request.bindings.end() ? nullptr : &found->second->exact;
+    }
+
+    bool hasReading(const MathStructure &m) const {
+        if (c->aborted()) return false;
+        if (temperatureScale(c, m)) return true;
+        if (const auto *value = binding(m)) return hasReading(*value);
+        for (size_t i = 0; i < m.size(); ++i) if (hasReading(m[i])) return true;
+        return false;
+    }
+
+    std::optional<Temperature> read(const MathStructure &m) {
+        if (c->aborted() || !error.empty()) return {};
+        if (const auto *value = binding(m)) return read(*value);
+        if (auto scale = temperatureScale(c, m)) return Temperature{MathStructure(1), *scale, m.prefix()};
+        if (m.isMultiplication() && m.size() == 2) {
+            for (size_t i = 0; i < 2; ++i) {
+                if (auto scale = temperatureScale(c, m[i]); scale && !hasUnit(m[1-i]) && !hasReading(m[1-i]))
+                    return Temperature{m[1-i], *scale, m[i].prefix()};
+            }
         }
-        const auto &operand = term.isPower() && term.size() == 2 ? term[0] : term;
-        if (auto scale = temperature(c, operand)) {
-            if (&operand == &term || !operand.isUnit()) ++count;
-            const bool subtraction = i > 0 && term.isMultiplication() && term.size() == 2
-                && term[0].isMinusOne() && term[1].isMultiplication() && hasUnit(term[1]);
-            if (!subtraction && &operand == &term) scales |= scale;
+        if ((m.isMultiplication() || m.isDivision()) && m.size() == 2) {
+            const size_t numerators = m.isDivision() ? 1 : 2;
+            for (size_t i = 0; i < numerators; ++i) {
+                const auto &scalar = m[1-i];
+                if (hasUnit(scalar) || hasReading(scalar)) continue;
+                if (auto value = read(m[i])) {
+                    const bool authoredMinus = scalar.isVariable() && scalar.variable()->referenceName() == "SangiAuthoredMinus";
+                    if (!difference(value->scale) && !authoredMinus) {
+                        error = "Can’t multiply temperatures";
+                        return {};
+                    }
+                    if (m.isDivision()) value->magnitude /= scalar;
+                    else value->magnitude *= scalar;
+                    return value;
+                }
+            }
+        }
+        if (m.isFunction() && m.function()->id() == FUNCTION_ID_ABS && m.size() == 1) {
+            if (auto value = read(m[0]); value && difference(value->scale)) {
+                value->magnitude.transform(m.function());
+                return value;
+            }
+        }
+        if (m.isNegate() && m.size() == 1) {
+            if (auto value = read(m[0])) {
+                value->magnitude.negate();
+                return value;
+            }
+        }
+        if (m.isAddition() && m.size() > 1) {
+            auto left = read(m[0]);
+            bool sawOther = !left;
+            for (size_t i = 1; i < m.size(); ++i) {
+                const bool subtract = m[i].isNegate() && m[i].size() == 1;
+                auto right = read(subtract ? m[i][0] : m[i]);
+                if (!right) {
+                    sawOther = true;
+                    if (left) error = "Temperature arithmetic needs two temperatures";
+                    continue;
+                }
+                if (sawOther || !left) { error = "Temperature arithmetic needs two temperatures"; return {}; }
+                const bool leftDelta = difference(left->scale), rightDelta = difference(right->scale);
+                if (!leftDelta && !rightDelta) {
+                    if (!subtract) {
+                        error = "Can’t add absolute temperatures. Subtract them, or add a temperature difference";
+                        return {};
+                    }
+                    right->convert(left->scale, left->prefix);
+                    left->magnitude -= right->magnitude;
+                    left->scale = differenceScale(left->scale);
+                    left->convert(left->scale);
+                } else if (leftDelta && !rightDelta) {
+                    if (subtract) {
+                        error = "Can’t subtract an absolute temperature from a temperature difference";
+                        return {};
+                    }
+                    left->convert(differenceScale(right->scale), right->prefix);
+                    right->magnitude += left->magnitude;
+                    left = std::move(right);
+                } else {
+                    right->convert(leftDelta ? left->scale : differenceScale(left->scale), left->prefix);
+                    if (subtract) left->magnitude -= right->magnitude;
+                    else left->magnitude += right->magnitude;
+                }
+            }
+            return error.empty() ? left : std::nullopt;
+        }
+        return {};
+    }
+
+    bool prepare(MathStructure &m) {
+        if (!hasReading(m)) return false;
+        if (auto value = read(m)) {
+            m = value->quantity(c);
+            return true;
+        }
+        if (!error.empty()) return false;
+        // Existing compound units (such as J/°C) are linear. Guard arithmetic on
+        // standalone readings without reinterpreting those unit products.
+        if (m.isMultiplication() || m.isDivision() || m.isPower() || m.isInverse()) {
+            for (size_t i = 0; i < m.size(); ++i) {
+                if (m[i].isUnit()) continue;
+                if (auto value = read(m[i])) {
+                    if (m.isMultiplication() && m.size() == 2 && thermalDenominator(c, m[1-i])) continue;
+                    if (!difference(value->scale) || m.isPower() || m.isInverse() ||
+                        m.size() != 2 || hasUnit(m[1-i]) || hasReading(m[1-i])) {
+                        error = "Can’t multiply temperatures";
+                        return false;
+                    }
+                }
+            }
+        }
+        bool changed = false;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (m[i].isUnit()) continue;
+            if (prepare(m[i])) { m.childUpdated(i + 1); changed = true; }
+        }
+        return changed;
+    }
+};
+
+static std::string preserveTemperatureSigns(const std::string &source) {
+    std::string result;
+    size_t start = 0;
+    char quote = '\0';
+    for (size_t i = 0; i < source.size(); ++i) {
+        if (quote) {
+            if (source[i] == '\\') ++i;
+            else if (source[i] == quote) quote = '\0';
+        } else if (source[i] == '\'' || source[i] == '"') quote = source[i];
+        else if (source[i] == '+') {
+            const auto minus = source.find_first_not_of(" (\t", i + 1);
+            if (minus == std::string::npos) continue;
+            const auto length = source[minus] == '-' ? 1 : source.compare(minus, 3, "−") == 0 ? 3 : 0;
+            if (!length) continue;
+            result.append(source, start, minus - start);
+            result += "SangiAuthoredMinus*";
+            start = minus + length;
+            i = start - 1;
         }
     }
-    if (m.isAddition() && scales == 3) return "Can’t add °C and °F temperatures";
-    if (((m.isMultiplication() || m.isDivision()) && count > 1)
-        || (m.isPower() && m.size() == 2 && !m[0].isUnit() && temperature(c, m[0]) && m[1].representsPositive())) {
-        return "Can’t multiply temperatures";
+    if (!start) return source;
+    result.append(source, start);
+    return result;
+}
+
+static bool convertTemperature(Calculator *c, Temperature &temperature, std::string units,
+                               const EvaluationOptions &eo, std::string &warning, std::string &error) {
+    std::string rest;
+    for (size_t index = 0; !units.empty() && !c->aborted(); ++index, units = rest) {
+        rest.clear();
+        c->separateToExpression(units, rest, eo, false);
+        const auto targetUnit = c->parse(units, eo.parse_options);
+        const auto target = temperatureScale(c, targetUnit);
+        if (!target) {
+            error = "Can't convert to incompatible units at target " + std::to_string(index);
+            return false;
+        }
+        if (difference(temperature.scale) != difference(*target)) {
+            if (!difference(temperature.scale)) {
+                error = "An absolute temperature needs an absolute target";
+                return false;
+            }
+            warning = "delta-target at " + std::to_string(index) + " " +
+                (*target == TemperatureScale::fahrenheit ? "Δ°F" : "Δ°C");
+            return true;
+        }
+        temperature.convert(*target, targetUnit.prefix());
     }
-    return {};
+    return !c->aborted();
 }
 
 static bool sharedUnit(const MathStructure &m, const MathStructure *&unit) {
@@ -2514,6 +2734,180 @@ static bool hasArgumentUnit(const MathStructure &m) {
     if (m.isFunction()) return false;
     for (size_t i = 0; i < m.size(); ++i) if (hasArgumentUnit(m[i])) return true;
     return false;
+}
+
+// Extract a standalone angle without dropping its authored unit. A compound
+// dimension such as rad/s is an ordinary quantity.
+static std::optional<AngleNotation> angleQuantity(Calculator *c, const MathStructure &value,
+                                                   MathStructure *magnitude = nullptr) {
+    const MathStructure *unit = nullptr;
+    MathStructure scalar(1);
+    if (value.isUnit()) unit = &value;
+    else if (value.isMultiplication()) {
+        for (size_t i = 0; i < value.size(); ++i) {
+            if (value[i].isUnit() && !unit) unit = &value[i];
+            else if (hasUnit(value[i]) || value[i].containsUnknowns()) return {};
+            else if (magnitude && scalar.isOne()) scalar = value[i];
+            else if (magnitude) scalar.multiply(value[i], true);
+        }
+    }
+    if (!unit) return {};
+    for (auto notation : authoredAngleNotations) {
+        if (unit->unit() != angleUnit(c, notation)) continue;
+        if (magnitude) {
+            if (unit->prefix() && !unit->prefix()->value().isOne()) scalar *= MathStructure(unit->prefix()->value());
+            *magnitude = std::move(scalar);
+        }
+        return notation;
+    }
+    return {};
+}
+
+static AngleNotation angleForm(QalcFormID form) {
+    switch (form) {
+        case QALC_FORM_RADIANS: return AngleNotation::radians;
+        case QALC_FORM_DEGREES: return AngleNotation::degrees;
+        case QALC_FORM_TURNS: return AngleNotation::turns;
+        default: return AngleNotation::quantity;
+    }
+}
+
+static MathStructure convertAngle(Calculator *c, MathStructure magnitude, AngleNotation source,
+                                  AngleNotation target, const EvaluationOptions &eo) {
+    if (source != target) {
+        auto turns = [](AngleNotation unit) {
+            switch (unit) {
+                case AngleNotation::degrees: return 360;
+                case AngleNotation::gradians: return 400;
+                default: return 1;
+            }
+        };
+        magnitude *= MathStructure(turns(target), turns(source));
+        if (source == AngleNotation::radians || target == AngleNotation::radians) {
+            MathStructure fullCircle(c->getVariableById(VARIABLE_ID_PI));
+            fullCircle.multiply(2);
+            if (source == AngleNotation::radians) magnitude /= fullCircle;
+            else magnitude *= fullCircle;
+        }
+        magnitude.eval(eo);
+    }
+    magnitude.transform(STRUCT_MULTIPLICATION, angleUnit(c, target));
+    return magnitude;
+}
+
+static std::optional<Number> piMultiple(const MathStructure &magnitude) {
+    const auto isPi = [](const MathStructure &part) {
+        return part.isVariable() && part.variable()->id() == VARIABLE_ID_PI;
+    };
+    if (isPi(magnitude)) return Number(1);
+    if (!magnitude.isMultiplication() || magnitude.size() != 2) return {};
+    for (size_t i = 0; i < 2; ++i) {
+        if (isPi(magnitude[i]) && magnitude[1-i].isNumber() && magnitude[1-i].number().isRational())
+            return magnitude[1-i].number();
+    }
+    return {};
+}
+
+// Preserve rational multiples of pi and fractional turns in their usual
+// notation. Keep the angle unit outside the fraction in the structured view.
+static bool exactAngleDisplay(Calculator *c, const MathStructure &value, MathStructure &display,
+                               const PrintOptions &po, std::string &text) {
+    MathStructure magnitude;
+    const auto notation = angleQuantity(c, value, &magnitude);
+    if (!notation || value.isApproximate()) return false;
+    if (*notation == AngleNotation::radians) {
+        const auto factor = piMultiple(magnitude);
+        if (!factor) return false;
+        auto coefficient = factor->numerator();
+        const auto denominator = factor->denominator();
+        const bool negative = coefficient.isNegative();
+        if (negative) coefficient.negate();
+        MathStructure pi(c->getVariableById(VARIABLE_ID_PI));
+        magnitude = pi;
+        if (!coefficient.isOne()) {
+            magnitude = MathStructure(coefficient);
+            magnitude.multiply(pi, true);
+        }
+        if (!denominator.isOne()) magnitude.transform(STRUCT_DIVISION, denominator);
+        auto fractional = po;
+        fractional.number_fraction_format = FRACTION_FRACTIONAL;
+        fractional.short_multiplication = true;
+        text = (negative ? "−" : "") + magnitude.print(fractional) + " rad";
+        if (negative) magnitude.transform(STRUCT_NEGATE);
+    } else if (*notation == AngleNotation::turns && magnitude.isNumber() && magnitude.number().isRational()) {
+        if (!magnitude.isInteger()) {
+            const auto denominator = magnitude.number().denominator();
+            magnitude = MathStructure(magnitude.number().numerator());
+            magnitude.transform(STRUCT_DIVISION, denominator);
+        }
+        text = magnitude.print(po) + " turn";
+    } else return false;
+    display = magnitude;
+    display.multiply(angleUnit(c, *notation));
+    return true;
+}
+
+static bool isAngleSum(Calculator *c, const MathStructure &m) {
+    if (c->aborted()) return false;
+    if (angleQuantity(c, m)) return true;
+    if (m.isNegate() && m.size() == 1) return isAngleSum(c, m[0]);
+    if (m.isMultiplication() && m.size() == 2 && m[0].isMinusOne()) return isAngleSum(c, m[1]);
+    if (!m.isAddition()) return false;
+    for (size_t i = 0; i < m.size(); ++i) if (!isAngleSum(c, m[i])) return false;
+    return m.size() > 0;
+}
+
+static std::optional<MathStructure> convertAngleTargets(Calculator *c, const MathStructure &parsed,
+                                                        const MathStructure &prepared, const QalcRequest &request,
+                                                        std::string units, EvaluationOptions eo, std::string &note) {
+    std::optional<AngleNotation> target;
+    std::string remaining;
+    for (; !units.empty() && !c->aborted(); units = remaining) {
+        remaining.clear();
+        c->separateToExpression(units, remaining, eo, false);
+        auto *unit = c->getActiveUnit(units);
+        if (!unit) return {};
+        target = angleQuantity(c, MathStructure(unit));
+        if (!target) return {};
+    }
+    if (!target || c->aborted() || prepared.containsUnknowns()) return {};
+    const bool inverse = std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); });
+    eo.keep_prefixes = true;
+    eo.auto_post_conversion = POST_CONVERSION_NONE;
+    MathStructure magnitude;
+    const MathStructure *source = &prepared;
+    if (prepared.isVariable() && !request.bindings.empty()) {
+        for (const auto &[name, binding] : request.bindings) {
+            if (prepared.variable()->referenceName() == name) { source = &binding->exact; break; }
+        }
+    }
+    auto scale = angleQuantity(c, *source, &magnitude);
+    auto evaluateAngleSource = [&](MathStructure value) {
+        value.eval(eo);
+        if (value.containsType(STRUCT_FUNCTION) && !c->aborted()) {
+            auto approximate = eo;
+            approximate.approximation = APPROXIMATION_TRY_EXACT;
+            value.eval(approximate);
+        }
+        return value;
+    };
+    if (scale) magnitude = evaluateAngleSource(std::move(magnitude));
+    else {
+        auto value = evaluateAngleSource(*source);
+        scale = angleQuantity(c, value, &magnitude);
+        if (!scale && value.isZero() && isAngleSum(c, *source)) {
+            scale = *target;
+            magnitude = 0;
+        } else if (!scale && !hasUnit(value) && (!value.isZero() || !hasArgumentUnit(*source))) {
+            if (!value.representsReal() || value.isInfinity() || value.containsType(STRUCT_FUNCTION)) return {};
+            const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+            scale = degrees ? AngleNotation::degrees : AngleNotation::radians;
+            magnitude = std::move(value);
+            if (!inverse) note = degrees ? "Read as degrees" : "Read as radians";
+        }
+    }
+    if (!scale || !magnitude.representsReal() || magnitude.isInfinity() || hasUnit(magnitude)) return {};
+    return convertAngle(c, std::move(magnitude), *scale, *target, eo);
 }
 
 static AngleNotation takeAngle(Calculator *c, MathStructure &argument, bool degrees) {
@@ -3227,6 +3621,14 @@ static MathStructure *numericMagnitude(MathStructure &value) {
 
 static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathStructure &value, bool conversion) {
     if (conversion && hasUnit(value)) {
+        MathStructure magnitude;
+        if (const auto angle = angleQuantity(c, value, &magnitude)) {
+            if (magnitude.isNumber()) {
+                if (*angle == AngleNotation::turns && magnitude.number().isRational()) return false;
+                return !terminatingDecimal(magnitude.number());
+            }
+            return *angle != AngleNotation::radians || !piMultiple(magnitude);
+        }
         if (const auto *part = numericMagnitude(value)) return !terminatingDecimal(part->number());
         if (!value.isMultiplication()) return false;
         bool pi = false, angle = false;
@@ -4203,7 +4605,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool complex_roots = form & 512;
     const bool plotting = form & 1024;
     const bool factor_field = form & 2048;
-    std::string result_note, solve_variable;
+    std::string result_note, solve_variable, thermalWarning;
+    bool compactRate = false, convertedAngle = false;
     int polynomialZeros = -1;
     double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
@@ -4242,6 +4645,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         factor = factor || to_factors;
     }
+    if (from == "SangiSpeedOfLight" && units.empty() && !formatOnly) {
+        units = "m/s";
+        input = from + " to " + units;
+    }
+    compactRate = units == "m/s" && from.find("SangiSpeedOfLight") != std::string::npos;
     if (canonical && po.base >= 2 && po.base <= 36) po.base = BASE_DECIMAL;
     if (evidence && evidence->outputBase != BASE_DECIMAL) po.base = evidence->outputBase;
 
@@ -4491,7 +4899,51 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool boolean = false, changed = false, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
-    if (formatOnly) {
+    TemperatureSyntax temperatures(c, request);
+    std::optional<Temperature> temperatureResult;
+    const bool thermalSource = !formatOnly && (hasUnit(parsed) || !request.bindings.empty()) && temperatures.hasReading(parsed);
+    if (thermalSource) {
+        auto syntax = eo.parse_options;
+        syntax.preserve_format = true;
+        auto thermal = c->parse(preserveTemperatureSigns(from), syntax);
+        temperatureResult = temperatures.read(thermal);
+        if (!temperatureResult && temperatures.prepare(thermal)) {
+            prepared = std::move(thermal);
+            changed = true;
+        }
+        if (!temperatures.error.empty()) {
+            c->endTemporaryStopMessages(false);
+            return fail(temperatures.error);
+        }
+    }
+    if (thermalSource && !temperatureResult && !units.empty()) {
+        std::string target = units, rest;
+        c->separateToExpression(target, rest, eo, false);
+        if (temperatureScale(c, c->parse(target, eo.parse_options))) {
+            c->endTemporaryStopMessages(false);
+            return fail("Can’t determine whether this is an absolute temperature or a difference");
+        }
+    }
+    if (formatOnly && preview && !units.empty()) temperatureResult = temperatures.read(parsed);
+    std::optional<MathStructure> angleResult;
+    if (!formatOnly && !temperatureResult && !units.empty() && !preview)
+        angleResult = convertAngleTargets(c, parsed, prepared, request, units, eo, result_note);
+    if (angleResult) {
+        result = std::move(*angleResult);
+        convertedAngle = true;
+        c->endTemporaryStopMessages(false);
+    } else if (temperatureResult) {
+        std::string error;
+        const bool converted = convertTemperature(c, *temperatureResult, units, eo, thermalWarning, error);
+        temperatureResult->magnitude = evaluated(temperatureResult->magnitude, eo);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (!converted) return fail(error);
+        if (preview && !thermalWarning.empty()) return fail("Choose a temperature difference unit");
+        if (!temperatureResult->magnitude.representsReal() || hasUnit(temperatureResult->magnitude))
+            return fail("Temperature needs a real magnitude");
+        result = temperatureResult->quantity(c);
+    } else if (formatOnly) {
         result = request.formatted->exact;
         solve_variable = request.formatted->solutionVariable;
         boolean = request.formatted->boolean;
@@ -4514,7 +4966,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool checkComparison = compare || (evidence && (parsed.isComparison() || isCall(parsed, FUNCTION_ID_SOLVE)));
     const bool undefined = indeterminate(parsed, eo, checkComparison)
         || (compare && hasUnit(parsed) && incompatibleUnitSum(parsed, eo));
-    const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
     const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
     const bool trig = parsed.containsUnknowns() && containsForwardTrig(parsed);
     const bool angleDerivative = trig && isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && parsed.size() >= 2
@@ -4635,7 +5086,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return fail("Matrix rows have different lengths");
     if (parsed.isFunction() && parsed.function()->referenceName() == "stdev" && parsed.size() == 1 &&
         (!parsed[0].isVector() || parsed[0].size() < 2)) return fail("stdev needs at least two values");
-    if (!temperature_issue.empty()) return fail(temperature_issue);
     if (to.empty() && hasUnit(parsed) && thermalDenominator(c, parsed)) {
         eo.auto_post_conversion = POST_CONVERSION_NONE;
         eo.sync_nonlinear_unit_relations = false;
@@ -5040,7 +5490,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
     }
     }
-    if (preview) {
+    if (preview && !temperatureResult) {
         *flags = 4;
         if (units.empty() || !result.containsType(STRUCT_UNIT) || result.containsUnknowns()) return nullptr;
         result = c->convert(result, units, eo, &target);
@@ -5056,6 +5506,24 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (c->aborted()) { *flags = 8; return nullptr; }
         if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
             || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
+    }
+    if (result.isZero() && !formatOnly && units.empty() && hasAngleUnit(c, parsed) && isAngleSum(c, parsed)) {
+        const auto scale = angleQuantity(c, parsed).value_or(
+            eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES ? AngleNotation::degrees : AngleNotation::radians);
+        const MathStructure *authored = nullptr;
+        if (sharedUnit(parsed, authored) && authored) result.transform(STRUCT_MULTIPLICATION, *authored);
+        else result.transform(STRUCT_MULTIPLICATION, angleUnit(c, scale));
+    }
+    if (formatOnly && evidence->angleView != QALC_FORM_EXACT) {
+        MathStructure magnitude;
+        const auto source = angleQuantity(c, result, &magnitude);
+        if (!source) return fail("This view needs an angle", QALC_STATUS_UNSUPPORTED);
+        magnitude.eval(eo);
+        result = convertAngle(c, magnitude, *source, angleForm(evidence->angleView), eo);
+        if (measurementDecimal(c, parsed, result, true)) {
+            form = 1;
+            evidence->significantFigures = 6;
+        }
     }
     if (compare) {
         if (!result.isZero() && !result.isOne())
@@ -5191,7 +5659,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             }
         }
     }
-    if (unit_error.empty() && !units.empty() && !preview) {
+    bool fullConversion = convertedAngle || temperatureResult.has_value() && !units.empty();
+    if (unit_error.empty() && !units.empty() && !preview && !temperatureResult && !convertedAngle) {
         MathStructure source = changed ? c->calculate(prepared, eo) : c->calculate(from, eo);
         std::string rest;
         size_t target_index = 0;
@@ -5231,7 +5700,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 MathStructure converted = chain ? c->convert(source, segment, eo) : result;
                 MathStructure ratio(source);
                 ratio.divide(requested);
-                if (!unitless(ratio, eo)) {
+                fullConversion = unitless(ratio, eo);
+                if (!fullConversion) {
                     MathStructure product(source);
                     product.multiply(requested);
                     if (unitless(product, eo)) {
@@ -5241,6 +5711,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         const bool pace = unitless(speed, eo);
                         MathStructure inverse_speed = c->parse("s/m", strict);
                         inverse_speed.multiply(requested);
+                        if (segment == "km/h" && (pace || unitless(inverse_speed, eo))) compactRate = true;
                         if (!pace && !unitless(inverse_speed, eo)) sanity_warning = "Inverted";
                     } else {
                         MathStructure preserved(source);
@@ -5279,13 +5750,31 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (evidence && evidence->outputBase != BASE_DECIMAL && (!original_integer || !sanity_warning.empty()))
         return fail(sanity_warning.empty() ? "This base needs a whole number" : sanity_warning, QALC_STATUS_UNSUPPORTED);
     if (form == 8 && po.base == BASE_DECIMAL) form = 0;
-    if (form == 0 && hasUnit(result)) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
+    if (form == 0 && hasUnit(result)) {
+        po.number_fraction_format = FRACTION_DECIMAL_EXACT;
+        if (fullConversion || units.empty() && formatOnly || from == "SangiPlanckConstant") {
+            if (const auto *part = numericMagnitude(result); part && terminatingDecimal(part->number())) {
+                const auto &n = part->number();
+                // Enough precision for all digits of a terminating rational, including
+                // any zeros before its first significant digit in fixed notation.
+                const auto digits = mpz_sizeinbase(mpq_numref(n.internalRational()), 10) +
+                    mpz_sizeinbase(mpq_denref(n.internalRational()), 2);
+                if (digits <= 2048) c->setPrecision(std::max(c->getPrecision(), static_cast<int>(digits)));
+            }
+        }
+    }
     if (evidence && !formatOnly && !preview && !boolean && solve_variable.empty()) {
         evidence->authoredUncertainty = from.find("±") != std::string::npos ||
             from.find("+/-") != std::string::npos || authoredUncertainty(parsed);
         evidence->measurementDecimal = !evidence->authoredUncertainty && measurementDecimal(c, parsed, result, !units.empty());
         if (!evidence->conversion && real && !hasUnit(result) && !result.isNumber())
             evidence->authoredConstant = authoredConstant(parsed);
+    }
+    if (form == 0 && (from == "SangiPlanckConstant" || from == "planck")) {
+        if (const auto *part = numericMagnitude(result); part && terminatingDecimal(part->number())) {
+            po.min_exp = EXP_PURE;
+            po.number_fraction_format = FRACTION_DECIMAL;
+        }
     }
     const bool roundDecimal = isCall(parsed, FUNCTION_ID_ROUND) && roundDecimalOperand(from) &&
         result.isNumber() && !result.isInteger() && terminatingDecimal(result.number());
@@ -5468,7 +5957,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         display = c->calculate(result, view);
     }
     if (exactSymbolicCalls) displayAngles(c, display);
-    if (solve_variable.empty()) display.format(po);
+    std::string exactAngle;
+    if (solve_variable.empty() && !(form == 0 && po.base == BASE_DECIMAL &&
+        exactAngleDisplay(c, result, display, po, exactAngle))) display.format(po);
     if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
@@ -5477,7 +5968,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool decimalComponents = form == 1 && solve_variable.empty() &&
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
     std::string answer = !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
-        : boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
+        : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
         if (result.isZero()) answer = "0";
@@ -5493,10 +5984,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             result.setApproximate(false);
         }
     }
-    if (evidence && evidence->significantFigures && hasUnit(result)) {
+    if ((compactRate || evidence && evidence->significantFigures) && hasUnit(result)) {
         for (size_t pos = 0; (pos = answer.find(" ∕ ", pos)) != std::string::npos; ++pos)
             answer.replace(pos, strlen(" ∕ "), "/");
     }
+    if (const auto scale = angleQuantity(c, result); scale == AngleNotation::turns && answer.size() >= 3 && answer.compare(answer.size() - 3, 3, " tr") == 0)
+        answer.replace(answer.size() - 2, 2, "turn");
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
     if (canonical && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
@@ -5529,6 +6022,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (warning.find("No unknown variable/symbol") != std::string::npos && !result.containsType(STRUCT_FUNCTION)) warning.clear();
     if (isCall(parsed, FUNCTION_ID_LIMIT)) warning.clear();
     if (!sanity_warning.empty()) warning = sanity_warning;
+    if (!thermalWarning.empty()) warning = thermalWarning;
     if (simplify && warning.empty() && parsed.equals(exact)) warning = "No supported rewrite found";
     if (warning.empty() && composite_modulus) warning = "Composite modulus";
     if (warning.empty() && result.isApproximate() && !request.formatted) {
@@ -5743,6 +6237,9 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
             break;
         case QALC_FORM_OCTAL: evidence.radix = 8; break;
         case QALC_FORM_ROMAN: evidence.outputBase = BASE_ROMAN_NUMERALS; break;
+        case QALC_FORM_RADIANS:
+        case QALC_FORM_DEGREES:
+        case QALC_FORM_TURNS: evidence.angleView = options.form_id; break;
         case QALC_FORM_MIXED:
         case QALC_FORM_PERCENT:
         case QALC_FORM_ENGINEERING: evidence.numberForm = options.form_id; break;
@@ -5769,17 +6266,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
 
 static const char *valueKind(const MathStructure &value) {
     if (value.isMatrix()) return "matrix";
-    if (hasUnit(value)) {
-        const MathStructure *unit = value.isUnit() ? &value : nullptr;
-        if (value.isMultiplication()) {
-            for (size_t i = 0; i < value.size(); ++i) {
-                if (value[i].isNumber()) continue;
-                if (unit || !value[i].isUnit()) return "quantity";
-                unit = &value[i];
-            }
-        }
-        return unit && unit->unit()->baseUnit() == shared()->getRadUnit()->baseUnit() ? "angle" : "quantity";
-    }
+    if (hasUnit(value)) return angleQuantity(shared(), value) ? "angle" : "quantity";
     if (value.representsComplex()) return "complex";
     if (!value.isApproximate() && value.isNumber() && value.number().isRational())
         return value.isInteger() ? "integer" : "rational";

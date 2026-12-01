@@ -28,6 +28,12 @@ struct HelpView: View {
     struct FormExample: Sendable {
         let source: String
         let form: FormID
+
+        func matches(_ resolution: Resolution) -> Bool {
+            resolution.status.successful && (form.isAngleScale
+                ? resolution.metadata.kind == .angle
+                : resolution.selected == form)
+        }
     }
 
     static let forms: [FormExample] = [
@@ -36,6 +42,7 @@ struct HelpView: View {
         .init(source: "1/(x^2-1) in partial fractions", form: .partialFractions),
         .init(source: "11/8 as mixed", form: .mixed),
         .init(source: "1/3 to 2 dp", form: .decimal),
+        .init(source: "pi/6 to degrees", form: .degrees),
     ].filter { Words.byID[$0.form]?.shipped == true }
 
     static func spelling(_ source: String, caretIsXOR: Bool) -> String {

@@ -329,7 +329,7 @@ final class BarModel {
             let typed = HelpView.spelling(example.source, caretIsXOR: options.caretIsXOR)
             let resolution = await resolver.evaluate(EvaluationInput(typed, math: options), preview: true)
             guard !Task.isCancelled, resolution.status.request != .busy else { return }
-            if let view = resolution.view, resolution.selected == example.form, resolution.status.successful {
+            if let view = resolution.view, example.matches(resolution) {
                 examples[example.source] = Answer(text: view.text, approximate: view.displayFidelity != .exact, tree: view.tree)
             }
         }
@@ -1088,7 +1088,11 @@ final class BarModel {
     }
 
     private var baseNote: String? {
-        if case let .assign(name, _)? = exact?.intent, presentedInput == input { return "↩ sets \(name)" }
+        if case let .assign(name, _)? = exact?.intent, presentedInput == input {
+            let assignment = "↩ sets \(name)"
+            if let note = exact?.note, note.hasPrefix("Read as ") { return note + "  ·  " + assignment }
+            return assignment
+        }
         if answerTooLarge != nil { return nil }
         if shownForm == .code { return shownLanguage.map { "in \($0.rawValue)" } }
         if exact?.isPolynomial == true { return lastGood?.answer.conditionText }
@@ -1127,7 +1131,9 @@ final class BarModel {
     }
 
     private var spokenSlotCondition: String? {
-        guard let visible = slotCondition else { return nil }
+        guard let visible = slotCondition else {
+            return precisionSpeech == nil && baseNote?.hasPrefix("Read as ") == true ? baseNote : nil
+        }
         let spoken = visible == "Original denominators must be nonzero"
             ? visible : visibleConditions.map(\.spoken).joined(separator: ", ")
         if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), without \(spoken)" }
@@ -1474,7 +1480,7 @@ final class BarModel {
             let radix = if selected == .base { exact.numericRadixRequest }
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
-            let retainedRequest = displayRequest ?? automatic ?? radix ?? (selected.isNumberView ? FormRequest(selected.id) : nil)
+            let retainedRequest = displayRequest ?? automatic ?? radix ?? (selected.isNumberView || selected.id.isAngleScale ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
             case .exact, .fraction: break

@@ -330,7 +330,7 @@ final class Engine: Sendable {
     }
 
     func previewUnit(_ target: String, of value: EngineValue, math: MathOptions) async -> Answer {
-        await run("0 to \(target)", unitPreview: true, formatting: value, math: math)
+        await run("0 to \(Reading.unitWords(target))", unitPreview: true, formatting: value, math: math)
     }
 
     enum TargetWord { case unit, other, unknown }
@@ -603,6 +603,9 @@ final class Engine: Sendable {
                     let stopped = flagsDecoded.stopped || nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT
                     let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR || nativeStatus == QALC_STATUS_SIZE_LIMIT
                     var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    if let engineMessage, let delta = InputDiagnostic.deltaTarget(engineMessage, in: diagnosticInput ?? expression) {
+                        issue = delta
+                    }
                     if engineMessage == "XOR needs whole numbers", math.caretIsXOR {
                         let cuts = Reading.conversions(in: source)
                         let body = source[..<(cuts.first?.lowerBound ?? source.endIndex)]
