@@ -38,8 +38,8 @@ enum Status: Equatable {
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
         if message.hasPrefix("Complex roots for ") { return .error(AttributedString("No real solution")) }
-        if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition "))) ||
-            message == "Symbolic trig calculus in degrees isn't supported yet" {
+        if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition ") || message.hasPrefix("Prime factors: "))) ||
+            message == "No supported rewrite found" || message == "Symbolic trig calculus in degrees isn't supported yet" {
             return .info(AttributedString(message))
         }
         if message.hasPrefix("Every "), message.hasSuffix(" is a solution") { return .warning(AttributedString(message)) }

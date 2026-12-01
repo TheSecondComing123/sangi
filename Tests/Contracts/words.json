@@ -1,0 +1,477 @@
+[
+  {
+    "id": "phrase-factored",
+    "source": "x^2-1 factored",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "(x − 1)(x + 1)",
+      "copy": "(x - 1)*(x + 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "phrase-expanded",
+    "source": "(x+1)^3 expanded",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "expanded",
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "x³ + 3x² + 3x + 1",
+      "copy": "x^3 + 3*x^2 + 3*x + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "phrase-filler",
+    "source": "convert (x+1)^2 to factored form",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "(x + 1)²",
+      "copy": "(x + 1)^2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "phrase-binary",
+    "source": "what is 255 in binary?",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary",
+      "selectedForm": "binary",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "1111 1111",
+      "copy": "1111 1111",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "phrase-verb",
+    "source": "factor 360",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "2³ ⋅ 3² ⋅ 5",
+      "copy": "2³ ⋅ 3² ⋅ 5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "nested-verb",
+    "source": "factor(360)+1",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "361",
+      "copy": "361",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bare-noun",
+    "source": "255 hex",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "form-needs-connector",
+        "message": "Forms go after as, in or to",
+        "action": "Change to"
+      }
+    }
+  },
+  {
+    "id": "multi-form",
+    "source": "255 as hex as binary",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "hex",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "255",
+      "copy": "255",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "pick-one",
+        "message": "Pick one: hex or binary",
+        "action": "Keep binary"
+      }
+    }
+  },
+  {
+    "id": "unit-inch",
+    "source": "5 in to cm",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "12.7 cm",
+      "copy": "12.7 cm",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "unit-inch-target",
+    "source": "5 cm in in",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 1.9685 in",
+      "copy": "1.9685 in",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "unit-chain",
+    "source": "5 ft to cm to mm",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1524 mm",
+      "copy": "1524 mm",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "unit-bit",
+    "source": "8 byte to bits",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "64 bits",
+      "copy": "64 bits",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "exact-after-chain",
+    "source": "100 km/h to m/s as exact",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": "exact",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "(250 ∕ 9) m ∕ s",
+      "copy": "250/9 m/s",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "inapplicable",
+    "source": "x^2 as partial fractions",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "partial-fractions",
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "x²",
+      "copy": "x^2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Partial fractions needs a single-variable rational expression",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "standard-form-number",
+    "source": "6.02e23 as standard form",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "scientific",
+      "selectedForm": "scientific",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "scientific"
+      ],
+      "answer": "6.020E23",
+      "copy": "6.020E23",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "exponential-real",
+    "source": "1234 as exponential",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "scientific",
+      "selectedForm": "scientific",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "1.234E3",
+      "copy": "1.234E3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  }
+]

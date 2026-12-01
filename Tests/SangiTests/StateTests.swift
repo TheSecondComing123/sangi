@@ -300,7 +300,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
         ("255 to decimal", .decimal, "255"),
         ("5 m to decimal", .decimal, "5 m"),
         ("255 to oct", .octal, "0o377"),
-        ("255 to hex as code", .code, "255"),
+        ("255 to hex as code", .exact, "255"),
         ("0.000001234 to sci", .scientific, "1.234E−6"),
     ] {
         model.input = input

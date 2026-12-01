@@ -1,0 +1,195 @@
+import Foundation
+
+struct FormWord: Sendable {
+    enum Tier: Sendable { case v11, v12, later }
+
+    let id: FormID
+    let label: String
+    let canonical: String
+    let aliases: [String]
+    let kinds: Set<ResultKind>
+    let tier: Tier
+    let shipped: Bool
+    let description: String
+
+    init(_ id: FormID, _ description: String, label: String? = nil, canonical: String? = nil,
+         aliases: [String] = [], kinds: Set<ResultKind> = [], tier: Tier = .v11, shipped: Bool = true) {
+        self.id = id
+        self.label = label ?? id.rawValue.prefix(1).uppercased() + id.rawValue.dropFirst()
+        self.canonical = canonical ?? id.rawValue.replacingOccurrences(of: "-", with: " ")
+        self.aliases = aliases
+        self.kinds = kinds
+        self.tier = tier
+        self.shipped = shipped
+        self.description = description
+    }
+}
+
+enum Words {
+    static let connectors: Set<String> = ["as", "in", "to", "into", "->", "→"]
+    static let arrows: Set<String> = ["->", "→"]
+    static var leadingFiller: Regex<(Substring, Substring)> { /\s*(what\s+is|find|compute|express|write|convert|show)\s+/.ignoresCase() }
+    static var article: Regex<Substring> { /(?:a|an|the)\s+/.ignoresCase() }
+    static var trailingFiller: Regex<(Substring, Substring)> { /\s+(form|notation|number)$/.ignoresCase() }
+    static let participles: Set<String> = [
+        "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rounded", "decomposed",
+    ]
+    struct Verb: Sendable {
+        let spelling: String
+        var tier: FormWord.Tier = .v11
+    }
+
+    static let verbs: [Verb] = [
+        .init(spelling: "factorize"), .init(spelling: "factorise"), .init(spelling: "factors"), .init(spelling: "factor"),
+        .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "simplify"), .init(spelling: "together"),
+        .init(spelling: "cancel"), .init(spelling: "apart"), .init(spelling: "partial fractions"),
+        .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
+        .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
+        .init(spelling: "condense", tier: .v12),
+    ]
+
+    private static let verbsBySpelling = Dictionary(uniqueKeysWithValues: verbs.map { ($0.spelling, $0) })
+
+    static func leadingVerb(in source: String) -> Substring? {
+        guard let word = source.prefixMatch(of: /(?:partial\s+fractions\b|[A-Za-z]+)/.ignoresCase())?.0,
+              verbsBySpelling[spelling(word)]?.tier == .v11 else { return nil }
+        return word
+    }
+
+    static var precision: Regex<Substring> {
+        /(?:\d+\s+(?:dp|sf|sig\s+figs)|nearest\s+[^\s]+|rounded)/.ignoresCase()
+    }
+
+    private static let rational: Set<ResultKind> = [.integer, .rational]
+    private static let real: Set<ResultKind> = [.integer, .rational, .exactReal]
+    private static let algebra: Set<ResultKind> = [.polynomial, .rationalExpression]
+    private static let complex: Set<ResultKind> = [.complex]
+    private static let angle: Set<ResultKind> = [.angle, .integer, .rational, .exactReal]
+    private static let quantity: Set<ResultKind> = [.quantity]
+
+    static let forms: [FormWord] = [
+        .init(.exact, "unrounded value"),
+        .init(.fraction, "ratio of whole numbers", aliases: ["frac", "fractions"], kinds: rational),
+        .init(.mixed, "whole number and fraction", aliases: ["mixed fraction", "mixed numeral"], kinds: rational, shipped: false),
+        .init(.decimal, "decimal digits", aliases: ["dec", "decimals"]),
+        .init(.percent, "value per hundred", kinds: real, shipped: false),
+        .init(.scientific, "coefficient times a power of ten", aliases: ["sci", "standard form", "exponential", "e notation"], kinds: real),
+        .init(.engineering, "power of ten in multiples of three", aliases: ["eng"], kinds: real, shipped: false),
+        .init(.hex, "hexadecimal, base 16", aliases: ["hexadecimal"], kinds: rational),
+        .init(.binary, "binary, base 2", aliases: ["bin"], kinds: rational),
+        .init(.octal, "octal, base 8", aliases: ["oct"], kinds: [.integer]),
+        .init(.base, "digits in another radix", kinds: rational.union(quantity)),
+        .init(.roman, "roman numerals", kinds: [.integer]),
+        .init(.factored, "product of factors", aliases: ["factor", "factors", "factorization", "factorisation",
+              "factorized", "factorised", "prime", "primes", "prime factors", "prime factorization", "prime factorisation"],
+              kinds: algebra.union([.integer])),
+        .init(.expanded, "multiply out an expression", aliases: ["expand", "expansion", "standard form"], kinds: algebra),
+        .init(.combined, "combine into one fraction", aliases: ["together", "reduced"], kinds: [.rationalExpression]),
+        .init(.partialFractions, "sum of simpler rational terms", label: "Partial fractions",
+              aliases: ["partial fraction", "partial fraction decomposition", "decomposed", "apart", "pfd"], kinds: [.rationalExpression]),
+        .init(.longDivision, "polynomial quotient and remainder", label: "Long division",
+              aliases: ["division", "polynomial division", "mixed"], kinds: [.rationalExpression]),
+        .init(.rectangular, "real and imaginary parts", aliases: ["cartesian", "rect", "standard form"], kinds: complex, shipped: false),
+        .init(.polar, "magnitude and phase", kinds: complex, shipped: false),
+        .init(.exponential, "magnitude times a complex exponential", kinds: complex, shipped: false),
+        .init(.radians, "angle measured in radians", kinds: angle, shipped: false),
+        .init(.degrees, "angle measured in degrees", kinds: angle, shipped: false),
+        .init(.turns, "angle measured in turns", kinds: angle, shipped: false),
+        .init(.mixedUnits, "quantity in several units", label: "Mixed units", aliases: ["mixed"], kinds: quantity, shipped: false),
+        .init(.boolean, "truth value", label: "true/false", kinds: [.boolean], shipped: false),
+        .init(.number, "truth value as zero or one", kinds: [.boolean], shipped: false),
+        .init(.rref, "reduced row echelon form", label: "RREF", kinds: [.matrix], shipped: false),
+        .init(.basis, "basis vectors", kinds: [.matrix], shipped: false),
+        .init(.solutions, "solutions of an equation", kinds: [.solutions], shipped: false),
+        .init(.congruence, "residue and modulus", kinds: [.other], shipped: false),
+        .init(.pair, "pair of values", kinds: [.other], shipped: false),
+        .init(.bezout, "greatest divisor and coefficients", label: "Bézout", aliases: ["bézout"], kinds: [.other], shipped: false),
+        .init(.tuple, "ordered values", kinds: [.other], shipped: false),
+        .init(.list, "list of values", kinds: [.other], shipped: false),
+        .init(.latex, "latex source", label: "LaTeX", aliases: ["tex"]),
+        .init(.code, "source code", aliases: ["python"]),
+    ]
+
+    static let byID = Dictionary(uniqueKeysWithValues: forms.map { ($0.id, $0) })
+    private static let bySpelling = Dictionary(grouping: forms.flatMap { word in
+        ([word.canonical] + word.aliases).map { ($0, word) }
+    }, by: { $0.0 }).mapValues { $0.map(\.1) }
+
+    struct Target {
+        let phrase: Substring
+        let filler: [Substring]
+        let key: String
+        let forms: [FormWord]
+        var id: FormID? { forms.first?.id }
+        var baseTitle: String? {
+            if key.hasPrefix("base ") { return "Base " + key.dropFirst(5) }
+            return legacyBases[key]
+        }
+        var nativeUnit: Bool { [.degrees, .radians, .turns, .percent].contains(id) }
+        var nativeView: Bool { [.polar, .rectangular, .engineering].contains(id) && key != "standard form" }
+        var conflictName: String {
+            if let baseTitle { return baseTitle.lowercased() }
+            return forms.count > 1 ? key : forms.first?.canonical ?? key
+        }
+    }
+
+    private static let legacyBases = ["oct": "Octal", "octal": "Octal", "roman": "Roman",
+                                      "duodecimal": "Duodecimal", "bijective": "Bijective", "sexagesimal": "Sexagesimal"]
+    private static let rewriteWords: Set<String> = ["simplified", "rationalized", "rounded", "simplest", "simplify", "rationalize", "rationalised", "rationalise"]
+    static func spelling(_ phrase: Substring) -> String {
+        phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    static func target(_ text: Substring) -> Target? {
+        // Try the whole phrase before dropping filler, e.g. "standard form".
+        guard text.prefix(65).utf8.count <= 64 else { return nil }
+        var phrase = text
+        var filler: [Substring] = []
+        if let leading = phrase.prefixMatch(of: article) {
+            filler.append(Reading.trimmed(leading.0))
+            phrase = phrase[leading.range.upperBound...]
+        }
+        func match(_ phrase: Substring, filler: [Substring]) -> Target? {
+            let key = spelling(phrase)
+            let forms = bySpelling[key] ?? []
+            let base = key.hasPrefix("base ") || legacyBases[key] != nil
+            guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || rewriteWords.contains(key) else { return nil }
+            return Target(phrase: phrase, filler: filler, key: key,
+                          forms: forms.isEmpty && base ? [byID[.base]!] : forms)
+        }
+        if let whole = match(phrase, filler: filler) { return whole }
+        if let suffix = phrase.firstMatch(of: trailingFiller) {
+            return match(phrase[..<suffix.range.lowerBound], filler: filler + [suffix.1])
+        }
+        return nil
+    }
+
+    static func isPartialForm(_ phrase: Substring) -> Bool {
+        guard phrase.prefix(41).utf8.count <= 40 else { return false }
+        let text = phrase.prefixMatch(of: article).map { phrase[$0.range.upperBound...] } ?? phrase
+        let prefix = spelling(text)
+        return !prefix.isEmpty && bySpelling.keys.contains { $0 != prefix && $0.hasPrefix(prefix) }
+    }
+
+    static func correction(for phrase: Substring) -> String? {
+        guard phrase.prefix(41).utf8.count <= 40 else { return nil }
+        let text = spelling(phrase)
+        guard text.count >= 3, text.allSatisfy({ $0.isASCII && $0.isLetter }) else { return nil }
+        let matches = bySpelling.keys.filter { candidate in
+            guard abs(candidate.count - text.count) <= 1 else { return false }
+            let same = zip(candidate, text).prefix(while: { $0 == $1 }).count
+            let a = candidate.dropFirst(same), b = text.dropFirst(same)
+            if a.count == b.count { return a.dropFirst() == b.dropFirst() }
+            return a.count > b.count ? a.dropFirst() == b : a == b.dropFirst()
+        }.sorted()
+        return matches.first.flatMap { bySpelling[$0]?.first?.canonical }
+    }
+
+    static func formID(_ name: String) -> FormID? {
+        FormID(rawValue: name) ?? bySpelling[name.lowercased()]?.first?.id
+    }
+
+    static func form(for spelling: String, kind: ResultKind) -> FormID? {
+        bySpelling[spelling]?.first { $0.kinds.contains(kind) }?.id
+    }
+}

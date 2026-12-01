@@ -22,7 +22,7 @@ struct HelpView: View {
 
     static let actions = [
         "d/dx x^2", "int 0..1 x^2", "solve x^2 = 4", "plot sin x",
-        "2^10 mod 1000", "factor(360)", "255 to hex", "1 in to cm",
+        "2^10 mod 1000", "factor(360)", "255 to " + Words.byID[.hex]!.canonical, "1 in to cm",
     ]
 
     static func spelling(_ source: String, caretIsXOR: Bool) -> String {

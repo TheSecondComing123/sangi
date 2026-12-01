@@ -292,9 +292,11 @@ struct BarView: View {
         let ghost = model.ghost
         let rawTail = ghost.isEmpty || wave != nil ? "" : model.completionPrefix
         let source = model.input
+        let wordSpans = model.wordSpans
         let names = Set(model.variables.map(\.name))
         let candidate = !source.isEmpty && source.utf16.count <= Reading.previewLimit && model.isAppending && !model.isComposing
-            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR).hasFormatting)
+            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
+                wordSpans: wordSpans).hasFormatting)
         let held = model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
@@ -327,7 +329,8 @@ struct BarView: View {
                     ViewThatFits(in: held ? [.horizontal, .vertical] : .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
                             InputMath(source: String(source.dropLast(rawTail.count)), size: inputSize, logReading: model.logReading,
-                                      variables: names, wave: wave, waveVisible: waveVisible, caretIsXOR: model.math.caretIsXOR)
+                                      variables: names, wave: wave, waveVisible: waveVisible, caretIsXOR: model.math.caretIsXOR,
+                                      wordSpans: wordSpans)
                                 .foregroundStyle(Theme.ink2)
                                 .e2eBaseline("math-baseline", active: visible)
                                 .e2eGlyph("input-math", region: "input-math", active: visible)

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Sangi
 
@@ -272,4 +273,179 @@ import Testing
     #expect(compoundReplay.view?.text == "1 ∕ 2")
     let pole = await resolver.evaluate(EvaluationInput("replace(tan(x)*cos(x),x,90)", math: math))
     #expect(pole.status.validity == .undefined)
+}
+
+@Test func registryClaimsFormsBeforeUnitFallback() async {
+    #expect(Set(Words.forms.map(\.id)) == Set(FormID.allCases))
+    #expect(Words.forms.allSatisfy { $0.label.count <= 17 && $0.description.count <= 40 })
+    #expect(Reading("255 in frac").writtenForm == .fraction)
+    let complex = await Resolver().evaluate(EvaluationInput("1+i to exponential"))
+    #expect(complex.metadata.kind == .complex && complex.view?.text == "√(2) ⋅ e^((iπ) ∕ 4)")
+    #expect(complex.status.info == nil)
+    for (source, id) in [
+        ("1234 as exponential", FormID.scientific),
+        ("6.02e23 as standard form", .scientific),
+        ("(x+1)^2 as standard form", .expanded),
+        ("(x^3+2)/(x-1) to long division", .longDivision),
+        ("(x^3+2)/(x-1) as mixed", .longDivision),
+    ] {
+        let result = await Resolver().evaluate(EvaluationInput(source))
+        #expect(result.selected == id, Comment(rawValue: source))
+    }
+}
+
+@Test func connectorTargetsCommitOnlyCompleteRegisteredPhrases() async {
+    let engine = Engine()
+    for source in ["255 as hex", "255 in hex", "255 to hex", "255 into hexadecimal", "255->hex", "255→hex"] {
+        #expect(await engine.evaluate(EvaluationInput(source)).selected == .hex, Comment(rawValue: source))
+    }
+    #expect(Reading("1/(x^2-1) in partial  fractions").writtenForm == .partialFractions)
+    #expect(Reading("length(\"255 to hex\")").writtenForm == nil)
+    #expect(Reading("mean([255, 'as binary'])").writtenForm == nil)
+    #expect(Reading("sum(255 to binary)").writtenForm == nil)
+    let draft = await engine.evaluate("255 as partial", canonical: true, allowPartialTargets: true)
+    #expect(draft.draftTarget && draft.text == "255" && draft.wordSpans.isEmpty)
+    #expect(await engine.evaluate(EvaluationInput("255 as partial")).status.validity == .invalidInput)
+    #expect(await engine.evaluate(EvaluationInput("255 in hexx")).status.info?.message ==
+            "Unknown form or unit `hexx`. Did you mean `hex`?")
+    #expect(await engine.evaluate(EvaluationInput("255 to")).status.info?.code == "missing-target")
+    #expect(await engine.evaluate(EvaluationInput("255 as base")).status.validity == .invalidInput)
+}
+
+@Test func bothInchReadingsRoundTrip() async {
+    let engine = Engine()
+    #expect(Reading("5 in in cm").expression == "5 in to cm")
+    #expect(Reading("5 cm in in").expression == "5 cm to in")
+    #expect(await engine.evaluate("5 in in cm to in").text == "5 in")
+    #expect(await engine.evaluate("5 cm in in to cm").text == "5 cm")
+    #expect(await engine.evaluate("5 in in in").text == "5 in")
+    #expect(await engine.evaluate("5 in in in as exact").text == "5 in")
+    #expect(await engine.evaluate(EvaluationInput("5 in in factored")).status.info?.code == "form-not-applicable")
+    #expect(await engine.evaluate("5 cm in in as exact").text == "(250 ∕ 127) in")
+    #expect(await engine.evaluate("5'10\" to cm as exact").text == "177.8 cm")
+    #expect(await engine.evaluate("5 N (2)").text == "10 N")
+    #expect(Reading.pendingConversionSource(in: "5 m^2 in") == "5 m^2")
+    #expect(Reading.pendingConversionSource(in: "5 m^(-2) in") == "5 m^(-2)")
+    #expect(Reading.pendingConversionSource(in: "2^3 in") == nil)
+    #expect(await engine.evaluate("5 in / s").text == "5 in ∕ s")
+}
+
+@Test func unitChainThenViewPreservesConvertedValue() async throws {
+    let resolver = Resolver()
+    let exact = await resolver.evaluate(EvaluationInput("100 km/h to m/s as exact"))
+    #expect(exact.metadata.kind == .quantity && exact.selected == .exact)
+    #expect(exact.view?.copyText == "250/9 m/s")
+    let decimal = await resolver.view(FormRequest(.decimal), of: exact)
+    #expect(decimal.metadata.kind == .quantity && decimal.selected == .decimal)
+    #expect(try #require(decimal.view?.copyText) == "27.(7) m ∕ s")
+    #expect(decimal.value === exact.value)
+    let chained = await resolver.evaluate(EvaluationInput("5 ft to cm to mm"))
+    #expect(chained.view?.copyText == "1524 mm")
+    let incompatible = await resolver.evaluate(EvaluationInput("5 ft to kg to mm as exact"))
+    #expect(incompatible.status.validity == .invalidInput)
+}
+
+@Test func viewGrammarReportsConflictAndFixRanges() throws {
+    let source = "  what is 𝟐𝟓𝟓 as mixed as hex?"
+    let reading = Reading(source)
+    #expect(reading.formConflict)
+    #expect(reading.diagnostic?.message == "Pick one: mixed or hex")
+    let fix = try #require(reading.diagnostic?.fix)
+    let range = try #require(Range(fix.range, in: source))
+    var repaired = source
+    repaired.replaceSubrange(range, with: fix.replacement)
+    #expect(repaired == "  what is 𝟐𝟓𝟓 as hex?")
+    let unitSteps = "5 ft as hex to cm as exact"
+    let edit = try #require(Reading(unitSteps).diagnostic?.fix)
+    var conversion = unitSteps
+    conversion.replaceSubrange(try #require(Range(edit.range, in: unitSteps)), with: edit.replacement)
+    #expect(conversion == "5 ft to cm as exact")
+    #expect(Reading("255 as base 3 as base 5").diagnostic?.message == "Pick one: base 3 or base 5")
+    #expect(Reading("255 as rounded as hex").diagnostic?.message == "Pick one: rounded or hex")
+    #expect(Reading("7 mod 3 as hex as binary").diagnostic?.fix?.label == "Keep binary")
+    let command = "factor of 360 as hex"
+    let repair = try #require(Reading(command).diagnostic?.fix)
+    #expect((command as NSString).replacingCharacters(in: repair.range, with: repair.replacement) == "360 as hex")
+}
+
+@Test @MainActor func fillerIsStrippedAndRangesKept() {
+    let source = "  what  is 𝟐𝟓𝟓 in the binary notation?  "
+    let reading = Reading(source)
+    #expect(reading.expression == "255")
+    #expect(reading.form == .binary)
+    let syntax = InputSyntax(source, wordSpans: reading.wordSpans)
+    #expect(syntax.nodes.filter {
+        if case .filler = $0 { true } else { false }
+    } == [.filler("what  is"), .filler("the"), .filler("notation"), .filler("?")])
+    #expect(syntax.nodes.contains(.formWord("binary")))
+    #expect(!InputSyntax(source).nodes.contains(.formWord("binary")))
+    #expect(Reading("convert (x+1)^2 to factored form").expression == "(x+1)^2")
+    #expect(Reading("5 in to cm").wordSpans.isEmpty)
+    let unit = "express 1 rad as degrees notation"
+    #expect(Reading(unit).wordSpans.map { (unit as NSString).substring(with: $0.range) } == ["express", "notation"])
+    let derivative = "d/dx x^2 as latex"
+    let derivativeSyntax = InputSyntax(derivative, wordSpans: Reading(derivative).wordSpans)
+    #expect(derivativeSyntax.nodes.contains(.formWord("latex")))
+    #expect(derivativeSyntax.nodes.first.map {
+        if case .multiply(let source) = $0, case .divide? = source.first { true } else { false }
+    } == true)
+}
+
+@Test func participleWhitelistOnly() async {
+    let resolver = Resolver()
+    let bare = await resolver.evaluate(EvaluationInput("255 hex"))
+    #expect(bare.status.validity == .invalidInput)
+    #expect(bare.status.info?.code == "form-needs-connector")
+    #expect(Reading("255 hex").diagnostic?.fix?.replacement == "255 in hex")
+    let unicode = "𝟐𝟓𝟓 hex"
+    let repair = Reading(unicode).diagnostic?.fix
+    #expect(repair.map { (unicode as NSString).replacingCharacters(in: $0.range, with: $0.replacement) } == "𝟐𝟓𝟓 in hex")
+    #expect(await resolver.evaluate(EvaluationInput("x^2-1 factored")).selected == .factored)
+    #expect(await resolver.evaluate(EvaluationInput("(x+1)^3 expanded")).selected == .expanded)
+    #expect(Reading("5 in").diagnostic == nil)
+}
+
+@Test func nestedVerbIsAFunctionValue() async {
+    let engine = Engine()
+    #expect(await engine.evaluate("factor(360)+1").text == "361")
+    #expect(await engine.evaluate(EvaluationInput("factor 360")).selected == .factored)
+    #expect(await engine.evaluate(EvaluationInput("simplify(x+1)")).status.info?.code == "no-supported-rewrite")
+    let changed = await engine.evaluate(EvaluationInput("simplify(sin(x)^2+cos(x)^2)"))
+    #expect(changed.view?.text == "1" && changed.status.info == nil)
+}
+
+@Test func primeAliasIsIntegerOnly() async {
+    let resolver = Resolver()
+    #expect(await resolver.evaluate(EvaluationInput("36 as prime")).selected == .factored)
+    let algebra = await resolver.evaluate(EvaluationInput("x^2-1 as prime"))
+    #expect(algebra.selected == .expanded && algebra.status.info?.code == "form-not-applicable")
+    #expect(await resolver.evaluate(EvaluationInput("x^2-1 as factored")).selected == .factored)
+}
+
+@Test func invOverloadsAndAliasesResolveTheirOwnKinds() async throws {
+    let inverse = try #require(LibraryEntry.bySpelling["inv"])
+    #expect(Set(inverse.map(\.id)).count == 3)
+    #expect(Set(inverse.map(\.template)) == ["inv(matrix)", "inv(a, m)", "inv(matrix, m)"])
+    let resolver = Resolver()
+    for entry in inverse {
+        let result = await resolver.evaluate(EvaluationInput(entry.example))
+        #expect(result.status.successful)
+        #expect(result.metadata.kind == (entry.operand == .matrix ? .matrix : .integer))
+    }
+    #expect(LibraryEntry.byName["choose"]?.name == "nCr")
+    #expect(LibraryEntry.byName["perm"]?.name == "nPr")
+    #expect(LibraryEntry.byName["frac"]?.name == "fpart")
+    #expect(LibraryEntry.byName["rk"]?.name == "rank")
+    #expect(LibraryEntry.byName["dist"]?.name == "distance")
+    #expect(!LibraryEntry.entries.contains { ["rk", "dist", "N", "frac"].contains($0.name) })
+}
+
+@Test func samplecovIsNotRegistered() async {
+    #expect(LibraryEntry.byName["samplecov"] == nil)
+    #expect(LibraryEntry.byName["n"] == nil)
+    let engine = Engine()
+    #expect(await engine.evaluate("samplecov([1,2,3],[3,2,1])").isError)
+    #expect(await engine.evaluate("N(1/3)").isError)
+    #expect(await engine.evaluate("fpart(-8/3)").text == "−2 ∕ 3")
+    #expect(await engine.evaluate("frac(-8/3)").text == "−2 ∕ 3")
 }

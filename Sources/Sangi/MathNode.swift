@@ -29,6 +29,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case variable(String)
     case unit(String)
     case text(String)
+    case formWord(String)
+    case filler(String)
     case add([MathNode])
     case multiply([MathNode])
     case divide(MathNode, MathNode)

@@ -53,8 +53,9 @@ enum Completion: Equatable {
 
     static func atEnd(of input: String) -> Self? {
         guard input.utf16.count <= Reading.previewLimit else { return nil }
-        if let match = input.wholeMatch(of: /(.*\S)(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)([\p{L}°µ0-9²³\/^]*)/.ignoresCase()) {
-            return .target(source: String(match.1), prefix: String(match.2))
+        if let match = input.wholeMatch(of: /(.*\S)(\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)([\p{L}°µ0-9²³\/^]*)/.ignoresCase()),
+           let connector = Reading.conversions(in: input).last, match.2.indicesRange.overlaps(connector) {
+            return .target(source: String(match.1), prefix: String(match.3))
         }
         if input.wholeMatch(of: /.*\s(?:to|in|as|into)/.ignoresCase()) != nil { return nil }
         if let match = input.wholeMatch(of: /.*[0-9]\s+([\p{L}°µ0-9²³\/^]*)/) {
@@ -86,7 +87,7 @@ enum Completion: Equatable {
             name = token.first?.isLetter == true ? token.lowercased() : ""
         }
         for call in stack.reversed() {
-            if let entry = LibraryEntry.byName[call.name], !entry.arguments.isEmpty {
+            if let entry = LibraryEntry.byName[call.name], entry.shipped, !entry.arguments.isEmpty {
                 return ArgumentHint(entry: entry, index: call.index)
             }
         }
@@ -100,7 +101,9 @@ enum Completion: Equatable {
         let recentMatches = recent.lazy.filter { $0.input != input && $0.input.lowercased().hasPrefix(wholePrefix) }.prefix(2)
         let variableMatches = variables.filter { $0.name != prefix && $0.name.hasPrefix(prefix) }.prefix(2)
         let library = LibraryEntry.entries.lazy.filter {
-            $0.name.lowercased().hasPrefix(wordPrefix) && ($0.name != prefix || !$0.arguments.isEmpty)
+            ($0.name.lowercased().hasPrefix(wordPrefix) ||
+             ["nCr", "nPr"].contains($0.name) && $0.aliases.contains { $0.hasPrefix(wordPrefix) })
+                && ($0.name != prefix || !$0.arguments.isEmpty)
         }
         return library.prefix(5 - recentMatches.count - variableMatches.count).map(Suggestion.library)
             + variableMatches.map(Suggestion.variable) + recentMatches.map(Suggestion.recent)

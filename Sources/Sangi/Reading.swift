@@ -68,12 +68,22 @@ struct ScopeRegion: Equatable {
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
+    struct WordSpan: Equatable, Sendable {
+        enum Kind: Sendable { case filler, formWord }
+        var range: NSRange
+        let kind: Kind
+    }
+
+    var wordSpans: [WordSpan] = []
+    var contextualForm: String?
+    var primeAlias = false
+    var draftTarget = false
     enum ScalarNotation: Equatable, Sendable {
         case none, exact, scientific, decimal
     }
 
     static let previewLimit = 512
-    static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
+    static var token: Regex<Substring> { #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
     static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring?, Substring?)> {
         /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?)?/
@@ -175,7 +185,7 @@ struct Reading: Equatable {
     var simplify = false
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
-    var formConflict: [FormID] = []
+    var formConflict = false
     var writtenForm: FormID?
     var codeLanguage: CodeLanguage?
     var validateXOR = false
@@ -199,11 +209,13 @@ struct Reading: Equatable {
                               "sec": "s", "secs": "s", "mo": "month", "sqft": "ft^2", "degc": "°C", "degf": "°F"]
 
     // A conversion word can also be an inch or an electrical unit. Split only at top level.
-    static func conversions(in input: String, isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
-        let tokens = input.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+    static func conversions(in input: String, range: Range<String.Index>? = nil,
+                            isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
+        let body = range.map { input[$0] } ?? input[...]
+        let tokens = body.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         var depth = 0
         var cuts: [Range<String.Index>] = []
-        var start = input.startIndex
+        var start = body.startIndex
         for (i, match) in tokens.enumerated() {
             let word = match.0.lowercased()
             if ["(", "[", "{"].contains(word) { depth += 1 }
@@ -211,14 +223,17 @@ struct Reading: Equatable {
             guard depth == 0, i > 0, match.range.lowerBound > start else { continue }
             let previous = tokens[i - 1]
             let next = i + 1 < tokens.count ? tokens[i + 1] : nil
-            if !["→", "->"].contains(word) {
-                guard ["to", "in", "into", "as"].contains(word),
-                      input[input.index(before: match.range.lowerBound)].isWhitespace,
+            guard Words.connectors.contains(word) else { continue }
+            if !Words.arrows.contains(word) {
+                guard input[input.index(before: match.range.lowerBound)].isWhitespace,
                       next == nil || input[match.range.upperBound].isWhitespace else { continue }
                 if word == "in" {
                     if next == nil, !cuts.isEmpty, ["ft", "yd", "mi"].contains(previous.0) { continue }
-                    if next == nil, previous.0.first?.isNumber == true,
-                       i < 2 || tokens[i - 2].0 != "^" { continue }
+                    if next == nil, (previous.0.first?.isNumber == true || [")", "]"].contains(previous.0)) {
+                        let head = trimmed(body[..<match.range.lowerBound]).suffix(64)
+                        let unitPower = head.firstMatch(of: /\p{L}\s*(?:(?:\^|\*\*)\s*\(?\s*[+−-]?\d+\)?|[²³])$/) != nil
+                        if !unitPower { continue }
+                    }
                     if let next {
                         if ["/", "∕", "×", "*", "^", ")", "%", "→", "->", "to", "as", "into"].contains(next.0.lowercased()) { continue }
                         if next.0 == "+", previous.0.first?.isNumber == true { continue }
@@ -226,12 +241,19 @@ struct Reading: Equatable {
                            i + 2 < tokens.count, tokens[i + 2].0.first?.isNumber == true { continue }
                         if previous.0.first?.isNumber == true, next.0.first?.isNumber == true, i + 2 < tokens.count,
                            tokens[i + 2].0.wholeMatch(of: name) != nil { continue }
-                        if cuts.isEmpty, !isForm(next.0), next.0.lowercased() != "base" {
+                        if cuts.isEmpty, !isForm(next.0), Words.correction(for: next.0) == nil, next.0.lowercased() != "base" {
                             let text = String(next.0)
                             if ["x", "y", "z"].contains(text) || isCall(input, after: next.range.upperBound)
                                 || isFunction(text) || (text.count > 2 && "xyz".contains(text.last!) && isFunction(String(text.dropLast()))) { continue }
                         }
-                        if next.0.lowercased() == "in", i + 2 < tokens.count { continue }
+                        if next.0.lowercased() == "in", i + 2 < tokens.count {
+                            let following = tokens[i + 2].0.lowercased()
+                            let sourceEndsInInches = previous.0.first?.isNumber == true &&
+                                (following == "in" || Words.participles.contains(following))
+                            if sourceEndsInInches || !Words.connectors.contains(following) &&
+                                !["/", "∕", "×", "*", "^", "**"].contains(following) &&
+                                !Words.participles.contains(following) { continue }
+                        }
                     }
                 }
             }
@@ -432,7 +454,8 @@ struct Reading: Equatable {
                         decimalComma: Bool = Locale.current.decimalSeparator == ",") -> (String, InputDiagnostic?) {
         // An apostrophe can group digits, or delimit quoted text.
         let source = source.contains("'") || source.contains("’") ? source.replacing(token) { match in
-            guard match.0.first?.isNumber == true else { return String(match.0) }
+            guard match.0.first?.isNumber == true, !match.0.hasSuffix("'"),
+                  !match.0.hasSuffix("\""), !match.0.hasSuffix("″") else { return String(match.0) }
             return String(match.0.replacing(/['’]/, with: "_"))
         } : source
         let tokens = source.matches(of: token)
@@ -588,8 +611,8 @@ struct Reading: Equatable {
     static func pendingConversionSource(in input: String) -> String? {
         guard let end = input.lastIndex(where: { !$0.isWhitespace }) else { return nil }
         let tail = input[...end]
-        guard tail.last == "→" || tail.hasSuffix("->")
-                || tail.suffix(5).firstMatch(of: /\s(?:to|in|as|into)$/.ignoresCase()) != nil,
+        guard tail.last == "→" || tail.hasSuffix("->") ||
+              tail.suffix(5).firstMatch(of: /\s(?:to|in|as|into)$/.ignoresCase()) != nil,
               percentChange(in: input) == nil, let last = conversions(in: input).last,
               input[last.upperBound...].allSatisfy(\.isWhitespace) else { return nil }
         let head = input[..<last.lowerBound]
@@ -597,19 +620,15 @@ struct Reading: Equatable {
         return String(head[...end])
     }
 
-    private static var expressionVerb: Regex<Substring> {
-        /factor(?:s|ize|ise)?|expand|solve|simplify|together|cancel|apart|partial\s+fractions|zeros|roots|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
-    }
-
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
          variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
-         trackForms: Bool = false, externalForm: FormID? = nil) {
+         externalForm: FormID? = nil, allowPartialTargets: Bool = false) {
         implicitDegrees = math.degrees
         let normalizedText = Self.normalizedCharacters(input)
         let (typed, whitespace) = Self.compactWhitespace(normalizedText)
         defer {
-            if let issue = diagnostic, typed.utf16.count != input.utf16.count {
+            if typed.utf16.count != input.utf16.count, diagnostic != nil || !wordSpans.isEmpty {
                 var shortened: [Int] = []
                 var offset = 0
                 for scalar in input.unicodeScalars {
@@ -620,13 +639,25 @@ struct Reading: Equatable {
                         offset += scalar.utf16.count
                     }
                 }
-                diagnostic = issue.remapRanges { position in
+                func originalPosition(_ position: Int) -> Int {
                     let expanded = position + whitespace.prefix(while: { $0.end <= position }).reduce(0) { $0 + $1.removed }
-                    return expanded + shortened.prefix(while: { $0 <= expanded }).count
+                    var original = expanded
+                    for offset in shortened where offset <= original { original += 1 }
+                    return original
+                }
+                diagnostic = diagnostic?.remapRanges(originalPosition)
+                wordSpans = wordSpans.map { span in
+                    let start = originalPosition(span.range.location)
+                    return WordSpan(range: NSRange(location: start, length: originalPosition(NSMaxRange(span.range)) - start),
+                                    kind: span.kind)
                 }
             }
         }
-        var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = Self.trimmed(typed[...])
+        func span(_ text: Substring, _ kind: WordSpan.Kind) -> WordSpan {
+            WordSpan(range: NSRange(text.indicesRange, in: typed), kind: kind)
+        }
+        var s = String(body)
         expression = s
         if s.utf8.count > 4096, s.utf8.dropFirst(s.hasPrefix("-") || s.hasPrefix("−") ? s.first!.utf8.count : 0)
             .allSatisfy({ (48...57).contains($0) }) { return }
@@ -635,9 +666,34 @@ struct Reading: Equatable {
             return
         }
         if Self.openMatrix(s) || Self.isBareDerivative(s) { unfinished = true; return }
-        let authoredRelations = Relations(typed)
+        if let leading = body.prefixMatch(of: Words.leadingFiller) {
+            wordSpans.append(span(leading.1, .filler))
+            body = body[leading.range.upperBound...]
+        }
+        if body.last == "?", Self.isTopLevelEnd(body), body.prefixMatch(of: /is\s+/.ignoresCase()) == nil {
+            wordSpans.append(span(body.suffix(1), .filler))
+            body = Self.trimmed(body.dropLast())
+        }
+        s = String(body)
+        guard !s.isEmpty else { unfinished = !input.isEmpty; return }
+        if s.contains("N") || s.lowercased().contains("samplecov") {
+            let tokens = body.matches(of: Self.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+            if let i = tokens.indices.first(where: { i in
+                guard tokens.indices.contains(i + 1), tokens[i + 1].0 == "(" else { return false }
+                if tokens[i].0.lowercased() == "samplecov" { return true }
+                return tokens[i].0 == "N" && (i == 0 ||
+                    tokens[i - 1].0.last.map { !$0.isLetter && !$0.isNumber && !")]".contains($0) } == true)
+            }) {
+                let word = tokens[i].0
+                let message = word == "N" ? "N(…) is unavailable. Use as decimal after an expression" : "Unknown name `\(word)`"
+                diagnostic = .issue(message, in: typed, on: tokens[i].range)
+                return
+            }
+        }
+        let authoredRelations = Relations(s)
         if authoredRelations.equalities.count > 1 {
-            diagnostic = .issue("Use == to compare", in: typed, on: authoredRelations.equalities[1])
+            diagnostic = .issue("Use == to compare", in: s, on: authoredRelations.equalities[1])
+                .offset(by: body.startIndex.utf16Offset(in: typed))
             return
         }
         if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
@@ -645,7 +701,7 @@ struct Reading: Equatable {
             diagnostic = .issue("Write limit(f, x, a)", in: typed)
             return
         }
-        if let (start, end) = Self.percentChange(in: typed) {
+        if let (start, end) = Self.percentChange(in: s) {
             guard !start.isEmpty, !end.isEmpty else { unfinished = true; return }
             let (a, startIssue) = Self.numbers(String(start))
             let (b, endIssue) = Self.numbers(String(end))
@@ -657,54 +713,130 @@ struct Reading: Equatable {
             expression = "((\(b)) / (\(a)) - 1) to percent"
             return
         }
-        let cuts = Self.conversions(in: typed, isFunction: isFunction)
-        if let issue = InputDiagnostic.check(typed, cuts: cuts, hasAns: hasAns, arity: arity, math: math) {
+        let cuts = Self.conversions(in: typed, range: body.indicesRange, isFunction: isFunction)
+        var participle: Substring?
+        let finalWord = String(body.reversed().prefix(while: \.isLetter).reversed()).lowercased()
+        if Words.participles.contains(finalWord), Self.isTopLevelEnd(body),
+           let suffix = body.firstMatch(of: /\s+([\p{L}]+)$/),
+           cuts.last.map({ !Self.trimmed(typed[$0.upperBound..<suffix.range.lowerBound]).isEmpty }) ?? true,
+           Words.target(Self.trimmed(typed[(cuts.last?.upperBound ?? body.startIndex)..<body.endIndex])) == nil {
+            participle = suffix.1
+            body = Self.trimmed(body[..<suffix.range.lowerBound])
+        }
+        if let issue = InputDiagnostic.check(typed, cuts: cuts, body: body.indicesRange, hasAns: hasAns, arity: arity, math: math) {
             diagnostic = issue
             if issue.isError { return }
         }
-        if Self.isIncompleteNumber(s) { unfinished = true; return }
-
-        var factorsTarget: Substring?
-        var otherForm: Substring?
+        let authoredSource = Self.trimmed(body[..<(cuts.first?.lowerBound ?? body.endIndex)])
+        s = String(authoredSource)
         var baseTarget: Substring?
         var viewVerb: FormID?
+        var verbRange: Range<String.Index>?
         var algebraVerb: String?
-        var written: [FormID] = []
-        func record(_ id: FormID) {
-            if trackForms && !written.contains(id) { written.append(id) }
+        typealias Clause = (id: FormID?, name: String, range: Range<String.Index>?)
+        var written: [Clause] = []
+        var nativeView: String?
+        var unitTargets = 0
+        var unitAfterForm: Substring?
+        func record(_ id: FormID?, name: String? = nil, clause: Range<String.Index>? = nil) {
+            guard let title = name ?? id.map({ Words.byID[$0]!.canonical }) else { return }
+            written.append((id, title, clause))
         }
-        if let first = cuts.first {
-            s = String(Self.trimmed(typed[..<first.lowerBound]))
-            for (i, cut) in cuts.enumerated() {
-                let word = Self.trimmed(typed[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : typed.endIndex)])
-                let key = word.lowercased()
-                if let target = Self.targets[key] {
-                    form = target ?? .factors
-                    if let form { record(form.id) }
-                    codeLanguage = key == "python" ? .python : nil
-                    if target == nil { factorsTarget = word } else { otherForm = word }
-                    baseTitle = nil
-                } else if Self.expansionNames.contains(key) {
-                    record(.expanded)
-                    otherForm = word
-                    if form == .factors { form = .exact }
-                    expand = true
-                } else if let title = Self.baseName(key) {
-                    record(title == "Octal" ? .octal : title == "Roman" ? .roman : .base)
-                    form = .base
-                    baseTitle = title
-                    baseTarget = word
-                    otherForm = word
-                } else {
-                    s += " to " + word
+        func apply(_ target: Words.Target, clause: Range<String.Index>) {
+            wordSpans.append(span(target.phrase, .formWord))
+            wordSpans += target.filler.map { span($0, .filler) }
+            baseTitle = target.baseTitle
+            codeLanguage = target.key == "python" ? .python : nil
+            primeAlias = target.key == "prime"
+            contextualForm = target.forms.count > 1 ? target.key : nil
+            let mixedUnit = (target.id == .mixedUnits || target.key == "mixed") &&
+                (unitTargets > 0 || authoredSource.matches(of: Self.name).contains { valueKind(String($0.0)) == 1 })
+            if mixedUnit || target.nativeView {
+                contextualForm = nil
+                nativeView = mixedUnit ? "mixed" : target.key
+                record(nil, name: target.conflictName, clause: clause)
+            } else if let baseTitle {
+                baseTarget = target.phrase
+                form = .base
+                record(baseTitle == "Octal" ? .octal : baseTitle == "Roman" ? .roman : .base,
+                       name: target.conflictName, clause: clause)
+            } else if let id = target.id {
+                record(id, name: target.conflictName, clause: clause)
+                form = AnswerForm(idOrLegacyAlias: id.rawValue)
+                if id == .factored { form = primeAlias ? nil : .factors }
+                if id == .expanded { expand = true; form = nil }
+            } else {
+                let simplified = ["simplified", "simplest", "simplify"].contains(target.key)
+                record(nil, name: simplified ? "simplified" : target.key, clause: clause)
+                simplify = simplified
+                if !simplify {
+                    diagnostic = .issue(target.key == "rounded" ? "Precision settings are unavailable" : "No supported rewrite found",
+                                        in: typed, on: target.phrase.indicesRange, error: false)
                 }
             }
+        }
+        for (i, cut) in cuts.enumerated() {
+            let tail = i + 1 < cuts.count ? cuts[i + 1].lowerBound : body.endIndex
+            let word = Self.trimmed(typed[cut.upperBound..<tail])
+            let before = Self.trimmed(typed[body.startIndex..<cut.lowerBound])
+            guard !word.isEmpty else {
+                diagnostic = .issue("Choose a unit or form after \(typed[cut].lowercased())", in: typed, on: cut)
+                return
+            }
+            let temperatureTarget = ["c", "f", "k"].contains(word.lowercased()) &&
+                before.firstMatch(of: /(?:[0-9]\s*°?\s*|°)\s*[CFKcfk]\)*$/) != nil
+            let target = Words.target(word)
+            if let target, !target.nativeUnit {
+                apply(target, clause: before.endIndex..<word.endIndex)
+            } else if word.wholeMatch(of: Words.precision) != nil {
+                wordSpans.append(span(word, .formWord))
+                record(.decimal, name: Words.spelling(word), clause: before.endIndex..<word.endIndex)
+                diagnostic = .issue("Precision settings are unavailable", in: typed, on: word.indicesRange, error: false)
+            } else if Words.spelling(word) == "base" ||
+                      !temperatureTarget && Words.isPartialForm(word) && !Self.constants.contains(word.lowercased()) &&
+                      !isFunction(String(word)) && valueKind(String(word)) == 0 {
+                if allowPartialTargets, i == cuts.count - 1, participle == nil {
+                    draftTarget = true
+                    wordSpans = []
+                } else {
+                    let message = Words.spelling(word) == "base" ? "Base needs a whole number from 2 to 36" : "Unknown form or unit `\(word)`"
+                    diagnostic = .issue(message, in: typed, on: word.indicesRange)
+                    return
+                }
+            } else if let correction = Words.correction(for: word),
+                      !Self.constants.contains(word.lowercased()), !isFunction(String(word)), valueKind(String(word)) == 0 {
+                diagnostic = .issue("Unknown form or unit `\(word)`. Did you mean `\(correction)`?", in: typed,
+                                    on: word.indicesRange, replacing: word.indicesRange, with: correction,
+                                    label: "Change to \(correction)", example: "")
+                return
+            } else {
+                if !written.isEmpty { unitAfterForm = unitAfterForm ?? word }
+                unitTargets += 1
+                if let target { wordSpans += target.filler.map { span($0, .filler) } }
+                s += " to " + String(target?.phrase ?? word)
+            }
+        }
+        if let participle, let target = Words.target(participle) {
+            apply(target, clause: body.endIndex..<participle.endIndex)
+        } else if cuts.isEmpty, !finalWord.isEmpty,
+                  let suffix = body.suffix(64).firstMatch(of: /[\p{L}\p{Nd})\]](\s+)([\p{L}]+(?:\s+[\p{L}]+)*)$/),
+                  let target = Words.target(suffix.2), !target.nativeUnit, Self.isTopLevelEnd(body),
+                  valueKind(String(suffix.2)) == 0, !variables.contains(String(suffix.2)) {
+            if body.utf16.count > 20 || typed != input {
+                diagnostic = .issue("Forms go after as, in or to", in: typed, on: suffix.2.indicesRange,
+                                    replacing: suffix.1.indicesRange, with: " in ", label: "Insert in", example: "")
+            } else {
+                let replacement = String(body[..<suffix.1.startIndex]) + " in " + suffix.2
+                diagnostic = .issue("Forms go after as, in or to", in: typed, on: suffix.2.indicesRange,
+                                    replacing: body.indicesRange, with: replacement)
+            }
+            return
         }
         if Self.isIncompleteNumber(s) { unfinished = true; return }
         if hasAns, Self.usesLeadingOperator(typed) { s = "ans " + s }
         let arguments = Self.spacedArguments(s, isFunction: isFunction)
         let acceptsSpacedArguments = arguments.map { args in
-            guard Self.verb(Self.expressionVerb, in: s) == nil, let max = arity(String(args.name)) else { return false }
+            guard Words.leadingVerb(in: s) == nil, let max = arity(String(args.name)) else { return false }
             return max < 0 || args.values.count <= max
         } ?? false
         let boundedIntegral = s.firstMatch(of: /^(?:∫|(?:int|integral|integrate)\s).*\.\./.ignoresCase()) != nil
@@ -744,17 +876,17 @@ struct Reading: Equatable {
         }
 
         if let m = s.wholeMatch(of: /([A-Za-z]+)\s+(pi|π|e|i)/.ignoresCase()),
-           let target = Self.targets[m.1.lowercased()] ?? nil {
+           let target = Self.legacyLeadingForm(m.1) {
             s = String(m.2)
             form = form ?? target
-            record(target.id)
+            if written.isEmpty { record(target.id) }
         }
         // "hex 255", "binary 10": a form named before a plain number. hex(ff) still reads ff as hexadecimal.
         if let m = s.wholeMatch(of: /([A-Za-z]+)\s+((?:\d(?:[eE](?=[+\-−]?\d))?|[.\s+\-−*×·⋅\/÷^()!])+)/),
-           m.2.contains(where: \.isNumber), let target = Self.targets[m.1.lowercased()] ?? nil {
+           m.2.contains(where: \.isNumber), let target = Self.legacyLeadingForm(m.1) {
             s = String(m.2)
             form = form ?? target
-            record(target.id)
+            if written.isEmpty { record(target.id) }
         }
 
         var explicitSolve = false
@@ -781,13 +913,38 @@ struct Reading: Equatable {
             }.joined(separator: "\u{1E}") // CQalc parses each curve separately.
         }
         // Verbs at the front, each with every spelling.
-        if let command = s.prefixMatch(of: Self.expressionVerb), let rest = Self.verb(Self.expressionVerb, in: s) {
-            let name = command.0.lowercased()
+        if let command = s.wholeMatch(of: /(prime\s+)?factors\s+of\s+(.+)/.ignoresCase()) {
+            s = String(command.2)
+            if command.1 != nil {
+                factor = true
+                viewVerb = .factored
+                if let prefix = authoredSource.prefixMatch(of: /prime\s+factors\s+of\s+/.ignoresCase()) {
+                    verbRange = prefix.range
+                }
+            } else {
+                s = "divisors(\(s))"
+                diagnostic = .issue("Prime factors: \(command.2) factored", in: typed, error: false)
+            }
+        } else if let command = Words.leadingVerb(in: s), let rest = Self.verb(after: command.endIndex, in: s) {
+            let name = Words.spelling(command)
             s = rest
+            if s.prefixMatch(of: /of\s+/.ignoresCase()) != nil { s = String(s.dropFirst(2).drop(while: \.isWhitespace)) }
+            let commandLength = command.utf16.count
+            if commandLength <= authoredSource.utf16.count {
+                let range = NSRange(location: authoredSource.startIndex.utf16Offset(in: typed), length: commandLength)
+                if let authored = Range(range, in: typed) {
+                    let tail = typed[authored.upperBound...].drop(while: \.isWhitespace)
+                    let operand = tail.prefixMatch(of: /of\s+/.ignoresCase())?.range.upperBound ?? tail.startIndex
+                    verbRange = authored.lowerBound..<operand
+                }
+            }
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
             else if name == "solve" { explicitSolve = true }
             else if name == "simplify" { simplify = true }
+            else if name == "rationalize" || name == "rationalise" {
+                diagnostic = .issue("No supported rewrite found", in: typed, on: verbRange, error: false)
+            }
             else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
                 rootCommand = ["zeros", "roots"].contains(name)
                 algebraVerb = rootCommand ? "zeros" : name.hasPrefix("partial") ? "apart" : name
@@ -819,25 +976,54 @@ struct Reading: Equatable {
                 s = "int(\(rest))"
             } else { s = "integrate(\(rest))" }
         }
-        if let viewVerb { record(viewVerb) }
-        writtenForm = written.first
-        if let externalForm { record(externalForm) }
-        if written.count > 1 {
-            formConflict = written
+        if let viewVerb {
+            written.insert((viewVerb, Words.byID[viewVerb]!.canonical, verbRange), at: 0)
+        } else if let verbRange, simplify || diagnostic?.code == "no-supported-rewrite" {
+            written.insert((nil, simplify ? "simplified" : "rationalized", verbRange), at: 0)
+        }
+        writtenForm = written.first?.id
+        if let externalForm {
+            let authored = written.first
+            if authored?.id != externalForm || authored?.name != Words.byID[externalForm]!.canonical {
+                record(externalForm)
+            }
+        }
+        var seen: Set<String> = []
+        let names = written.map(\.name).filter { seen.insert($0).inserted }
+        if names.count <= 1, let unitAfterForm {
+            diagnostic = .issue("Put unit conversions before the form", in: typed, on: unitAfterForm.indicesRange)
+            return
+        }
+        if names.count > 1 {
+            formConflict = true
             form = nil
             baseTitle = nil
             codeLanguage = nil
             factor = false
             expand = false
             simplify = false
-        } else if !trackForms, (factor || factorsTarget != nil), let otherForm {
-            let last = factorsTarget.flatMap { $0.startIndex > otherForm.startIndex ? $0 : nil } ?? otherForm
-            let other = Self.baseName(otherForm.lowercased())?.lowercased()
-                ?? (Self.targets[otherForm.lowercased()] ?? nil)?.title.lowercased()
-                ?? "expanded"
-            diagnostic = .issue("Pick one: factored or \(other)", in: typed, on: last.indicesRange, error: false)
+            contextualForm = nil
+            primeAlias = false
+            let lastChoice = written.last
+            let discarded = lastChoice?.range == nil ? [] : written.dropLast().compactMap(\.range)
+            let forms = names.joined(separator: " or ")
+            if let lastChoice, let first = discarded.min(by: { $0.lowerBound < $1.lowerBound }),
+               let last = discarded.max(by: { $0.upperBound < $1.upperBound }) {
+                let edit = first.lowerBound..<last.upperBound
+                var replacement = ""
+                var position = edit.lowerBound
+                for range in discarded.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                    replacement += typed[position..<range.lowerBound]
+                    position = range.upperBound
+                }
+                diagnostic = .issue("Pick one: \(forms)", in: typed, replacing: edit, with: replacement,
+                                    label: "Keep \(lastChoice.name)", example: "", error: false)
+            } else {
+                diagnostic = .issue("Pick one: \(forms)", in: typed, error: false)
+            }
         }
-        if let algebraVerb, viewVerb == nil || formConflict.isEmpty { s = algebraVerb + "(" + s + ")" }
+        if let algebraVerb, viewVerb == nil || !formConflict { s = algebraVerb + "(" + s + ")" }
+        if let nativeView, !formConflict { s += " to " + nativeView }
         factor = form == .factors || (factor && form == nil && !expand)
         let domain: SolveDomain = complex ? .complex : .real
         if let call = s.wholeMatch(of: /solve\s*(\(.*\))/.ignoresCase()),
@@ -1014,7 +1200,7 @@ struct Reading: Equatable {
     }
 
     static let infixWords: Set<String> = ["mod", "rem", "xor", "and", "or", "nand", "nor",
-                                          "times", "div", "choose", "plus", "minus"]
+                                          "times", "div", "choose", "perm", "plus", "minus"]
 
     static let constants: Set<String> = ["π", "pi", "e", "i", "∞", "inf", "true", "false"]
     static let nativeSymbols: Set<String> = ["x", "y", "z"]
@@ -1211,16 +1397,25 @@ struct Reading: Equatable {
         return (m.1, args)
     }
 
-    static func baseName(_ word: String) -> String? {
-        if let match = word.wholeMatch(of: /base\s+(.+)/) { return "Base \(match.1)" }
-        return ["oct": "Octal", "octal": "Octal", "duodecimal": "Duodecimal", "roman": "Roman",
-                "bijective": "Bijective", "sexagesimal": "Sexagesimal"][word]
+    private static func legacyLeadingForm(_ word: Substring) -> AnswerForm? {
+        guard let target = Words.target(word), let id = target.id,
+              [.hex, .binary, .decimal, .scientific, .latex, .code, .exact, .fraction, .combined, .factored].contains(id),
+              !Words.participles.contains(target.key), !["factor", "factors", "prime", "primes"].contains(target.key) else { return nil }
+        return AnswerForm(idOrLegacyAlias: id.rawValue)
     }
 
-    static let expansionNames: Set<String> = ["expanded", "expand", "expansion"]
+    static func isForm(_ word: Substring) -> Bool { Words.target(word) != nil }
 
-    static func isForm(_ word: Substring) -> Bool {
-        targets.keys.contains(word.lowercased()) || baseName(word.lowercased()) != nil
+    private static func isTopLevelEnd(_ source: Substring) -> Bool {
+        var depth = 0
+        for token in source.matches(of: Self.token) {
+            if ["(", "[", "{"].contains(token.0) { depth += 1 }
+            if [")", "]", "}"].contains(token.0) { depth -= 1 }
+            if let quote = token.0.first, quote == "'" || quote == "\"", token.0.last != quote || token.0.count == 1 {
+                return false
+            }
+        }
+        return depth == 0
     }
 
     private static func unitWords(_ source: String) -> String {
@@ -1242,7 +1437,7 @@ struct Reading: Equatable {
             | (?<root>[²³⁴]√|∜)
             | (?<degrees>\d)(?!\d)\s*deg(?:rees?)?\b
             | (?<percent>%\s*of\b)
-            | (?<left>\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+choose\s+
+            | (?<left>\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+(?<choice>choose|perm)\s+
               (?<right>\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
             | (?<overload>\b(?:inv|pow))\s*(?=\()
             | (?<divisor>\b(?:σ|sigma|tau|d))\s*(?=\()
@@ -1260,7 +1455,7 @@ struct Reading: Equatable {
             if let divisor = match.divisor { return ["σ", "sigma"].contains(divisor.lowercased()) ? "dsum" : "dcount" }
             if let left = match.left, let right = match.right {
                 let operand = right.hasPrefix("(") && !right.hasSuffix(")") ? "\(right))" : String(right)
-                return "binomial(\(left), \(operand))"
+                return "\(match.choice?.lowercased() == "perm" ? "nPr" : "nCr")(\(left), \(operand))"
             }
             if let name = match.overload?.lowercased() {
                 let commas = topLevelSeparators(callArguments(s[match.range.upperBound...]))
@@ -1275,21 +1470,15 @@ struct Reading: Equatable {
         }
     }
 
-    /// Target words after to/in/as/→; nil means factor.
-    private static let targets: [String: AnswerForm?] = [
-        "hex": .hex, "hexadecimal": .hex, "bin": .binary, "binary": .binary,
-        "dec": .decimal, "decimal": .decimal, "decimals": .decimal, "sci": .scientific, "scientific": .scientific,
-        "latex": .latex, "tex": .latex, "code": .code, "python": .code,
-        "exact": .exact, "fraction": .fraction, "fractions": .fraction, "frac": .fraction,
-        "combined": .combined, "factored": .factored, "partial fractions": .partialFractions, "division": .division,
-        "factors": nil, "factor": nil, "factorization": nil, "factorisation": nil, "primes": nil,
-    ]
-
     /// The rest of the line after a verb at its front: "verb 360", "verb360", "Verb (360)", or "verb(360)" when that
     /// call occupies the rest of the line and holds one argument. The final parenthesis can be implicit.
     private static func verb(_ word: Regex<Substring>, in s: String, parens: Bool = true) -> String? {
         guard let m = s.prefixMatch(of: word.ignoresCase()) else { return nil }
-        let tail = s[m.range.upperBound...]
+        return verb(after: m.range.upperBound, in: s, parens: parens)
+    }
+
+    private static func verb(after end: String.Index, in s: String, parens: Bool = true) -> String? {
+        let tail = s[end...]
         guard let next = tail.first,
               next.isWhitespace || (parens && (next == "(" || tail.prefixMatch(of: /[+\-−.]?\d/) != nil)) else { return nil }
         let rest = tail.trimmingCharacters(in: .whitespaces)

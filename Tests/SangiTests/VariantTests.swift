@@ -237,7 +237,7 @@ func unitsMismatch(_ input: String) async {
         ("5 km to roman", "Roman needs a whole number from 1 to 9999", nil),
         ("1/3 to bijective", "Bijective needs a positive whole number", nil),
         ("360 km to factors", "Factored needs a whole number", nil), ("1/3 to factors", "Factored needs a whole number", nil),
-        ("factor 360 to hex", "Pick one: factored or hex", nil), ("255 to oct to factors", "Pick one: factored or octal", nil),
+        ("factor 360 to hex", "Pick one: factored or hex", ""), ("255 to oct to factors", "Pick one: octal or factored", ""),
     ])
     func sanityWarnings(_ input: String, _ message: String, _ fix: String?) async {
         let answer = await Engine().evaluate(input)

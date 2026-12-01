@@ -1,14 +1,24 @@
 /// Ordered by how useful each name is as a completion. The same signature supplies the template and argument hints.
 struct LibraryEntry: Sendable {
+    enum Operand: Sendable { case integer, matrix }
+    let id: String
     let name: String
+    let aliases: [String]
+    let operand: Operand?
+    let shipped: Bool
     let arguments: [String]
     let description: String
     let example: String
     let lastArgumentNote: String?
 
-    init(_ signature: String, _ description: String, _ example: String, note: String? = nil, name: String? = nil) {
+    init(_ signature: String, _ description: String, _ example: String, note: String? = nil, name: String? = nil,
+         id: String? = nil, aliases: [String] = [], operand: Operand? = nil, shipped: Bool = true) {
         let parts = signature.split(separator: " ").map(String.init)
         self.name = name ?? parts[0]
+        self.id = id ?? self.name.lowercased()
+        self.aliases = aliases
+        self.operand = operand
+        self.shipped = shipped
         arguments = Array(parts.dropFirst())
         self.description = description
         self.example = example
@@ -23,7 +33,7 @@ struct LibraryEntry: Sendable {
         .init("factor n", "factor an integer or polynomial", "factor(360)"),
         .init("factorial n", "product of 1 to n", "factorial(5)"),
         .init("fib n", "Fibonacci number", "fib(12)"),
-        .init("inv a m", "modular or matrix inverse", "inv(3, 7)", note: "is the modulus"),
+        .init("inv a m", "modular or matrix inverse", "inv(3, 7)", note: "is the modulus", id: "inverse-modular", operand: .integer),
         .init("integral f a b", "definite integral", "integral(x^2, 0, 1)"),
         .init("i", "imaginary unit", "i^2"),
         .init("sqrt x", "square root", "sqrt(8)"),
@@ -52,8 +62,8 @@ struct LibraryEntry: Sendable {
         .init("phi n", "Euler’s totient", "phi(12)"),
         .init("nthprime n", "nth prime number", "nthprime(10)"),
         .init("nextprime n", "smallest prime ≥ n", "nextprime(13)"),
-        .init("nCr n r", "unordered choices", "nCr(5, 2)"),
-        .init("nPr n r", "ordered choices", "nPr(5, 2)"),
+        .init("nCr n r", "unordered choices", "nCr(5, 2)", aliases: ["choose"]),
+        .init("nPr n r", "ordered choices", "nPr(5, 2)", aliases: ["perm"]),
         .init("catalan n", "nth Catalan number", "catalan(4)"),
         .init("factorial2 n", "product of every second integer", "factorial2(7)"),
         .init("div a b", "integer division toward zero", "div(7, 3)"),
@@ -76,7 +86,6 @@ struct LibraryEntry: Sendable {
         .init("cis angle", "unit complex number at an angle", "cis(pi/2)"),
         .init("det matrix", "matrix determinant", "det([1, 2; 3, 4])"),
         .init("rref matrix", "reduced row echelon form", "rref([1, 2; 2, 4])"),
-        .init("rk matrix", "matrix rank", "rk([1, 2; 2, 4])"),
         .init("transpose matrix", "swap matrix rows and columns", "transpose([1, 2; 3, 4])"),
         .init("mean values", "arithmetic mean", "mean(1, 2, 6)"),
         .init("median values", "middle value of a sample", "median(1, 3, 8)"),
@@ -97,7 +106,7 @@ struct LibraryEntry: Sendable {
         .init("crt pairs", "combine congruences", "crt([2, 3; 3, 5])"),
         .init("clz n width", "count leading zero bits", "clz(12, 8)"),
         .init("ctz n width", "count trailing zero bits", "ctz(12, 8)"),
-        .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])"),
+        .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])", aliases: ["rk"]),
         .init("null matrix", "a basis for the null space", "null([1, 2; 2, 4])"),
         .init("eig matrix", "numeric eigenvalues", "eig([1, 2; 3, 4])"),
         .init("plot", "graph one or more functions of x", "plot sin(x)/x, cos(x)"),
@@ -108,7 +117,19 @@ struct LibraryEntry: Sendable {
         .init("remainder f g", "polynomial division remainder", "remainder(x^2+1,x-1)"),
         .init("divrem f g", "returns [quotient, remainder]", "divrem(x^2+1,x-1)"),
         .init("zeros f", "find the real zeros in the domain", "zeros(x^2-4)"),
+        .init("fpart x", "fractional part", "fpart(-8/3)", aliases: ["frac"]),
     ]
 
-    static let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.name.lowercased(), $0) })
+    static let inverseOverloads: [Self] = [
+        .init("inv matrix", "matrix inverse", "inv([1 2; 3 4])", id: "inverse-matrix", operand: .matrix),
+        .init("inv matrix m", "matrix inverse modulo m", "inv([1 2; 3 4],5)", note: "is the modulus",
+              id: "inverse-matrix-modular", operand: .matrix),
+    ]
+    private static let deferredEntries: [Self] = [
+        .init("distance a b", "euclidean distance", "distance([0,0],[3,4])", aliases: ["dist"], shipped: false),
+    ]
+    static let bySpelling = Dictionary(grouping: (entries + inverseOverloads + deferredEntries).flatMap { entry in
+        ([entry.name] + entry.aliases).map { ($0.lowercased(), entry) }
+    }, by: { $0.0 }).mapValues { $0.map(\.1) }
+    static let byName = bySpelling.compactMapValues(\.first)
 }

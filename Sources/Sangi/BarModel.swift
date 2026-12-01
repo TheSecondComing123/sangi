@@ -64,6 +64,12 @@ final class BarModel {
             refreshTargets()
         }
     }
+    private var settledWords: (input: String, spans: [Reading.WordSpan])?
+    var wordSpans: [Reading.WordSpan] {
+        guard settledWords?.input == input, !isComposing, isAppending else { return [] }
+        return settledWords?.spans ?? []
+    }
+
     private(set) var answer = ""        // what ⌘C copies, in the form shown
     /// What the bar draws. The previous result is held until the new one lands (at most 150 ms), and Recent stays
     /// after the first key, so the bar resizes once instead of collapsing and regrowing on every keystroke.
@@ -110,15 +116,17 @@ final class BarModel {
         let summary = answerTooLarge
         let message = status ?? pendingStatus
         let fix = message == nil ? nil : layoutDiagnostic?.fix
-        let modulus = fix?.label == "Change to" ? InputDiagnostic.modulus(in: input).map {
+        let modulus = exact?.message == "Composite modulus" && fix != nil ? InputDiagnostic.modulus(in: input).map {
             input[$0.operand].trimmingCharacters(in: .whitespaces)
         } : nil
+        let footer = footer
+        let missingTargetShowsBase = pendingConversionSource != nil && !footer.showsSuggestions
         return Shown(answer: summary ?? answer, approximate: approximate, tree: summary == nil ? tree : nil,
                      form: shownForm, forms: forms, moreForms: moreForms,
                      deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
                      summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle, plotNote: plotNote,
                      status: message, fix: fix,
-                     footer: footer, showsResult: message != nil || plot != nil || !isUnfinished,
+                     footer: footer, showsResult: message != nil || plot != nil || exact?.draftTarget == true || missingTargetShowsBase || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
                      spokenConditions: spokenSlotCondition,
                      modulus: modulus, variables: variables)
@@ -585,7 +593,7 @@ final class BarModel {
         }
         if let (start, end) = Reading.percentChange(in: input), start.isEmpty || end.isEmpty { return true }
         guard argumentHint == nil else { return false }
-        if pendingConversionSource != nil || Reading.isIncompleteNumber(input) || Reading.openMatrix(input)
+        if pendingConversionSource != nil || presentedInput == input && exact?.draftTarget == true || Reading.isIncompleteNumber(input) || Reading.openMatrix(input)
             || Reading.isBareDerivative(Reading.assignment(in: input)?.source ?? input) { return true }
         guard let completion, let row = highlighted(in: completionRows), suggestionEdit(row) != nil else { return false }
         if case .unit(let prefix) = completion {
@@ -917,7 +925,9 @@ final class BarModel {
             if case .recent(let entry) = row { reuse(entry) } else { acceptSuggestion(row) }
         } else if let chosenRecent {
             reuse(chosenRecent)
-        } else if pendingConversionSource == nil, !isDraftPrefix, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if pendingConversionSource != nil || presentedInput == input && exact?.draftTarget == true {
+            evaluate(committingTarget: true)
+        } else if !isDraftPrefix, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if input == presentedInput, exact != nil { keepAndClear(shownAnswer) }
             else if argumentHint == nil { submitWhenEvaluated = true }
         }
@@ -1067,7 +1077,7 @@ final class BarModel {
     private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
-    func evaluate(continuing: Bool = false, preservingSelection: Bool = false) {
+    func evaluate(continuing: Bool = false, preservingSelection: Bool = false, committingTarget: Bool = false) {
         revision &+= 1
         let generation = revision
         evaluation?.cancel()
@@ -1079,7 +1089,8 @@ final class BarModel {
         let typed = input
         let options = math
         let bindings = scope.bindings
-        let expression = pendingConversionSource ?? typed
+        let expression = committingTarget ? typed : pendingConversionSource ?? typed
+        if expression != presentedInput { settledWords = nil }
         let sourceLength = expression.utf16.count
         let pastes = pastedValues.filter {
             $0.range.location >= 0 && $0.range.location <= sourceLength && $0.range.length > 0 &&
@@ -1157,7 +1168,7 @@ final class BarModel {
             var evaluationBindings = bindings
             var pastedBindings: [String: EngineValue] = [:]
             var restoredFullLine = false
-            if expression == presentedInput, let existing = self.exact { exact = existing }
+            if !committingTarget, expression == presentedInput, let existing = self.exact { exact = existing }
             else if let pasted, let restored = await engine.replay(pasted.payload, math: options) {
                 guard !Task.isCancelled, revision == generation else { return }
                 exact = restored
@@ -1182,7 +1193,8 @@ final class BarModel {
                     }
                 }
                 exact = await engine.evaluate(evaluationSource, bindings: evaluationBindings, captureValue: true, previewAssignment: true,
-                                              diagnosticInput: typed, canonical: true, resuming: resume?.checkpoint, math: options)
+                                              diagnosticInput: typed, canonical: true, resuming: resume?.checkpoint, math: options,
+                                              allowPartialTargets: !committingTarget)
             }
             await waitForQuiet()
             guard !Task.isCancelled, revision == generation else { return }
@@ -1199,6 +1211,14 @@ final class BarModel {
             var diagnostic = exact.diagnostic
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
                 diagnostic = annotation.diagnostic(in: typed)
+            }
+            if submitWhenEvaluated, exact.draftTarget {
+                submitWhenEvaluated = false
+                evaluate(committingTarget: true)
+                return
+            }
+            if typed == evaluationSource, typed == expression, !exact.draftTarget {
+                settledWords = (typed, exact.wordSpans)
             }
             if next?.isError == true || exact.text.isEmpty {
                 submitWhenEvaluated = false
@@ -1258,21 +1278,9 @@ final class BarModel {
             }
             #endif
             var selected = available.contains(requestedForm) ? requestedForm : defaultSelection.form
-            if !available.contains(requestedForm), authored == requestedForm, requestedForm != .decimal, next == nil {
-                let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
-                let message = switch requestedForm {
-                case .scientific: "Scientific needs a real number"
-                case .fraction: "Fraction needs an exact rational number"
-                case .exact: "Exact needs an exact value"
-                case .code: "This answer has no \(language.rawValue) form"
-                case .latex: "This answer has no LaTeX form"
-                case .roman: "Roman needs a whole number from 1 to 9999"
-                case .octal: "Octal needs a whole number"
-                case .hex where !plainNumber, .binary where !plainNumber:
-                    "\(requestedForm.title) needs a plain number"
-                default: "\(requestedForm.title) needs a whole number"
-                }
-                next = .warning(AttributedString(message))
+            if next == nil, let written = exact.writtenForm,
+               written != .decimal, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
+                next = .warning(AttributedString(Resolver.unavailable(written, source: exact, language: language)))
             }
 
             let key = WorkKey(input: typed, form: requestedForm, math: selected == .decimal ? math : options, bindings: bindings)
@@ -1381,7 +1389,7 @@ final class BarModel {
             progress.cancel()
             release()
             Engine.signposts.endInterval("Publish answer", publishing)
-            if submitWhenEvaluated, typed == expression {
+            if submitWhenEvaluated, typed == expression, !exact.draftTarget {
                 submitWhenEvaluated = false
                 keepAndClear(shownAnswer)
                 if input != typed { return }

@@ -24,7 +24,7 @@ enum AnswerForm: Int, CaseIterable {
         case "partialfractions", "partial fractions": self = .partialFractions
         case "division": self = .division
         case let key:
-            guard let id = FormID(rawValue: key), let form = Self.allCases.first(where: { $0.id == id }) else { return nil }
+            guard let id = Words.formID(key), let form = Self.allCases.first(where: { $0.id == id }) else { return nil }
             self = form
         }
     }
@@ -32,14 +32,7 @@ enum AnswerForm: Int, CaseIterable {
     var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
-    var phrase: String {
-        switch self {
-        case .exact: "as exact"
-        case .factors, .factored: "as factored"
-        case .division: "as division"
-        default: "as " + title.lowercased()
-        }
-    }
+    var phrase: String { "as " + Words.byID[id]!.canonical }
 
     static func conditionedLatex(_ text: String) -> String {
         text.replacingOccurrences(of: " + ", with: "+").replacingOccurrences(of: " - ", with: "-")
@@ -68,7 +61,7 @@ extension MathNode {
             return sign + "\\frac{\(Self.texNumber(String(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])))}{\(Self.texNumber(String(v[v.index(after: slash)...])))}"
         case .variable(let v): return ["π": "\\pi", "∞": "\\infty"][v] ?? v
         case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
-        case .text(let v): return Self.plain(v)
+        case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
         case .add(let terms): return Self.signed(terms.map(\.latex))
         case .multiply(let factors):
             if factors.last == .unit("°"), factors.count > 1 {
@@ -144,6 +137,7 @@ extension MathNode {
             return v
         case .variable(let v): return ["π": "pi", "∞": "infinity", "%": "percent"][v] ?? v
         case .unit(let v): return Self.spokenUnit(v)
+        case .formWord(let v), .filler(let v): return v
         case .text(let v):
             if let operation = Self.operators[v.trimmingCharacters(in: .whitespaces)] { return operation }
             return v.replacing(/[≤≥<>≠=∕]/) { " " + (Self.operators[String($0.0)] ?? String($0.0)) + " " }
@@ -373,7 +367,7 @@ extension MathNode {
             }
             return style.isCode ? nil : style == .unicode ? value : Self.plain(value)
         case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
-        case .text, .plot: return nil
+        case .text, .formWord, .filler, .plot: return nil
         case .add(let terms):
             return list(terms).map(Self.signed)
         case .multiply(let factors):

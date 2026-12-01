@@ -10,12 +10,14 @@ struct InputMath: View {
     var waveVisible = true
     var compact = false
     var caretIsXOR = false
+    var wordSpans: [Reading.WordSpan] = []
 
     var body: some View {
         let syntax = makeSyntax(source)
         HStack(alignment: compact ? .center : .firstTextBaseline, spacing: 0) {
             if let wave, let range = Range(wave, in: source) {
-                render(makeSyntax(String(source[..<range.lowerBound])))
+                render(makeSyntax(String(source[..<range.lowerBound]),
+                                  spans: wordSpans.filter { NSMaxRange($0.range) <= wave.location }))
                 Text(source[range])
                     .font(Theme.math(size))
                     .foregroundStyle(Theme.ink)
@@ -25,7 +27,12 @@ struct InputMath: View {
                             .opacity(waveVisible ? 1 : 0)
                             .alignmentGuide(.firstTextBaseline) { $0[.top] - 4 }
                     }
-                render(makeSyntax(String(source[range.upperBound...])))
+                render(makeSyntax(String(source[range.upperBound...]), spans: wordSpans.compactMap { span in
+                    guard span.range.location >= NSMaxRange(wave) else { return nil }
+                    var shifted = span
+                    shifted.range.location -= NSMaxRange(wave)
+                    return shifted
+                }))
             } else {
                 render(syntax)
             }
@@ -35,8 +42,8 @@ struct InputMath: View {
         .accessibilityLabel { _ in SpokenLabel { syntax.spoken } }
     }
 
-    private func makeSyntax(_ text: String) -> InputSyntax {
-        InputSyntax(text, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR)
+    private func makeSyntax(_ text: String, spans: [Reading.WordSpan]? = nil) -> InputSyntax {
+        InputSyntax(text, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR, wordSpans: spans ?? wordSpans)
     }
 
     private func render(_ syntax: InputSyntax) -> some View {
@@ -77,7 +84,7 @@ struct SpokenLabel: View {
 
     private static func isFormatted(_ node: MathNode) -> Bool {
         switch node {
-        case .function, .divide, .power, .vector: true
+        case .function, .divide, .power, .vector, .formWord, .filler: true
         case .number(let text): text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
         case .variable(let name): MathView.mathItalic(name) != name
         case .text(let text): binary.values.contains(text)
@@ -92,7 +99,8 @@ struct SpokenLabel: View {
         "=": " = ", "⊕": " ⊕ ", "xor": " xor "
     ]
 
-    init(_ source: String, logReading: String? = nil, variables: Set<String> = [], caretIsXOR: Bool = false) {
+    init(_ source: String, logReading: String? = nil, variables: Set<String> = [], caretIsXOR: Bool = false,
+         wordSpans: [Reading.WordSpan] = []) {
         guard source.utf16.count <= Reading.previewLimit else { nodes = [.text(source)]; normalized = false; return }
         let read = Reading.numbers(Reading.normalizedCharacters(source), display: true).0
         func tokens(in text: Substring) -> [String] {
@@ -102,20 +110,56 @@ struct SpokenLabel: View {
             let tokens = tokens(in: text)
             return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices))
         }
-        if let derivative = read.wholeMatch(of: Reading.derivative), let operand = derivative.4 {
-            let symbol = derivative.3 == nil ? "d" : "∂"
-            let variable = String(derivative.2 ?? derivative.3 ?? "x")
-            let order = String(derivative.1 ?? "")
-            let numerator = MathNode.function(symbol, [])
-            let denominator = MathNode.multiply([.function(symbol, []), .variable(variable)])
-            let ratio = order.isEmpty ? MathNode.divide(numerator, denominator) : .divide(
-                .multiply([numerator, .text(order)]), .multiply([denominator, .text(order)]))
-            var expression: [MathNode] = [ratio, .text(" "), parse(operand)]
-            if let at = derivative.5 { expression += [.text(" at "), parse(at)] }
-            nodes = expression
-        } else if let integral = read.wholeMatch(of: Reading.integralBounds) {
-            let (integrand, variable) = Reading.differential(integral.3)
-            nodes = [.function("∫", [parse(integral.1), parse(integral.2), parse(integrand), .variable(String(variable))])]
+        func calculus(_ math: String) -> [MathNode]? {
+            if let derivative = math.wholeMatch(of: Reading.derivative), let operand = derivative.4 {
+                let symbol = derivative.3 == nil ? "d" : "∂"
+                let variable = String(derivative.2 ?? derivative.3 ?? "x")
+                let order = String(derivative.1 ?? "")
+                let numerator = MathNode.function(symbol, [])
+                let denominator = MathNode.multiply([.function(symbol, []), .variable(variable)])
+                let ratio = order.isEmpty ? MathNode.divide(numerator, denominator) : .divide(
+                    .multiply([numerator, .text(order)]), .multiply([denominator, .text(order)]))
+                var expression: [MathNode] = [ratio, .text(" "), parse(operand)]
+                if let at = derivative.5 { expression += [.text(" at "), parse(at)] }
+                return expression
+            } else if let integral = math.wholeMatch(of: Reading.integralBounds) {
+                let (integrand, variable) = Reading.differential(integral.3)
+                return [.function("∫", [parse(integral.1), parse(integral.2), parse(integrand), .variable(String(variable))])]
+            }
+            return nil
+        }
+        if !wordSpans.isEmpty {
+            var words: [String] = []
+            var annotations: [Int: MathNode] = [:]
+            var start = source.startIndex
+            func appendMath(_ math: Substring) {
+                let display = Reading.numbers(Reading.normalizedCharacters(String(math)), display: true).0
+                let head = Reading.trimmed(display[...])
+                if head.prefixMatch(of: /(?:d[¹²³⁴⁵⁶⁷⁸⁹]*\/d|∂\/∂|∫|int\b|integral\b|integrate\b)/.ignoresCase()) != nil {
+                    let cut = Reading.conversions(in: display).first?.lowerBound ?? display.endIndex
+                    let operand = Reading.trimmed(display[..<cut])
+                    if let structure = calculus(String(operand)) {
+                        words += tokens(in: display[..<operand.startIndex])
+                        annotations[words.count] = .multiply(structure)
+                        words.append(String(operand))
+                        words += tokens(in: display[operand.endIndex...])
+                        return
+                    }
+                }
+                words += tokens(in: display[...])
+            }
+            for span in wordSpans.sorted(by: { $0.range.location < $1.range.location }) {
+                guard let range = Range(span.range, in: source), range.lowerBound >= start else { continue }
+                appendMath(source[start..<range.lowerBound])
+                let word = String(source[range])
+                annotations[words.count] = span.kind == .formWord ? .formWord(word) : .filler(word)
+                words.append(word)
+                start = range.upperBound
+            }
+            appendMath(source[start...])
+            nodes = Parser(tokens: words, logReading: logReading, variables: variables, annotations: annotations).sequence(words.indices)
+        } else if let structure = calculus(read) {
+            nodes = structure
         } else {
             let tokens = tokens(in: read[...])
             nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
@@ -127,6 +171,7 @@ struct SpokenLabel: View {
         let tokens: [String]
         let logReading: String?
         let variables: Set<String>
+        var annotations: [Int: MathNode] = [:]
 
         private static let units = Set(UnitChoice.choices.map(\.symbol))
         private static let commands: Set<String> = ["mod", "diff", "int", "integrate", "factorize", "factorise", "simplify", "solve", "choose", "binomial", "comb", "avg", "average", "√", "∫", "plot", "cbrt", "limit", "sum"]
@@ -191,6 +236,10 @@ struct SpokenLabel: View {
         }
 
         private func atom(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
+            if let annotation = annotations[index] {
+                index += 1
+                return annotation
+            }
             let text = tokens[index], name = text.lowercased()
             if text == "°", let suffix = next(index + 1, end), ["C", "F"].contains(tokens[suffix]) {
                 index = suffix + 1

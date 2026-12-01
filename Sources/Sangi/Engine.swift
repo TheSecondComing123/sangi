@@ -33,8 +33,10 @@ struct Answer: Sendable {
     var conditions: [Condition] = []
     var native: NativeResultMetadata?
     var nativeStatus: QalcStatusCode?
+    var wordSpans: [Reading.WordSpan] = []
+    var draftTarget = false
     var writtenForm: FormID?
-    var formConflict: [FormID] = []
+    var formConflict = false
     var checkpoint: EngineValue?
     var intent: LineIntent = .evaluate
     var codeViews: [CodeLanguage: String] = [:]
@@ -211,10 +213,10 @@ final class Engine: Sendable {
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                   formatting: EngineValue? = nil, math: MathOptions = MathOptions(), preview: Bool = false,
-                  hold: FlintHold? = nil) async -> Answer {
+                  hold: FlintHold? = nil, allowPartialTargets: Bool = false) async -> Answer {
         await run(expression, form: form, unitPreview: unitPreview, bindings: bindings, captureValue: captureValue,
                   previewAssignment: previewAssignment, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
-                  formatting: formatting, math: math, preview: preview, hold: hold)
+                  formatting: formatting, math: math, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
     }
 
     func evaluate(_ input: EvaluationInput) async -> Resolution {
@@ -297,7 +299,7 @@ final class Engine: Sendable {
                      diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                      formatting: EngineValue? = nil, math: MathOptions, typed: EvaluationInput? = nil,
                      formatRequest: FormRequest? = nil, preview: Bool = false, hold: FlintHold? = nil,
-                     legacyDefaults: Bool = false) async -> Answer {
+                     legacyDefaults: Bool = false, allowPartialTargets: Bool = false) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         guard expression.utf8.count <= EvaluationInput.maxBytes else {
             return Answer(text: "", isError: true, message: "Input is too large", nativeStatus: QALC_STATUS_SIZE_LIMIT)
@@ -365,13 +367,14 @@ final class Engine: Sendable {
                                     let count = qalc_function_arity(name)
                                     return count < -1 ? nil : Int(count)
                                 }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
-                                trackForms: typed != nil, externalForm: typed?.request?.form)
+                                externalForm: typed?.request?.form, allowPartialTargets: allowPartialTargets)
                     }
                     let annotation = formatting == nil ? Reading.conditionAnnotation(in: source) : nil
                     var body = annotation?.expression ?? source
                     if formatting == nil, body.hasPrefix("≈ ") {
                         qalc_request_approximate(request.handle)
                         body.removeFirst(2)
+                        offset += 2
                     }
                     let reading = formatting == nil ? read(body) : Reading("", math: math)
                     let intent = assignment ?? reading.intent
@@ -381,7 +384,10 @@ final class Engine: Sendable {
                     }
                     if let issue = reading.diagnostic, issue.isError {
                         continuation.resume(returning: Answer(text: "", isError: true, message: issue.message,
-                                                              diagnostic: issue.offset(by: offset), writtenForm: reading.writtenForm, intent: intent))
+                                                              diagnostic: issue.offset(by: offset), wordSpans: reading.wordSpans.map {
+                                                                  Reading.WordSpan(range: NSRange(location: $0.range.location + offset,
+                                                                                                  length: $0.range.length), kind: $0.kind)
+                                                              }, writtenForm: reading.writtenForm, intent: intent))
                         return
                     }
                     if reading.unfinished {
@@ -422,6 +428,8 @@ final class Engine: Sendable {
                         | (reading.factorField ? 2048 : 0)
                         | (reading.implicitDegrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                         | (reading.intent == .compare ? 32768 : 0)
+                        | (reading.simplify ? 65536 : 0)
+                        | (reading.contextualForm == "exponential" ? 131072 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
@@ -441,9 +449,9 @@ final class Engine: Sendable {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy {
-                            let requested = reading.formConflict.isEmpty ? typed?.request?.form ?? reading.writtenForm : nil
+                            let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
-                            let authoredBase = reading.form == .base && reading.formConflict.isEmpty
+                            let authoredBase = reading.form == .base && !reading.formConflict
                             let baseForm = preferred ?? nativeForm.id
                             var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(baseForm),
                                                                    reading: reading, canonical: canonical && !(typed != nil && authoredBase),
@@ -560,6 +568,17 @@ final class Engine: Sendable {
                         issue = (offset == 0 ? annotation : Reading.conditionAnnotation(in: expression) ?? annotation)
                             .diagnostic(in: expression)
                     }
+                    let kind = metadata?.kind ?? (flagsDecoded.integer ? .integer : flagsDecoded.real ? .exactReal : .other)
+                    let nativeExponential = reading.contextualForm == "exponential" && kind == .complex
+                    let effectiveForm = nativeExponential ? nil : reading.contextualForm.flatMap {
+                        Words.form(for: $0, kind: kind)
+                    } ?? reading.writtenForm
+                    if reading.primeAlias, !flagsDecoded.integer, !isError {
+                        issue = InputDiagnostic(message: "Factored needs a whole number")
+                    }
+                    if issue == nil, engineMessage == "No supported rewrite found" {
+                        issue = InputDiagnostic(message: engineMessage)
+                    }
                     let diagnostic = issue?.message ?? engineMessage
                     if !symbols.isEmpty {
                         for index in conditions.indices {
@@ -593,6 +612,16 @@ final class Engine: Sendable {
                     } else {
                         reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
                     }
+                    let authored: AnswerForm? = if reading.primeAlias {
+                        flagsDecoded.integer ? .factors : nil
+                    } else if nativeExponential {
+                        nil
+                    } else if reading.contextualForm != nil, let effectiveForm {
+                        AnswerForm(idOrLegacyAlias: effectiveForm.rawValue)
+                    } else { typed }
+                    let spans = reading.wordSpans.map {
+                        Reading.WordSpan(range: NSRange(location: $0.range.location + offset, length: $0.range.length), kind: $0.kind)
+                    }
                     var codeViews: [CodeLanguage: String] = [:]
                     if (canonical || formatRequest != nil), !isError, !stopped, !flagsDecoded.units,
                        !flagsDecoded.integer || typed == .code, !reading.solving,
@@ -606,7 +635,7 @@ final class Engine: Sendable {
                                                           isError: isError, stopped: stopped,
                                                           message: diagnostic,
                                                           tree: node,
-                                                          typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
+                                                          typed: authored, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
                                                           value: value.map { EngineValue($0, symbols: symbols, snapshot: snapshot) },
                                                           logReading: reading.logReading, references: bound.references,
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
@@ -618,7 +647,7 @@ final class Engine: Sendable {
                                                           polynomialForm: flagsDecoded.algebraForm,
                                                           retainedFidelity: metadata?.retainedFidelity ?? (flagsDecoded.approximate ? .rounded : .exact),
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
-                                                          writtenForm: reading.writtenForm, formConflict: reading.formConflict,
+                                                          wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews,
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
                                                           deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman,
@@ -650,6 +679,8 @@ final class Engine: Sendable {
         }
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }
+        if reading.simplify { options.mode |= QALC_MODE_SIMPLIFY.rawValue }
+        if reading.contextualForm == "exponential" { options.mode |= QALC_MODE_COMPLEX_EXPONENTIAL.rawValue }
         if canonical { options.mode |= QALC_MODE_CANONICAL.rawValue }
         if reading.form == .factors { options.mode |= QALC_MODE_TYPED_FACTORS.rawValue }
         if reading.complex { options.mode |= QALC_MODE_COMPLEX_ROOTS.rawValue }

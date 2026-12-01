@@ -10,18 +10,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case mixedUnits = "mixed-units"
     case boolean, number, rref, basis, solutions, congruence, pair, bezout, tuple, list, latex, code
 
-    var label: String {
-        switch self {
-        case .partialFractions: "Partial fractions"
-        case .longDivision: "Long division"
-        case .mixedUnits: "Mixed units"
-        case .boolean: "true/false"
-        case .bezout: "Bézout"
-        case .rref: "RREF"
-        case .latex: "LaTeX"
-        default: rawValue.prefix(1).uppercased() + rawValue.dropFirst()
-        }
-    }
+    var label: String { Words.byID[self]!.label }
 
     var isAlgebra: Bool {
         switch self {
@@ -195,7 +184,7 @@ struct ResultStatus: Sendable {
 
     var successful: Bool {
         request == .completed && (validity == .valid || validity == .undefined) &&
-            info?.code != "form-not-applicable" && info?.code != "form-conflict"
+            !["form-not-applicable", "pick-one", "precision-unavailable"].contains(info?.code)
     }
 }
 
@@ -272,6 +261,10 @@ struct FormOffers: Sendable {
     func contains(_ form: AnswerForm) -> Bool {
         row.contains(form) || named.contains(form) || equivalent.contains(form)
     }
+
+    func contains(id: FormID) -> Bool {
+        row.contains { $0.id == id } || named.contains { $0.id == id } || equivalent.contains { $0.id == id }
+    }
 }
 
 struct Resolver: Sendable {
@@ -343,14 +336,24 @@ struct Resolver: Sendable {
                                     defaultView: defaultView, availableForms: available, defaultStatus: status)
         guard defaultView != nil else { return resolution }
         let defaultSelection = Self.defaultSelection(for: answer)
-        if !answer.formConflict.isEmpty {
+        if answer.formConflict {
             resolution = await selectDefault(defaultSelection, of: resolution)
             resolution.selectedBy = .fallback
-            let forms = answer.formConflict.map(\.rawValue).joined(separator: " or ")
-            resolution.status.info = StatusInfo(code: "form-conflict", message: "Pick one: \(forms)")
+            resolution.status.info = status.info
+            return resolution
+        }
+        if answer.diagnostic?.code == "precision-unavailable" {
+            resolution = await selectDefault(defaultSelection, of: resolution)
+            resolution.selectedBy = .fallback
             return resolution
         }
         if let requested {
+            if answer.message == "Factored needs a whole number", requested.form == .factored {
+                resolution = await selectDefault(defaultSelection, of: resolution)
+                resolution.selectedBy = .fallback
+                resolution.status.info = StatusInfo(code: "form-not-applicable", message: answer.message!)
+                return resolution
+            }
             let explicit = await view(requested, of: resolution)
             guard explicit.status.info?.code == "form-not-applicable" else { return explicit }
             resolution = await selectDefault(defaultSelection, of: resolution)
@@ -554,14 +557,15 @@ struct Resolver: Sendable {
             info = StatusInfo(code: "proved-all", message: message ?? answer.text)
         } else if answer.isError || answer.text.isEmpty {
             return ResultStatus(validity: .invalidInput,
-                                info: StatusInfo(code: "invalid-input", message: message ?? "No answer"))
+                                info: StatusInfo(code: answer.diagnostic?.code ?? "invalid-input", message: message ?? "No answer",
+                                                 action: answer.diagnostic?.fix?.label))
         } else {
-            info = message.map { StatusInfo(code: nil, message: $0) }
+            info = message.map { StatusInfo(code: answer.diagnostic?.code, message: $0, action: answer.diagnostic?.fix?.label) }
         }
         return ResultStatus(info: info)
     }
 
-    private static func unavailable(_ form: FormID, source: Answer, language: CodeLanguage) -> String {
+    static func unavailable(_ form: FormID, source: Answer, language: CodeLanguage) -> String {
         let plainNumber = !source.isQuantity && !source.isSolve && source.tree?.isVector != true
         return switch form {
         case .hex where !plainNumber, .binary where !plainNumber:
@@ -582,8 +586,20 @@ struct Resolver: Sendable {
             "This answer has no LaTeX form"
         case .code:
             "This answer has no \(language.rawValue) form"
-        case .longDivision, .partialFractions, .combined, .expanded:
-            "\(form.label) needs an eligible algebraic expression"
+        case .partialFractions:
+            "Partial fractions needs a single-variable rational expression"
+        case .longDivision, .combined:
+            "\(form.label) needs a rational expression"
+        case .expanded:
+            "Expanded needs an algebraic expression"
+        case .polar, .exponential, .rectangular:
+            "\(form.label) needs a complex number"
+        case .mixed:
+            "Mixed needs an exact fraction"
+        case .mixedUnits:
+            "Mixed units needs a quantity"
+        case .engineering, .percent:
+            "\(form.label) needs a real number"
         default:
             "\(form.label) does not apply to this answer"
         }

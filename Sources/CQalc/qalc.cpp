@@ -76,7 +76,7 @@ static Calculator *shared() {
         // Names people type that libqalculate knows by others.
         for (auto [name, alias] : {std::pair{"mean", "avg"}, {"mean", "average"}, {"factorial", "fact"}, {"binomial", "nCr"},
                                    {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"}, {"stdevp", "pstdev"},
-                                   {"rk", "rank"}}) {
+                                   {"rk", "rank"}, {"frac", "fpart"}}) {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
         for (auto [name, formula] : {std::pair{"normcdf", R"(normdist(\x,\y,\z,1))"},
@@ -3590,11 +3590,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     const bool formatOnly = evidence && request.formatted;
     const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
+    const bool exponential = form & 131072;
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
     const bool validate_xor = form & 8192;
     const bool check_xor = form & 16384;
     const bool compare = form & 32768;
+    const bool simplify = form & 65536;
     form &= 15;
 
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
@@ -3782,6 +3784,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     po.min_exp = EXP_NONE;
                     MathStructure display = c->parse(text, parseOptions);
                     auto output = expressionResult ? display.print(po) : text;
+                    if (simplify && expressionResult && message && display.equals(c->parse(from, parseOptions)))
+                        *message = strdup("No supported rewrite found");
                     if (expressionResult)
                         output.erase(std::remove(output.begin(), output.end(), '\''), output.end());
                     if (tree) {
@@ -4692,6 +4696,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (integral_error >= 0 || (!result_note.empty() && !solve_variable.empty()));
     if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
+    if (exponential && result.representsComplex() && !result.containsUnknowns()) {
+        auto view = eo;
+        view.complex_number_form = COMPLEX_NUMBER_FORM_EXPONENTIAL;
+        display = c->calculate(result, view);
+    }
     if (exactSymbolicCalls) displayAngles(c, display);
     if (solve_variable.empty()) display.format(po);
     if (exactSymbolicCalls) groupAngleScale(c, display);
@@ -4743,6 +4752,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (warning.find("No unknown variable/symbol") != std::string::npos && !result.containsType(STRUCT_FUNCTION)) warning.clear();
     if (isCall(parsed, FUNCTION_ID_LIMIT)) warning.clear();
     if (!sanity_warning.empty()) warning = sanity_warning;
+    if (simplify && warning.empty() && parsed.equals(exact)) warning = "No supported rewrite found";
     if (warning.empty() && composite_modulus) warning = "Composite modulus";
     if (warning.empty() && result.isApproximate() && !request.formatted) {
         for (size_t i = 1; i + 1 < from.size(); ++i) {
@@ -4962,6 +4972,8 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
     if (options.degrees) form |= 4096;
     if (options.mode & QALC_MODE_VALIDATE_XOR) form |= 8192;
     if (options.mode & QALC_MODE_COMPARE) form |= 32768;
+    if (options.mode & QALC_MODE_SIMPLIFY) form |= 65536;
+    if (options.mode & QALC_MODE_COMPLEX_EXPONENTIAL) form |= 131072;
     return form;
 }
 

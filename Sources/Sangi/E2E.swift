@@ -192,8 +192,11 @@ final class E2E {
                     content.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(175)) // includes the 120 ms copy transition
                     if let expected {
-                        let differences = mismatches(expected)
-                        guard differences.isEmpty else { throw Failure(differences.joined(separator: "; ")) }
+                        // Layout can publish a provisional size and settle again after the copy transition.
+                        try await eventually {
+                            content.layoutSubtreeIfNeeded()
+                            return mismatches(expected).isEmpty
+                        } otherwise: { mismatches(expected).joined(separator: "; ") }
                     }
                     try snapshot(content, to: output.appending(path: "\(name).png"))
                 default:
@@ -645,6 +648,7 @@ final class E2E {
         let state: [String: () -> Any] = [
             "input": { model.input },
             "answer": { model.answer },
+            "answerVisible": { model.shown.showsResult && !model.shown.answer.isEmpty },
             "form": { model.title(for: model.shownForm) },
             "forms": {
                 model.forms.map { model.title(for: $0) } + (model.moreForms.isEmpty ? [] : [model.moreTitle + " ▾"])
@@ -726,6 +730,10 @@ final class E2E {
             "hasMarkedText": { editor?.hasMarkedText() as Any? ?? NSNull() },
             "variables": { model.variables.map { "\($0.name) = \($0.answer.text)" } },
             "logReading": { model.logReading as Any? ?? NSNull() },
+            "filler": { model.wordSpans.filter { $0.kind == .filler }.sorted { $0.range.location < $1.range.location }
+                .compactMap { Range($0.range, in: model.input).map { String(model.input[$0]) } } },
+            "formWords": { model.wordSpans.filter { $0.kind == .formWord }.sorted { $0.range.location < $1.range.location }
+                .compactMap { Range($0.range, in: model.input).map { String(model.input[$0]) } } },
             "wave": { model.diagnostic?.range.map { (model.input as NSString).substring(with: $0) } as Any? ?? NSNull() },
             "fix": { model.diagnostic?.fix?.replacement as Any? ?? NSNull() },
         ]

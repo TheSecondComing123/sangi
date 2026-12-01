@@ -14,6 +14,17 @@ struct InputDiagnostic: Equatable, Sendable {
     var message: String?
     var isError = false
 
+    var code: String? {
+        guard let message else { return nil }
+        if message == "Forms go after as, in or to" { return "form-needs-connector" }
+        if message.hasPrefix("Unknown form or unit ") { return "unknown-form-or-unit" }
+        if message.hasPrefix("Choose a unit or form after ") { return "missing-target" }
+        if message.hasPrefix("Pick one: ") { return "pick-one" }
+        if message == "Precision settings are unavailable" { return "precision-unavailable" }
+        if message == "No supported rewrite found" { return "no-supported-rewrite" }
+        return nil
+    }
+
     static func issue(_ message: String, in input: String, on range: Range<String.Index>? = nil,
                       replacing edit: Range<String.Index>? = nil, with replacement: String = "",
                       label: String = "Change to", example: String? = nil, error: Bool = true) -> Self {
@@ -56,9 +67,9 @@ struct InputDiagnostic: Equatable, Sendable {
         return issue("Paste a math expression", in: source)
     }
 
-    static func check(_ input: String, cuts: [Range<String.Index>], hasAns: Bool,
+    static func check(_ input: String, cuts: [Range<String.Index>], body: Range<String.Index>, hasAns: Bool,
                       arity: (String) -> Int?, math: MathOptions = MathOptions()) -> Self? {
-        let source = Reading.trimmed(input[..<(cuts.first?.lowerBound ?? input.endIndex)])
+        let source = Reading.trimmed(input[body.lowerBound..<(cuts.first?.lowerBound ?? body.upperBound)])
         let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         if let definition = source.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^()]*\)\s*=(?!=)/),
            arity(String(definition.1)) == nil {
@@ -73,14 +84,15 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("No answer yet", in: input, on: ans.range)
         }
         for (i, cut) in cuts.enumerated() {
-            let target = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
-            if let base = target.wholeMatch(of: /base\s+(.+)/.ignoresCase()) {
+            let target = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : body.upperBound)])
+            let form = Words.target(target)
+            if let base = (form?.phrase ?? target).wholeMatch(of: /base\s+(.+)/.ignoresCase()) {
                 if let n = Int(base.1), (2...36).contains(n) { continue }
                 if ["pi", "π", "e"].contains(base.1.lowercased()) { continue }
                 return issue("Base needs a whole number from 2 to 36", in: input, on: base.1.indicesRange,
                              replacing: base.1.indicesRange, with: "36", example: "base 36")
             }
-            if Reading.isForm(target) { continue }
+            if form != nil || target.wholeMatch(of: Words.precision) != nil { continue }
             let parts = target.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
             var powers: Set<Int> = []
             for j in parts.indices where ["^", "**"].contains(parts[j].0) {
@@ -373,7 +385,7 @@ struct InputDiagnostic: Equatable, Sendable {
         let source = Reading.trimmed(input[(equals.map { input.index(after: $0) } ?? input.startIndex)..<first.lowerBound])
         let targets = cuts.enumerated().compactMap { i, cut -> Substring? in
             let word = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
-            return word.isEmpty || Reading.isForm(word) || Reading.expansionNames.contains(word.lowercased()) ? nil : word
+            return word.isEmpty || Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
         }
         let index = issue.2.flatMap { Int($0) } ?? 0
         return (issue.1, source, targets.indices.contains(index) ? targets[index] : "")

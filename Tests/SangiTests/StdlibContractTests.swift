@@ -225,7 +225,7 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     let record = try conflict.record()
     #expect(record["answer"] as? String == "255")
     let status = try #require(record["status"] as? [String: Any])
-    #expect(status["code"] as? String == "form-conflict")
+    #expect(status["code"] as? String == "pick-one")
     #expect(status["message"] as? String == "Pick one: hex or binary")
 }
 
