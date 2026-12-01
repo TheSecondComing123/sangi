@@ -425,3 +425,7 @@ rem(-17, 5)	exact	−2
 90 deg to rad	exact	π ∕ 2 rad
 180 deg to turns	exact	1 ∕ 2 turn
 e^(i*pi/3)	exact	1 ∕ 2 + (√(3) ∕ 2)i
+simplify(sin(x)^2+cos(x)^2)	exact	1
+1/(1+sqrt(2))	exact	√(2) − 1
+sin(pi/12)	exact	(√(6) − √(2)) ∕ 4
+cos(15 deg)	exact	(√(6) + √(2)) ∕ 4

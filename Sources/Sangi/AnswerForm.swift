@@ -493,8 +493,9 @@ extension MathNode {
             let operands = if angle == .degrees { args.map { MathNode.multiply([$0, .unit("°")]) } }
                 else if angle == .radians, !style.isCode { args.map { MathNode.multiply([$0, .unit("rad")]) } }
                 else { args }
+            let isAngleArgument = angle != nil || angleArgument || (!style.isCode && ["sin", "cos", "tan", "cis"].contains(name))
             let arguments = operands.compactMap {
-                $0.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols, angleArgument: angle != nil || angleArgument)
+                $0.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols, angleArgument: isAngleArgument)
             }
             guard let call = style.function(name), arguments.count == operands.count else { return nil }
             return call + "(" + arguments.joined(separator: ", ") + ")"

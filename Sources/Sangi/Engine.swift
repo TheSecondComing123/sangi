@@ -479,10 +479,11 @@ final class Engine: Sendable {
                     symbols.merge(formatting?.symbols ?? [:]) { current, _ in current }
                     symbols.merge(resuming?.symbols ?? [:]) { current, _ in current }
                     let localSymbols = symbols.filter { $0.key != $0.value }
-                    func restoreSymbols(_ text: String) -> String {
+                    func restoreSymbols(_ text: String, keepingQuotes: Bool = false) -> String {
                         guard !symbols.isEmpty else { return text }
                         let unquoted = text.replacing(/['"]([\p{L}_][\p{L}\p{Nd}_]*)['"]/) {
-                            symbols[String($0.1)] ?? String($0.0)
+                            guard let name = symbols[String($0.1)] else { return String($0.0) }
+                            return keepingQuotes ? "'\(name)'" : name
                         }
                         guard !localSymbols.isEmpty else { return unquoted }
                         return unquoted.replacing(/\bSangiScope_+Local_[\p{L}\p{Nd}_]+\b/) {
@@ -499,7 +500,8 @@ final class Engine: Sendable {
                         | (reading.factorField ? 2048 : 0)
                         | (reading.implicitDegrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
                         | (reading.intent == .compare ? 32768 : 0)
-                        | (reading.simplify ? 65536 : 0)
+                        | (reading.rewrite == .simplify ? 65536 : 0)
+                        | (reading.rewrite == .rationalize ? 131072 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
@@ -517,7 +519,7 @@ final class Engine: Sendable {
                     var checkpoint: EngineValue?
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
-                            !reading.factor && !reading.expand && !reading.simplify
+                            !reading.factor && !reading.expand && reading.rewrite == nil
                         let typedComplex = nativeForm.id.isComplexView || reading.writtenForm?.isComplexView == true ||
                             reading.contextualForm == "exponential" || reading.contextualForm == "standard form"
                         let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
@@ -671,12 +673,13 @@ final class Engine: Sendable {
                     let diagnostic = issue?.message ?? engineMessage
                     if !symbols.isEmpty {
                         for index in conditions.indices {
-                            conditions[index].text = restoreSymbols(conditions[index].text)
+                            let angleGuard = conditions[index].predicate.expression?.hasPrefix("cos(") == true
+                            conditions[index].text = restoreSymbols(conditions[index].text, keepingQuotes: angleGuard)
                             if let symbol = conditions[index].predicate.symbol {
                                 conditions[index].predicate.symbol = restoreSymbols(symbol)
                             }
                             if let expression = conditions[index].predicate.expression {
-                                conditions[index].predicate.expression = restoreSymbols(expression)
+                                conditions[index].predicate.expression = restoreSymbols(expression, keepingQuotes: angleGuard)
                             }
                         }
                         metadata?.conditions = conditions
@@ -696,7 +699,7 @@ final class Engine: Sendable {
                         node = .plot(curves)
                     }
                     let answerText = text.map { restoreSymbols(String(cString: $0)) } ?? ""
-                    let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.simplify || reading.form?.isPolynomial == true {
+                    let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
                         flagsDecoded.algebraForm
                     } else {
                         reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
@@ -728,7 +731,7 @@ final class Engine: Sendable {
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
                                                           isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
-                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map(restoreSymbols),
+                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) },
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm,
@@ -771,7 +774,8 @@ final class Engine: Sendable {
         }
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }
-        if reading.simplify { options.mode |= QALC_MODE_SIMPLIFY.rawValue }
+        if reading.rewrite == .simplify { options.mode |= QALC_MODE_SIMPLIFY.rawValue }
+        if reading.rewrite == .rationalize { options.mode |= QALC_MODE_RATIONALIZE.rawValue }
         if canonical { options.mode |= QALC_MODE_CANONICAL.rawValue }
         if reading.form == .factors { options.mode |= QALC_MODE_TYPED_FACTORS.rawValue }
         if reading.complex { options.mode |= QALC_MODE_COMPLEX_ROOTS.rawValue }

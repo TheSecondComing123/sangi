@@ -250,7 +250,7 @@ struct Reading: Equatable {
 
     var expression: String
     var factor = false            // factor the whole line: 2³ · 3² · 5
-    var simplify = false
+    var rewrite: Words.Rewrite?
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
     var formConflict = false
@@ -905,14 +905,9 @@ struct Reading: Equatable {
                 form = AnswerForm(idOrLegacyAlias: id.rawValue)
                 if id == .factored { form = primeAlias ? nil : .factors }
                 if id == .expanded { expand = true; form = nil }
-            } else {
-                let simplified = ["simplified", "simplest", "simplify"].contains(target.key)
-                record(nil, name: simplified ? "simplified" : target.key, clause: clause)
-                simplify = simplified
-                if !simplify {
-                    diagnostic = .issue("No supported rewrite found",
-                                        in: typed, on: target.phrase.indicesRange, error: false)
-                }
+            } else if let command = Words.Rewrite(spelling: target.key) {
+                record(nil, name: command.rawValue, clause: clause)
+                rewrite = command
             }
         }
         for (i, cut) in cuts.enumerated() {
@@ -1094,10 +1089,7 @@ struct Reading: Equatable {
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
             else if name == "solve" { explicitSolve = true }
-            else if name == "simplify" { simplify = true }
-            else if name == "rationalize" || name == "rationalise" {
-                diagnostic = .issue("No supported rewrite found", in: typed, on: verbRange, error: false)
-            }
+            else if let command = Words.Rewrite(spelling: name) { rewrite = command }
             else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
                 rootCommand = ["zeros", "roots"].contains(name)
                 algebraVerb = rootCommand ? "zeros" : name.hasPrefix("partial") ? "apart" : name
@@ -1131,8 +1123,8 @@ struct Reading: Equatable {
         }
         if let viewVerb {
             written.insert((viewVerb, Words.byID[viewVerb]!.canonical, verbRange), at: 0)
-        } else if let verbRange, simplify || diagnostic?.code == "no-supported-rewrite" {
-            written.insert((nil, simplify ? "simplified" : "rationalized", verbRange), at: 0)
+        } else if let verbRange, let rewrite {
+            written.insert((nil, rewrite.rawValue, verbRange), at: 0)
         }
         writtenForm = written.first?.id
         if let externalForm {
@@ -1157,7 +1149,7 @@ struct Reading: Equatable {
             codeLanguage = nil
             factor = false
             expand = false
-            simplify = false
+            rewrite = nil
             contextualForm = nil
             precision = nil
             primeAlias = false
@@ -1286,7 +1278,8 @@ struct Reading: Equatable {
             }
         }
         authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
-        scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget)
+        scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget,
+                                   simplify: rewrite == .simplify)
     }
 
     private static func scalarNotation(in tokens: [Regex<Substring>.Match], isFunction: (String) -> Bool,
@@ -1419,8 +1412,11 @@ struct Reading: Equatable {
         guard i + 1 < tokens.count else { return false }
         let token = tokens[i]
         let next = tokens[i + 1]
-        let hasOperand = next.0 == "(" || contextual && token.range.upperBound < next.range.lowerBound
-            && (next.0.first?.isNumber == true || next.0.wholeMatch(of: name) != nil)
+        let hasOperand = next.0 == "(" || contextual &&
+            (token.range.upperBound < next.range.lowerBound &&
+                (next.0.first?.isNumber == true || next.0.wholeMatch(of: name) != nil) ||
+             token.range.upperBound == next.range.lowerBound && i + 2 < tokens.count &&
+                next.0.allSatisfy { "⁰¹²³⁴⁵⁶⁷⁸⁹".contains($0) })
         return hasOperand && isFunction(String(token.0))
     }
 
@@ -1453,17 +1449,22 @@ struct Reading: Equatable {
 
     /// The calculator's current call signatures. A binder covers the first operand and its own
     /// declaration. Bounds, derivative order and evaluation point stay in the enclosing scope.
-    private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil) -> [ScopeRegion] {
+    private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
+                                     simplify: Bool = false) -> [ScopeRegion] {
         let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
-            "solve": (1, .solveTarget), "det": (-1, .freeParameter),
+            "solve": (1, .solveTarget), "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
             "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
             "sum": (3, .sumIndex), "product": (3, .sumIndex),
             "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
         ]
         guard !plot else { return [ScopeRegion(range: source.startIndex..<source.endIndex, binder: "x", kind: .calculusVariable)] }
-        guard source.firstMatch(of: /\b(?:solve|det|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
-        else { return [] }
+        var scopes: [ScopeRegion] = []
+        if simplify && !source.isEmpty {
+            scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
+        }
+        guard source.firstMatch(of: /\b(?:solve|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        else { return scopes }
         struct Frame {
             let call: String
             var start: String.Index
@@ -1476,7 +1477,6 @@ struct Reading: Equatable {
             }
         }
         var stack: [Frame] = []
-        var scopes: [ScopeRegion] = []
         func close(_ frame: inout Frame, at end: String.Index) {
             guard let signature = calls[frame.call] else { return }
             frame.addArgument(ending: end, in: source)

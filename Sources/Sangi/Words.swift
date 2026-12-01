@@ -42,7 +42,7 @@ enum Words {
     static let primeFactorAliases: Set<String> = ["prime", "primes", "prime factors", "prime factorization",
                                                    "prime factorisation", "product of primes"]
     static let participles: Set<String> = [
-        "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rounded", "decomposed",
+        "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rationalised", "rounded", "decomposed",
     ]
     struct Verb: Sendable {
         let spelling: String
@@ -51,7 +51,8 @@ enum Words {
 
     static let verbs: [Verb] = [
         .init(spelling: "factorize"), .init(spelling: "factorise"), .init(spelling: "factors"), .init(spelling: "factor"),
-        .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "simplify"), .init(spelling: "together"),
+        .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "simplify"), .init(spelling: "simplest"),
+        .init(spelling: "together"),
         .init(spelling: "cancel"), .init(spelling: "apart"), .init(spelling: "partial fractions"),
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
         .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
@@ -172,7 +173,18 @@ enum Words {
 
     private static let legacyBases = ["oct": "Octal", "octal": "Octal", "roman": "Roman",
                                       "bijective": "Bijective", "sexagesimal": "Sexagesimal"]
-    private static let rewriteWords: Set<String> = ["simplified", "rationalized", "rounded", "simplest", "simplify", "rationalize", "rationalised", "rationalise"]
+    enum Rewrite: String {
+        case simplify = "simplified"
+        case rationalize = "rationalized"
+
+        init?(spelling: String) {
+            switch spelling {
+            case "simplify", "simplified", "simplest": self = .simplify
+            case "rationalize", "rationalise", "rationalized", "rationalised": self = .rationalize
+            default: return nil
+            }
+        }
+    }
     static func spelling(_ phrase: Substring) -> String {
         phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
@@ -190,7 +202,8 @@ enum Words {
             let key = spelling(phrase)
             let forms = bySpelling[key] ?? []
             let base = key.hasPrefix("base ") || key.hasPrefix("radix ") || key == "duodecimal" || legacyBases[key] != nil
-            guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || rewriteWords.contains(key) else { return nil }
+            guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || key == "rounded" ||
+                    Rewrite(spelling: key) != nil else { return nil }
             return Target(phrase: phrase, filler: filler, key: key,
                           forms: forms.isEmpty && base ? [byID[.base]!] : forms)
         }

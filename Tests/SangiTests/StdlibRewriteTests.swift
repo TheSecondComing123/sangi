@@ -1,3 +1,4 @@
+import CQalc
 import Foundation
 import Synchronization
 import Testing
@@ -205,4 +206,149 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
         #expect(negative.view?.copyText == "-2*pi*cos(1*rad) + 2*pi*sin(1*rad)*i")
         #expect(negative.view?.displayFidelity == .exact)
     }
+}
+
+@Test func trigSimplificationCarriesPoles() async throws {
+    let engine = Engine()
+    let resolver = Resolver(engine: engine)
+    for (degrees, angleAtPole, nonPole) in [(false, "pi/2", "0"), (true, "90", "30")] {
+        var math = MathOptions()
+        math.degrees = degrees
+        let result = await resolver.evaluate(EvaluationInput("simplify(tan(x)*cos(x))", math: math))
+        #expect(result.view?.text == "sin(x)")
+        let guardCondition = try #require(result.metadata.conditions.first)
+        #expect(result.view?.visibleConditions == [guardCondition])
+        #expect(guardCondition.predicate.kind == .nonzero)
+        #expect(result.metadata.conditions.count == 1)
+        #expect(result.status.info == nil)
+        if !degrees {
+            #expect(result.view?.copyText == "sin(x)  (cos(x) ≠ 0)")
+        }
+
+        let latex = await resolver.view(FormRequest(.latex), of: result)
+        #expect(latex.view?.visibleConditions == [guardCondition])
+        let retained = try #require(result.value)
+        let replay = await engine.evaluate("replace(ans,x,\(angleAtPole))",
+                                           bindings: ["ans": retained], canonical: true, math: math)
+        #expect(replay.nativeStatus == QALC_STATUS_UNDEFINED)
+        let defined = await engine.evaluate("replace(ans,x,\(nonPole))",
+                                            bindings: ["ans": retained], canonical: true, math: math)
+        #expect(defined.text == (degrees ? "1 ∕ 2" : "0"))
+        #expect(defined.conditions.isEmpty)
+
+        let nested = await resolver.evaluate(EvaluationInput("replace(simplify(tan(x)*cos(x)),x,\(angleAtPole))", math: math))
+        #expect(nested.status.validity == .undefined)
+        let identity = await resolver.evaluate(EvaluationInput("sin(2*x)^2+cos(2*x)^2 as simplified", math: math))
+        #expect(identity.view?.text == "1")
+        #expect(identity.metadata.conditions.isEmpty)
+    }
+    let quotient = await resolver.evaluate(EvaluationInput("simplify(x/x)"))
+    #expect(quotient.view?.copyText == "1  (x ≠ 0)")
+    let fractional = await resolver.evaluate(EvaluationInput("simplify(tan(x/3)*cos(x/3))"))
+    #expect(fractional.view?.copyText == "sin(x/3)  (cos(x / 3) ≠ 0)")
+    let otherSymbol = await resolver.evaluate(EvaluationInput("simplify(tan(t)*cos(t))"))
+    #expect(otherSymbol.view?.copyText == "sin('t')  (cos('t') ≠ 0)")
+    let named = await resolver.evaluate(EvaluationInput("simplify(tan(why)*cos(why))"))
+    #expect(named.view?.copyText == "sin('why')  (cos('why') ≠ 0)")
+    let namedCopy = try #require(named.view?.copyText)
+    let namedPaste = await resolver.evaluate(EvaluationInput(namedCopy))
+    #expect(namedPaste.metadata.conditions == named.metadata.conditions)
+    let publicPaste = await resolver.evaluate(EvaluationInput("sin(x)  (cos(x) ≠ 0)"))
+    #expect(publicPaste.view?.copyText == "sin(x)  (cos(x) ≠ 0)")
+    for (angle, pole) in [("x*deg", "90"), ("x*turn", "1/4"), ("x*gon", "100"), ("x", "90*deg"),
+                           ("x", "(pi/2)*rad"), ("x", "pi/2+y-y")] {
+        let result = await resolver.evaluate(EvaluationInput("replace(simplify(tan(\(angle))*cos(\(angle))),x,\(pole))"))
+        #expect(result.status.validity == .undefined, Comment(rawValue: "\(angle), \(pole)"))
+    }
+    let lazy = await resolver.evaluate(EvaluationInput("if(0,simplify(tan(x)*cos(x)),5)"))
+    #expect(lazy.view?.text == "5" && lazy.metadata.conditions.isEmpty)
+    let twice = await resolver.evaluate(EvaluationInput("replace(replace(simplify(tan(x)*cos(x)),x,y),y,90*deg)"))
+    #expect(twice.status.validity == .undefined)
+}
+
+@Test func radicalCanonicalizationRetainsExactValue() async throws {
+    let resolver = Resolver()
+    for (source, shown, copy) in [
+        ("1/(1+sqrt(2))", "√(2) − 1", "sqrt(2) - 1"),
+        ("sin(pi/12)", "(√(6) − √(2)) ∕ 4", "(sqrt(6) - sqrt(2))/4"),
+        ("cos(15 deg)", "(√(6) + √(2)) ∕ 4", "(sqrt(6) + sqrt(2))/4"),
+        ("1/(sqrt(2)+sqrt(3))", "√(3) − √(2)", "sqrt(3) - sqrt(2)"),
+        ("1/(sqrt(2)-sqrt(3))", "−√(3) − √(2)", "-sqrt(3) - sqrt(2)"),
+        ("-1/(sqrt(2)+sqrt(3))", "−√(3) + √(2)", "-sqrt(3) + sqrt(2)"),
+        ("rationalize 1/sqrt(2)", "√(2) ∕ 2", "sqrt(2)/2"),
+        ("rationalise(1/sqrt(2))", "√(2) ∕ 2", "sqrt(2)/2"),
+        ("1/sqrt(2) as rationalized", "√(2) ∕ 2", "sqrt(2)/2"),
+        ("1/sqrt(2) rationalised", "√(2) ∕ 2", "sqrt(2)/2"),
+    ] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.text == shown && result.view?.copyText == copy, Comment(rawValue: source))
+        #expect(result.metadata.kind == .exactReal, Comment(rawValue: source))
+        #expect(result.metadata.retainedFidelity == .exact && result.status.info == nil)
+        #expect(result.rowForms == [.exact, .decimal, .latex, .code])
+        let decimalRequest = FormRequest(.decimal, parameter: .places(8))
+        let decimal = await resolver.view(decimalRequest, of: result)
+        #expect(decimal.view?.displayFidelity == .rounded)
+        let reparsed = await resolver.evaluate(EvaluationInput(copy, request: decimalRequest))
+        #expect(decimal.view?.text == reparsed.view?.text, Comment(rawValue: source))
+        let exact = await resolver.view(FormRequest(.exact), of: decimal)
+        #expect(exact.view?.text == shown && exact.value === result.value)
+    }
+}
+
+@Test func symbolicLogHasNoApproximateCoefficient() async {
+    let resolver = Resolver()
+    for (source, shown, copied) in [
+        ("log(x*y)", "log(xy)", "log(x*y)"),
+        ("log(x*y,3)", "log(xy, 3)", "log(x*y, 3)"),
+        ("ln(x*y)", "ln(xy)", "ln(x*y)"),
+    ] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.text == shown && result.view?.copyText == copied)
+        #expect(result.metadata.retainedFidelity == .exact && result.view?.displayFidelity == .exact)
+        #expect(!result.rowForms.contains(.decimal))
+    }
+}
+
+@Test func principalBranchesNeverWidenOnGuardedRewrite() async {
+    let resolver = Resolver()
+    for (source, copied) in [
+        ("simplify(exp(ln(x)))", "exp(ln(x))"),
+        ("simplify(sqrt(x^2))", "sqrt(x^2)"),
+        ("simplify(tan(x*deg)*cos(x*rad))", "tan(x*deg)*cos(x*rad)"),
+        ("rationalise 1/(x+sqrt(2))", "1/(x + sqrt(2))"),
+    ] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == copied, Comment(rawValue: source))
+        #expect(result.status.info?.code == "no-supported-rewrite")
+        #expect(result.view?.visibleConditions.isEmpty == true)
+    }
+    let composed = await resolver.evaluate(EvaluationInput("simplify(tan(ln(x))*cos(ln(x)))"))
+    #expect(composed.view?.copyText == "tan(ln(x))*cos(ln(x))")
+    #expect(composed.status.info?.code == "no-supported-rewrite")
+    for verb in ["simplify", "rationalize", "rationalise"] {
+        let nested = await resolver.evaluate(EvaluationInput("1+\(verb)(ln(exp(x)))"))
+        #expect(nested.view?.copyText == "1 + ln(exp(x))")
+    }
+    let numeric = await resolver.evaluate(EvaluationInput("1+replace(simplify(ln(exp(x))),x,4*i)"))
+    #expect(numeric.view?.copyText == "1 + (4 - 2*pi)*i")
+    for source in ["simplify(log(x,x-x+1))", "simplify(tan(x)*cos(x)+1/0)", "simplify(tan(x/0)*cos(x/0))",
+                   "simplify(tan(pi/2)*cos(pi/2))", "simplify(tan(-90°)*cos(-90°))"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.validity == .undefined, Comment(rawValue: source))
+    }
+    let defined = await resolver.evaluate(EvaluationInput("simplify(tan(pi/6)*cos(pi/6))"))
+    #expect(defined.view?.copyText == "1/2" && defined.status.info == nil)
+}
+
+@Test func unsupportedSimplifyKeepsInputAndSaysSo() async {
+    let resolver = Resolver()
+    for source in ["simplify(x+1)", "simplify x+1", "x+1 simplified", "x+1 as simplified", "x+1 as simplest"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.text == "x + 1" && result.view?.copyText == "x + 1")
+        #expect(result.status.validity == .valid && result.status.request == .completed)
+        #expect(result.status.info?.code == "no-supported-rewrite")
+        #expect(result.status.info?.message == "No supported rewrite found")
+    }
+    let leading = await resolver.evaluate(EvaluationInput("simplest sin(x)^2+cos(x)^2"))
+    #expect(leading.view?.text == "1" && leading.status.info == nil)
 }

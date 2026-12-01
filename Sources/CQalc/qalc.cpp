@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <chrono>
 #include <complex>
@@ -84,7 +85,8 @@ static Calculator *shared() {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
         for (auto [name, formula] : {std::pair{"normcdf", R"(normdist(\x,\y,\z,1))"},
-                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"}}) {
+                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"},
+                                     {"simplify", R"(\x)"}, {"rationalize", R"(\x)"}, {"rationalise", R"(\x)"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
         c->addVariable(new KnownVariable("", "SangiSpeedOfLight", c->parse("299792458 m/s")));
@@ -2938,18 +2940,19 @@ static AngleNotation takeAngle(Calculator *c, MathStructure &argument, bool degr
     return degrees ? AngleNotation::implicitDegrees : AngleNotation::implicitRadians;
 }
 
-static bool applyDegreeDefaults(Calculator *c, MathStructure &m) {
+static bool applyAngleDefaults(Calculator *c, MathStructure &m, bool degrees) {
     if (c->aborted()) return false;
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
-        if (applyDegreeDefaults(c, m[i])) { m.childUpdated(i + 1); changed = true; }
+        if (applyAngleDefaults(c, m[i], degrees)) { m.childUpdated(i + 1); changed = true; }
     }
     if (!m.isFunction() || !m.size()) return changed;
     const auto *argument = m.function()->getArgumentDefinition(1);
     if ((argument && argument->type() == ARGUMENT_TYPE_ANGLE) || isCall(m, FUNCTION_ID_CIS)) {
         auto angle = m[0];
-        if (takeAngle(c, angle, true) == AngleNotation::implicitDegrees) {
-            m[0].multiply(MathStructure(c->getDegUnit()));
+        const auto notation = degrees ? AngleNotation::implicitDegrees : AngleNotation::implicitRadians;
+        if (takeAngle(c, angle, degrees) == notation) {
+            m[0].multiply(MathStructure(degrees ? c->getDegUnit() : c->getRadUnit()));
             m.childUpdated(1);
             return true;
         }
@@ -2957,26 +2960,127 @@ static bool applyDegreeDefaults(Calculator *c, MathStructure &m) {
     return changed;
 }
 
-static bool prepareSymbolicCalls(Calculator *c, MathStructure &m, bool degrees) {
+static bool rewriteAngle(const MathStructure &m, unsigned depth, unsigned &remaining) {
+    if (!remaining || depth > 16) return false;
+    --remaining;
+    if (m.isSymbolic() || (m.isNumber() && !m.isApproximate() && !m.isInfinity())) return true;
+    if (m.isVariable())
+        return !m.variable()->isKnown() || m.variable()->id() == VARIABLE_ID_PI;
+    if (m.isPower() && (!m[1].isInteger() || m[1].isZero())) return false;
+    if (!m.isPower() && !m.isAddition() && !m.isMultiplication() &&
+        !m.isNegate() && !m.isDivision() && !m.isInverse()) return false;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!rewriteAngle(m[i], depth + 1, remaining)) return false;
+    return true;
+}
+
+// Return the cos term of an identity. Equality includes the whole authored
+// angle. The limited argument grammar rules out hidden function domains.
+static const MathStructure *trigIdentity(Calculator *c, const MathStructure &m, bool degrees, bool tangent) {
+    if (m.size() != 2 || (tangent ? !m.isMultiplication() : !m.isAddition())) return nullptr;
+    auto call = [&](const MathStructure &term) -> const MathStructure * {
+        if (tangent) return &term;
+        return term.isPower() && term[1].equals(MathStructure(2)) ? &term[0] : nullptr;
+    };
+    const auto *cosine = call(m[0]), *other = call(m[1]);
+    if (!cosine || !other) return nullptr;
+    if (!isCall(*cosine, FUNCTION_ID_COS)) std::swap(cosine, other);
+    if (!isCall(*cosine, FUNCTION_ID_COS) || !isCall(*other, tangent ? FUNCTION_ID_TAN : FUNCTION_ID_SIN) ||
+        cosine->size() != 1 || other->size() != 1 || !(*cosine)[0].equals((*other)[0]) ||
+        !(*cosine)[0].containsUnknowns()) return nullptr;
+    auto argument = (*cosine)[0];
+    if (takeAngle(c, argument, degrees) == AngleNotation::quantity) return nullptr;
+    unsigned remaining = 128;
+    return rewriteAngle(argument, 0, remaining) ? cosine : nullptr;
+}
+
+static bool isSimplifyCall(const MathStructure &m) {
+    return m.isFunction() && m.size() == 1 && m.function()->referenceName() == "simplify";
+}
+
+static bool isRationalizeCall(const MathStructure &m) {
+    return m.isFunction() && m.size() == 1 &&
+        (m.function()->referenceName() == "rationalize" || m.function()->referenceName() == "rationalise");
+}
+
+static bool needsUnverifiedRewrite(const MathStructure &m) {
+    if (m.isFunction() || (m.isPower() && (!m[1].isInteger() || m[1].isZero()))) return true;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (needsUnverifiedRewrite(m[i])) return true;
+    return false;
+}
+
+static bool substitutesNumericValue(const MathStructure &m) {
+    return isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3 && !m[2].containsUnknowns();
+}
+
+static bool rewriteScopeBoundary(const MathStructure &m) {
+    if (!m.isFunction()) return false;
+    switch (m.function()->id()) {
+        case FUNCTION_ID_SOLVE: case FUNCTION_ID_SOLVE_MULTIPLE: case FUNCTION_ID_DIFFERENTIATE:
+        case FUNCTION_ID_INTEGRATE: case FUNCTION_ID_SUM: case FUNCTION_ID_PRODUCT: case FUNCTION_ID_LIMIT:
+        case FUNCTION_ID_IF:
+            return true;
+        default: return false;
+    }
+}
+
+struct RewriteProgress {
+    bool matched = false;
+    bool preserve = false;
+};
+
+static bool prepareRewrites(Calculator *c, MathStructure &m, bool degrees, bool active, RewriteProgress &progress) {
+    if (c->aborted() || rewriteScopeBoundary(m)) return false;
+    const bool simplify = isSimplifyCall(m), rationalize = isRationalizeCall(m);
+    if (active) {
+        if (trigIdentity(c, m, degrees, false)) {
+            m.set(1);
+            return progress.matched = true;
+        }
+        if (const auto *cosine = trigIdentity(c, m, degrees, true)) {
+            const auto argument = (*cosine)[0];
+            m.set(c->getFunctionById(FUNCTION_ID_SIN), &argument, nullptr);
+            return progress.matched = true;
+        }
+    }
+    if (simplify || rationalize) {
+        m.setToChild(1);
+        if (m.containsUnknowns() && needsUnverifiedRewrite(m) && !substitutesNumericValue(m) &&
+            (!simplify || (!trigIdentity(c, m, degrees, false) && !trigIdentity(c, m, degrees, true))))
+            progress.preserve = true;
+        prepareRewrites(c, m, degrees, active || simplify, progress);
+        return true;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        RewriteProgress substitution;
+        auto &child = i == 0 && substitutesNumericValue(m) ? substitution : progress;
+        if (prepareRewrites(c, m[i], degrees, active, child)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+        progress.matched |= substitution.matched;
+    }
+    return changed;
+}
+
+static bool prepareSymbolicCalls(Calculator *c, MathStructure &m, bool degrees, bool defaultIdentity = true) {
     if (c->aborted()) return false;
     const int id = m.isFunction() ? m.function()->id() : 0;
     // These commands analyze the native function tree themselves.
     if (id == FUNCTION_ID_SOLVE || id == FUNCTION_ID_SOLVE_MULTIPLE || id == FUNCTION_ID_LIMIT ||
-        id == FUNCTION_ID_INTEGRATE || id == FUNCTION_ID_DIFFERENTIATE) return degrees && applyDegreeDefaults(c, m);
-    if (m.isAddition() && m.size() == 2 && m[0].isPower() && m[1].isPower() &&
-        m[0][1].equals(MathStructure(2)) && m[1][1].equals(MathStructure(2))) {
-        const auto &left = m[0][0], &right = m[1][0];
-        if (((isCall(left, FUNCTION_ID_SIN) && isCall(right, FUNCTION_ID_COS)) ||
-             (isCall(left, FUNCTION_ID_COS) && isCall(right, FUNCTION_ID_SIN))) &&
-            left.size() == 1 && right.size() == 1 && (left[0].isSymbolic() || left[0].isVariable()) &&
-            left[0].equals(right[0])) {
+        id == FUNCTION_ID_INTEGRATE || id == FUNCTION_ID_DIFFERENTIATE) return degrees && applyAngleDefaults(c, m, true);
+    if (defaultIdentity) {
+        if (const auto *cosine = trigIdentity(c, m, degrees, false);
+            cosine && ((*cosine)[0].isSymbolic() || (*cosine)[0].isVariable())) {
             m.set(1);
             return true;
         }
     }
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
-        if (prepareSymbolicCalls(c, m[i], degrees)) { m.childUpdated(i + 1); changed = true; }
+        if (prepareSymbolicCalls(c, m[i], degrees, defaultIdentity)) { m.childUpdated(i + 1); changed = true; }
     }
     if (m.size() == 1 && isForwardTrig(id)) {
         auto argument = m[0];
@@ -4656,6 +4760,166 @@ static const MathStructure *divisor(const MathStructure &m) {
     return nullptr;
 }
 
+static const char *rewriteDomainFailure(Calculator *c, const MathStructure &m, const EvaluationOptions &options,
+                                        bool active) {
+    if (c->aborted() || rewriteScopeBoundary(m)) return nullptr;
+    active |= isSimplifyCall(m) || isRationalizeCall(m);
+    for (size_t i = 0; i < m.size(); ++i)
+        if (const auto *error = rewriteDomainFailure(c, m[i], options, active)) return error;
+    if (!active) return nullptr;
+    auto exact = options;
+    exact.approximation = APPROXIMATION_EXACT;
+    if (const auto *denominator = divisor(m); denominator && domainCanEvaluate(*denominator) &&
+        evaluated(*denominator, exact).isZero()) return "Undefined";
+    if (isCall(m, FUNCTION_ID_LOGN) && m.size() == 2 && domainCanEvaluate(m[1])) {
+        const auto base = evaluated(m[1], exact);
+        if (base.isZero() || base.isOne()) return "Log base cannot be zero or one";
+    }
+    if (isCall(m, FUNCTION_ID_TAN) && m.size() == 1 && !m[0].containsUnknowns() && domainCanEvaluate(m[0])) {
+        MathStructure cosine(c->getFunctionById(FUNCTION_ID_COS), &m[0], nullptr);
+        applyAngleDefaults(c, cosine, options.parse_options.angle_unit == ANGLE_UNIT_DEGREES);
+        if (evaluated(cosine, exact).isZero()) return "tan is undefined at this angle";
+    }
+    return nullptr;
+}
+
+struct RadicalTerm {
+    mpq_class coefficient = 1;
+    mpz_class radicand = 1;
+
+    mpq_class magnitudeSquared() const { return coefficient * coefficient * radicand; }
+};
+
+static bool boundedRadicalNumber(const Number &n) {
+    return n.isRational() && !n.isApproximate() &&
+        mpz_sizeinbase(mpq_numref(n.internalRational()), 2) <= 256 &&
+        mpz_sizeinbase(mpq_denref(n.internalRational()), 2) <= 256;
+}
+
+static bool readRadicalTerm(const MathStructure &m, RadicalTerm &term, bool &rationalized) {
+    const auto factor = [&](const MathStructure &part) {
+        if (part.isNumber() && boundedRadicalNumber(part.number())) {
+            term.coefficient *= mpq_class(part.number().internalRational());
+            return true;
+        }
+        if (term.radicand != 1 || !part.isPower() || !part[0].isNumber() ||
+            !part[0].number().isPositive() || !boundedRadicalNumber(part[0].number()) ||
+            !part[1].isNumber() || !boundedRadicalNumber(part[1].number())) return false;
+        const mpq_class exponent(part[1].number().internalRational());
+        if (exponent.get_den() != 2 || exponent.get_num() < -15 || exponent.get_num() > 17) return false;
+        const auto power = (exponent.get_num().get_si() - 1) / 2;
+        const mpq_class radicand(part[0].number().internalRational());
+        term.radicand = radicand.get_num() * radicand.get_den();
+        mpz_class numerator, denominator;
+        mpz_pow_ui(numerator.get_mpz_t(), radicand.get_num_mpz_t(), std::abs(power));
+        mpz_pow_ui(denominator.get_mpz_t(), radicand.get_den_mpz_t(), std::abs(power));
+        const mpq_class factor(numerator, denominator);
+        if (power < 0) term.coefficient /= factor;
+        else term.coefficient *= factor;
+        term.coefficient /= radicand.get_den();
+        rationalized |= power < 0 || radicand.get_den() != 1;
+        return true;
+    };
+    if (m.isNegate() && m.size() == 1) {
+        term.coefficient = -1;
+        return factor(m[0]);
+    }
+    if (!m.isMultiplication()) return factor(m);
+    if (m.size() > 3) return false;
+    for (size_t i = 0; i < m.size(); ++i) if (!factor(m[i])) return false;
+    return true;
+}
+
+static bool radicalDenominator(const MathStructure &m) {
+    if (m.isFunction() && (isCall(m, FUNCTION_ID_SQRT) || isCall(m, FUNCTION_ID_ROOT))) return true;
+    if (m.isPower() && m[1].isNumber() && m[1].number().isRational() && !m[1].isInteger()) return true;
+    if (m.isAddition() || m.isMultiplication() || m.isNegate() || m.isDivision() || m.isInverse()) {
+        for (size_t i = 0; i < m.size(); ++i) if (radicalDenominator(m[i])) return true;
+    }
+    return false;
+}
+
+static bool authoredRadicalDenominator(const MathStructure &m) {
+    if (const auto *denominator = divisor(m); denominator && radicalDenominator(*denominator)) return true;
+    if (m.isPower() && m[1].equals(MathStructure(-1, 2))) return true;
+    if (m.isAddition() || m.isMultiplication() || m.isNegate() || m.isDivision()) {
+        for (size_t i = 0; i < m.size(); ++i) if (authoredRadicalDenominator(m[i])) return true;
+    }
+    return false;
+}
+
+// Form a common rational denominator for small sums of square-root terms.
+// A two-term numeric denominator can also be cleared using its exact norm.
+// The retained value stays in the engine's arithmetic representation.
+static bool radicalDisplay(const MathStructure &value, MathStructure &display, const PrintOptions &po,
+                           bool rationalizeSingleTerm) {
+    if (value.isNumber() || value.isApproximate()) return false;
+    std::vector<RadicalTerm> terms;
+    bool rationalized = false;
+    auto append = [&](const MathStructure &part) {
+        RadicalTerm term;
+        if (!readRadicalTerm(part, term, rationalized)) return false;
+        terms.push_back(std::move(term));
+        return true;
+    };
+    const MathStructure *inverse = &value;
+    mpq_class prefactor = 1;
+    if (value.isMultiplication() && value.size() == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+            if (value[i].isNumber() && boundedRadicalNumber(value[i].number())) {
+                prefactor = mpq_class(value[i].number().internalRational());
+                inverse = &value[1-i];
+                break;
+            }
+        }
+    }
+    const auto *sum = divisor(*inverse);
+    if (value.isAddition()) {
+        if (value.size() > 8) return false;
+        for (size_t i = 0; i < value.size(); ++i) if (!append(value[i])) return false;
+    } else if (sum && sum->isAddition() && sum->size() == 2 &&
+               (inverse->isInverse() || (inverse->isPower() && (*inverse)[1].isMinusOne()))) {
+        if (!append((*sum)[0]) || !append((*sum)[1])) return false;
+        const mpq_class norm = terms[0].magnitudeSquared() - terms[1].magnitudeSquared();
+        if (norm == 0) return false;
+        terms[0].coefficient *= prefactor / norm;
+        terms[1].coefficient *= -prefactor / norm;
+        rationalized = true;
+    } else if (!append(value)) return false;
+    const auto radicals = std::count_if(terms.begin(), terms.end(), [](const auto &term) { return term.radicand != 1; });
+    if (radicals == 0 || (!rationalized && radicals < 2) || (terms.size() == 1 && !rationalizeSingleTerm)) return false;
+
+    std::stable_sort(terms.begin(), terms.end(), [](const RadicalTerm &a, const RadicalTerm &b) {
+        return a.magnitudeSquared() > b.magnitudeSquared();
+    });
+    mpz_class denominator = 1;
+    for (const auto &term : terms) {
+        mpz_lcm(denominator.get_mpz_t(), denominator.get_mpz_t(), term.coefficient.get_den_mpz_t());
+        if (mpz_sizeinbase(denominator.get_mpz_t(), 2) > 256) return false;
+    }
+    MathStructure numerator;
+    numerator.setType(STRUCT_ADDITION);
+    for (const auto &term : terms) {
+        const mpz_class coefficient = term.coefficient.get_num() * (denominator / term.coefficient.get_den());
+        if (mpz_sizeinbase(coefficient.get_mpz_t(), 2) > 256) return false;
+        if (coefficient == 0) continue;
+        MathStructure part(number(coefficient));
+        if (term.radicand != 1) {
+            MathStructure root(number(term.radicand));
+            root.raise(MathStructure(1, 2));
+            if (coefficient == 1) part = std::move(root);
+            else part.multiply(root, true);
+        }
+        part.format(po);
+        numerator.addChild(part);
+    }
+    if (numerator.size() == 0) return false;
+    if (numerator.size() == 1) numerator.setToChild(1);
+    if (denominator != 1) numerator.transform(STRUCT_DIVISION, MathStructure(number(denominator)));
+    display = std::move(numerator);
+    return true;
+}
+
 static bool hasAlgebraicDivisor(const MathStructure &m) {
     if (const auto *d = divisor(m); d && d->containsType(STRUCT_ADDITION)) return true;
     for (size_t i = 0; i < m.size(); ++i)
@@ -4735,6 +4999,7 @@ class RetainedDomain {
     Calculator *calculator;
     const QalcRequest &request;
     EvaluationOptions options;
+    bool simplify, degrees;
     using Condition = polynomial::Condition;
     using Conditions = std::vector<Condition>;
 
@@ -4752,7 +5017,9 @@ class RetainedDomain {
     }
 
     Condition makeCondition(const MathStructure &m) {
-        const std::string expression = domainExpression(m);
+        std::string expression = domainExpression(m);
+        if (isCall(m, FUNCTION_ID_COS))
+            std::replace(expression.begin(), expression.end(), '"', '\'');
         if (m.isSymbolic() || (m.isVariable() && !m.variable()->isKnown())) {
             const std::string name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
             return {expression, name + " ≠ 0", name, "0"};
@@ -4762,12 +5029,19 @@ class RetainedDomain {
 
     MathStructure parse(const std::string &expression) {
         auto syntax = options.parse_options;
-        syntax.angle_unit = ANGLE_UNIT_RADIANS;
+        syntax.angle_unit = ANGLE_UNIT_NONE;
         // Only explicit angle units are admitted in guard syntax. Keep other ambiguously
         // named units (notably t) as algebra symbols.
-        syntax.units_enabled = expression.find("deg") != std::string::npos ||
-            expression.find("rad") != std::string::npos || expression.find("°") != std::string::npos ||
-            expression.find("turn") != std::string::npos || expression.find("gon") != std::string::npos;
+        syntax.units_enabled = expression.find("°") != std::string::npos;
+        for (size_t start = 0, end; !syntax.units_enabled && start < expression.size(); start = end) {
+            const auto identifier = [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; };
+            end = start + 1;
+            if (!identifier(expression[start])) continue;
+            while (end < expression.size() && identifier(expression[end])) ++end;
+            const auto token = std::string_view(expression).substr(start, end - start);
+            syntax.units_enabled = token == "deg" || token == "rad" || token == "tr" ||
+                token == "turn" || token == "gra" || token == "gon";
+        }
         return calculator->parse(expression, syntax);
     }
 
@@ -4789,10 +5063,12 @@ class RetainedDomain {
             if (domainCanEvaluate(guard)) {
                 auto exact = options;
                 exact.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
-                auto checked = evaluated(guard, exact);
+                auto check = guard;
+                const bool addedUnits = applyAngleDefaults(calculator, check, false);
+                auto checked = evaluated(check, exact);
                 if (checked.isUndefined() || checked.isZero()) { violated = true; continue; }
                 if (!variableDependent(checked) && checked.representsNonZero()) continue;
-                if (variableDependent(checked)) guard = checked;
+                if (!addedUnits && variableDependent(checked)) guard = checked;
             }
             add(remaining, makeCondition(guard));
         }
@@ -4806,8 +5082,10 @@ class RetainedDomain {
         } else add(conditions, makeCondition(m));
     }
 
-    void collect(const MathStructure &m, Conditions &conditions) {
+    void collect(const MathStructure &m, Conditions &conditions, bool rewrites, bool inScope = true) {
         if (calculator->aborted() || violated || tooLarge) return;
+        inScope = inScope && !rewriteScopeBoundary(m);
+        rewrites = inScope && (rewrites || isSimplifyCall(m));
         if (m.isVariable() && m.variable()->isKnown()) {
             if (request.bindings.empty()) return;
             for (const auto &[name, value] : request.bindings) {
@@ -4818,10 +5096,10 @@ class RetainedDomain {
         }
         if (isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3) {
             Conditions operand;
-            collect(m[0], operand);
+            collect(m[0], operand, rewrites, inScope);
             substitute(operand, m[1], m[2]);
             for (auto &condition : operand) add(conditions, std::move(condition));
-            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
             return;
         }
         std::string binder;
@@ -4834,47 +5112,58 @@ class RetainedDomain {
                 binder = m.size() > 3 ? symbolName(m[3]) : "x";
             else if (id == FUNCTION_ID_DIFFERENTIATE && m.size() > 3 && !m[3].isUndefined()) {
                 Conditions operand;
-                collect(m[0], operand);
+                collect(m[0], operand, rewrites, inScope);
                 substitute(operand, m[1], m[3]);
                 for (auto &condition : operand) add(conditions, std::move(condition));
-                for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+                for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
                 return;
             }
         }
         if (!binder.empty()) {
             Conditions operand;
-            collect(m[0], operand);
+            collect(m[0], operand, rewrites, inScope);
             for (auto &condition : operand)
                 if (!containsAlgebraSymbol(parse(condition.expression), binder)) add(conditions, std::move(condition));
-            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
             return;
         }
-        for (size_t i = 0; i < m.size(); ++i) collect(m[i], conditions);
+        for (size_t i = 0; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
+        if (rewrites) {
+            if (const auto *cosine = trigIdentity(calculator, m, degrees, true)) {
+                auto guard = *cosine;
+                if (degrees) applyAngleDefaults(calculator, guard, true);
+                add(conditions, makeCondition(guard));
+            }
+        }
         if (const auto *denominator = divisor(m)) {
             auto expanded = *denominator;
             if (!request.bindings.empty()) expandGuardBindings(expanded, calculator, request);
-            if (options.parse_options.angle_unit == ANGLE_UNIT_DEGREES) applyDegreeDefaults(calculator, expanded);
+            if (degrees) applyAngleDefaults(calculator, expanded, true);
             addDivisor(expanded, conditions);
         }
     }
 
 public:
     bool violated = false, tooLarge = false, invalidPaste = false;
-    RetainedDomain(Calculator *c, const QalcRequest &request, EvaluationOptions options)
-        : calculator(c), request(request), options(options) {
+    RetainedDomain(Calculator *c, const QalcRequest &request, EvaluationOptions options, bool simplify = false)
+        : calculator(c), request(request), options(options), simplify(simplify),
+          degrees(options.parse_options.angle_unit == ANGLE_UNIT_DEGREES) {
         this->options.parse_options.units_enabled = false;
         this->options.parse_options.preserve_format = true;
     }
 
     void read(const MathStructure &m, Conditions &conditions) {
-        collect(m, conditions);
+        collect(m, conditions, simplify);
         for (const auto &pasted : request.pastedGuards) {
-            const auto guard = parse(pasted.expression);
+            auto guard = parse(pasted.expression);
             if (!domainCanEvaluate(guard)) { invalidPaste = true; continue; }
+            if (degrees) applyAngleDefaults(calculator, guard, true);
             if (!variableDependent(guard)) {
                 auto exact = options;
                 exact.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
-                const auto checked = evaluated(guard, exact);
+                auto check = guard;
+                applyAngleDefaults(calculator, check, false);
+                const auto checked = evaluated(check, exact);
                 if (checked.isZero() || checked.isUndefined()) { violated = true; continue; }
             }
             auto condition = makeCondition(guard);
@@ -4958,6 +5247,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool check_xor = form & 16384;
     const bool compare = form & 32768;
     const bool simplify = form & 65536;
+    const bool rationalize = form & 131072;
     form &= 15;
 
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
@@ -5159,7 +5449,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     po.min_exp = EXP_NONE;
                     MathStructure display = c->parse(text, parseOptions);
                     auto output = expressionResult ? display.print(po) : text;
-                    if (simplify && expressionResult && message && display.equals(c->parse(from, parseOptions)))
+                    if (expressionResult && message && (rationalize || (simplify && display.equals(c->parse(from, parseOptions)))))
                         *message = strdup("No supported rewrite found");
                     if (expressionResult)
                         output.erase(std::remove(output.begin(), output.end(), '\''), output.end());
@@ -5216,7 +5506,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (trySymbolForm) parsed = original;
         }
     }
-    RetainedDomain domain(c, request, eo);
+    RetainedDomain domain(c, request, eo, simplify);
     if (request.formatted) request.conditions = request.formatted->conditions;
     else if (polynomialZeros < 0) domain.read(parsed, request.conditions);
     if (domain.violated || domain.tooLarge || domain.invalidPaste) {
@@ -5234,6 +5524,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     } integral_context{c, c->getPrecision(), false};
     MathStructure result, prepared(parsed);
+    RewriteProgress rewriteProgress;
+    bool preserveSymbolic = false;
     bool boolean = false, changed = false, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
@@ -5301,6 +5593,15 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->setPrecision(12);
         c->beginTemporaryEnableIntervalArithmetic();
     }
+    const bool nestedRewrite = (from.find("simplify") != std::string::npos && parsed.containsFunction(c->getActiveFunction("simplify"))) ||
+        (from.find("rationali") != std::string::npos && (parsed.containsFunction(c->getActiveFunction("rationalize")) ||
+            parsed.containsFunction(c->getActiveFunction("rationalise"))));
+    if (simplify || rationalize || nestedRewrite) {
+        if (const auto *error = rewriteDomainFailure(c, parsed, eo, simplify || rationalize)) {
+            c->endTemporaryStopMessages(false);
+            return fail(error, QALC_STATUS_UNDEFINED);
+        }
+    }
     const bool checkComparison = compare || (evidence && (parsed.isComparison() || isCall(parsed, FUNCTION_ID_SOLVE)));
     const bool undefined = indeterminate(parsed, eo, checkComparison)
         || (compare && hasUnit(parsed) && incompatibleUnitSum(parsed, eo));
@@ -5336,7 +5637,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (degrees) {
             prepared = c->parse(from, angleSyntax);
             for (size_t i = 1; i < prepared.size(); ++i) {
-                if (applyDegreeDefaults(c, prepared[i])) prepared.childUpdated(i + 1);
+                if (applyAngleDefaults(c, prepared[i], true)) prepared.childUpdated(i + 1);
             }
         }
         if (!normalizeDerivativeAngles(c, prepared[0], exactAngles, degrees, derivativeAngles)) {
@@ -5348,10 +5649,14 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         changed = true;
         eo.approximation = APPROXIMATION_EXACT;
         eo.parse_options.angle_unit = ANGLE_UNIT_NONE;
-    } else if (!request.formatted && !undefined && !factor && !expand && parsed.containsUnknowns()) {
+    } else if (!undefined && !factor && !expand && parsed.containsUnknowns()) {
         if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT))
             prepared = c->parse(from, angleSyntax);
-        changed = prepareSymbolicCalls(c, prepared, degrees);
+        if (simplify || nestedRewrite)
+            changed |= prepareRewrites(c, prepared, degrees, simplify, rewriteProgress);
+        preserveSymbolic = units.empty() && !substitutesNumericValue(parsed) && !rewriteScopeBoundary(parsed) &&
+            (rewriteProgress.preserve || ((simplify || rationalize) && needsUnverifiedRewrite(parsed)));
+        changed |= prepareSymbolicCalls(c, prepared, degrees, !simplify);
     }
     if (!request.formatted && !request.bindings.empty() &&
         prepared.containsFunction(c->getFunctionById(FUNCTION_ID_REPLACE)))
@@ -5362,7 +5667,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
         return nullptr;
     }
-    changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo)) || changed;
+    changed = request.formatted || (!undefined && !preserveSymbolic && normalizeCalls(c, prepared, eo)) || changed;
     if (guardedShift) changed = useBoundedShift(prepared, guardedShift) || guardedOperator || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
@@ -5431,7 +5736,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const std::string name = parsed.isFunction() ? parsed.function()->referenceName() : "";
     const std::string divisor = parsed.size() != 1 ? "" : isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" :
         isCall(parsed, FUNCTION_ID_DIVISORS) ? "divisors" : name;
-    if (divisor == "phi" || divisor == "dsum" || divisor == "dcount" || divisor == "divisors") {
+    if (preserveSymbolic) {
+        result = prepared;
+    } else if (divisor == "phi" || divisor == "dsum" || divisor == "dcount" || divisor == "divisors") {
         const auto argument = evaluated(prepared[0], eo);
         const auto operation = divisor == "phi" ? DivisorOperation::totient : divisor == "dsum" ? DivisorOperation::sum :
             divisor == "dcount" ? DivisorOperation::count : DivisorOperation::list;
@@ -5513,7 +5820,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         restoreDerivativeAngles(c, result, exactAngles, derivativeAngles);
     }
     const bool exactSymbolic = result.containsUnknowns() && containsPreservedCall(result);
-    if (!exactSymbolic && (!angleDerivative || !result.containsUnknowns()) &&
+    if (!preserveSymbolic && !exactSymbolic && (!angleDerivative || !result.containsUnknowns()) &&
         !integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         if (evidence) beforeApproximation = result;
         c->clearMessages();
@@ -5870,7 +6177,19 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
-    const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
+    bool real = !boolean && result.representsReal() && !result.containsUnknowns();
+    if (!formatOnly && !boolean && !real && !result.isVector() && !result.containsUnknowns()) {
+        MathStructure normalized;
+        // A nonzero quadratic norm proves the reciprocal is real even when
+        // libqalculate cannot infer the sign of the original denominator.
+        if (radicalDisplay(result, normalized, po, canonical || rationalize)) {
+            normalized.unformat(eo);
+            if (normalized.representsReal()) {
+                result = std::move(normalized);
+                real = true;
+            }
+        }
+    }
     std::string sanity_warning;
     if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
@@ -6291,7 +6610,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     MathStructure display(result);
     if (exactSymbolicCalls) displayAngles(c, display);
     std::string exactAngle;
-    if (solve_variable.empty() && !(form == 0 && po.base == BASE_DECIMAL &&
+    const bool normalizedRadical = form == 0 && po.base == BASE_DECIMAL && solve_variable.empty() &&
+        radicalDisplay(result, display, po, canonical || rationalize);
+    if (solve_variable.empty() && !normalizedRadical && !(form == 0 && po.base == BASE_DECIMAL &&
         exactAngleDisplay(c, result, display, po, exactAngle))) display.format(po);
     if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
@@ -6386,7 +6707,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (isCall(parsed, FUNCTION_ID_LIMIT)) warning.clear();
     if (!sanity_warning.empty()) warning = sanity_warning;
     if (!thermalWarning.empty()) warning = thermalWarning;
-    if (simplify && warning.empty() && parsed.equals(exact)) warning = "No supported rewrite found";
+    if (simplify && warning.empty() && (preserveSymbolic ? !rewriteProgress.matched : parsed.equals(exact)))
+        warning = "No supported rewrite found";
+    if (rationalize && warning.empty() && (preserveSymbolic || exact.isApproximate() ||
+        (!normalizedRadical && (!authoredRadicalDenominator(parsed) || authoredRadicalDenominator(exact)))))
+        warning = "No supported rewrite found";
     if (warning.empty() && composite_modulus) warning = "Composite modulus";
     if (warning.empty() && result.isApproximate() && !request.formatted) {
         for (size_t i = 1; i + 1 < from.size(); ++i) {
@@ -6628,6 +6953,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
     if (options.mode & QALC_MODE_VALIDATE_XOR) form |= 8192;
     if (options.mode & QALC_MODE_COMPARE) form |= 32768;
     if (options.mode & QALC_MODE_SIMPLIFY) form |= 65536;
+    if (options.mode & QALC_MODE_RATIONALIZE) form |= 131072;
     return form;
 }
 

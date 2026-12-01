@@ -1,0 +1,220 @@
+[
+  {
+    "id": "simplify",
+    "source": "simplify(sin(x)^2+cos(x)^2)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "guarded-trig",
+    "source": "simplify(tan(x)*cos(x))",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "sin(x)",
+      "copy": "sin(x)  (cos(x) ≠ 0)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "cos(x) ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "nonzero",
+            "expression": "cos(x)"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "cos(x) ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "nonzero",
+            "expression": "cos(x)"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "rationalize",
+    "source": "1/(1+sqrt(2))",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "√(2) − 1",
+      "copy": "sqrt(2) - 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "radical-sin",
+    "source": "sin(pi/12)",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "(√(6) − √(2)) ∕ 4",
+      "copy": "(sqrt(6) - sqrt(2))/4",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "radical-cos",
+    "source": "cos(15 deg)",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "(√(6) + √(2)) ∕ 4",
+      "copy": "(sqrt(6) + sqrt(2))/4",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "exact-log",
+    "source": "log(x*y)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "log(xy)",
+      "copy": "log(x*y)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "no-rewrite",
+    "source": "simplify(x+1)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "x + 1",
+      "copy": "x + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "no-supported-rewrite"
+      }
+    },
+    "cliExit": 0
+  }
+]
