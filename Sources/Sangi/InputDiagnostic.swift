@@ -20,7 +20,9 @@ struct InputDiagnostic: Equatable, Sendable {
         if message.hasPrefix("Unknown form or unit ") { return "unknown-form-or-unit" }
         if message.hasPrefix("Choose a unit or form after ") { return "missing-target" }
         if message.hasPrefix("Pick one: ") { return "pick-one" }
-        if message == "Precision settings are unavailable" { return "precision-unavailable" }
+        if ["Decimal places must be ", "Significant figures must be ", "Nearest needs "].contains(where: message.hasPrefix) {
+            return "invalid-precision"
+        }
         if message == "No supported rewrite found" { return "no-supported-rewrite" }
         return nil
     }
@@ -92,7 +94,7 @@ struct InputDiagnostic: Equatable, Sendable {
                 return issue("Base needs a whole number from 2 to 36", in: input, on: base.1.indicesRange,
                              replacing: base.1.indicesRange, with: "36", example: "base 36")
             }
-            if form != nil || target.wholeMatch(of: Words.precision) != nil { continue }
+            if form != nil || Words.precision(target, defaultPlaces: math.decimalPlaces) != nil { continue }
             let parts = target.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
             var powers: Set<Int> = []
             for j in parts.indices where ["^", "**"].contains(parts[j].0) {
@@ -385,7 +387,7 @@ struct InputDiagnostic: Equatable, Sendable {
         let source = Reading.trimmed(input[(equals.map { input.index(after: $0) } ?? input.startIndex)..<first.lowerBound])
         let targets = cuts.enumerated().compactMap { i, cut -> Substring? in
             let word = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
-            return word.isEmpty || Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
+            return word.isEmpty || word != "%" && Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
         }
         let index = issue.2.flatMap { Int($0) } ?? 0
         return (issue.1, source, targets.indices.contains(index) ? targets[index] : "")

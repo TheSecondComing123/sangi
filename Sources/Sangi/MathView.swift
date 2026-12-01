@@ -30,7 +30,7 @@ struct MathView: View {
             if let m = v.wholeMatch(of: MathNode.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v): return glyph(Self.mathItalic(v), s)
-        case .unit(let v): return inputLayout || v == "°" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
+        case .unit(let v): return inputLayout || v == "°" || v == "%" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .formWord(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink).fixedSize().e2eGlyph(v))
         case .filler(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink3).fixedSize().e2eGlyph(v))
         case .text(let v):
@@ -53,6 +53,10 @@ struct MathView: View {
         case .divide(.unit(let a), .unit(let b)):
             return render(.unit("\(a)/\(b)"), s)
         case .divide(let a, let b): return fraction(a, b, s)
+        case .mixed(let whole, .divide(let numerator, let denominator)):
+            return AnyView(row([render(whole, s), fraction(numerator, denominator, s)]))
+        case .mixed(let whole, let fraction):
+            return AnyView(row([render(whole, s), render(fraction, s)]))
         case .power(let base, let exponent):
             let script: MathNode
             if inputLayout, case .parens(let grouped) = exponent { script = grouped } else { script = exponent }

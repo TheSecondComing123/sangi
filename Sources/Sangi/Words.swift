@@ -56,8 +56,35 @@ enum Words {
         return word
     }
 
-    static var precision: Regex<Substring> {
-        /(?:\d+\s+(?:dp|sf|sig\s+figs)|nearest\s+[^\s]+|rounded)/.ignoresCase()
+    enum PrecisionTarget {
+        case valid(FormRequest.Parameter), invalid(String)
+    }
+
+    static func precision(_ text: Substring, defaultPlaces: Int) -> PrecisionTarget? {
+        guard text.prefix(65).utf8.count <= 64 else { return nil }
+        let limit = FormRequest.Parameter.precisionLimit
+        let phrase = spelling(text)
+        if phrase == "rounded" { return .valid(.places(defaultPlaces)) }
+        if let step = phrase.wholeMatch(of: /nearest(?: (.*))?/) {
+            let literal = String(step.1 ?? "").replacing("−", with: "-")
+            return positiveStep(literal) ? .valid(.nearest(literal)) : .invalid("Nearest needs a positive finite number")
+        }
+        guard let match = phrase.wholeMatch(of: /([^ ]+) (dp|decimal places?|places|decimals|sf|sig figs?|significant figures?|significant digits|digits)/) else { return nil }
+        let places = ["dp", "decimal place", "decimal places", "places", "decimals"].contains(match.2)
+        let minimum = places ? 0 : 1
+        guard let count = Int(match.1.replacing("−", with: "-")), (minimum...limit).contains(count) else {
+            return .invalid("\(places ? "Decimal places" : "Significant figures") must be a whole number from \(minimum) to \(limit)")
+        }
+        return .valid(places ? .places(count) : .significantFigures(count))
+    }
+
+    static func positiveStep(_ literal: String) -> Bool {
+        guard literal.utf8.count <= 64,
+              let step = literal.wholeMatch(of: #/\+?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e([+-]?[0-9]+)|/([0-9]+))?/#.ignoresCase()),
+              step.1.contains(where: { "123456789".contains($0) }) else { return false }
+        if let denominator = step.3 { return denominator.contains(where: { $0 != "0" }) }
+        if let exponent = step.2, let power = Int(exponent) { return (-1000...1000).contains(power) }
+        return step.2 == nil
     }
 
     private static let rational: Set<ResultKind> = [.integer, .rational]
@@ -69,12 +96,12 @@ enum Words {
 
     static let forms: [FormWord] = [
         .init(.exact, "unrounded value"),
-        .init(.fraction, "ratio of whole numbers", aliases: ["frac", "fractions"], kinds: rational),
-        .init(.mixed, "whole number and fraction", aliases: ["mixed fraction", "mixed numeral"], kinds: rational, shipped: false),
-        .init(.decimal, "decimal digits", aliases: ["dec", "decimals"]),
-        .init(.percent, "value per hundred", kinds: real, shipped: false),
+        .init(.fraction, "ratio of whole numbers", aliases: ["frac", "fractions", "improper", "ratio"], kinds: rational),
+        .init(.mixed, "whole number and fraction", aliases: ["mixed fraction", "mixed fractions", "mixed numbers", "mixed numeral"], kinds: [.rational]),
+        .init(.decimal, "decimal digits", aliases: ["dec", "decimals", "decimal point", "approx", "numeric", "≈"]),
+        .init(.percent, "value per hundred", aliases: ["%", "percentage", "pct"], kinds: real),
         .init(.scientific, "coefficient times a power of ten", aliases: ["sci", "standard form", "exponential", "e notation"], kinds: real),
-        .init(.engineering, "power of ten in multiples of three", aliases: ["eng"], kinds: real, shipped: false),
+        .init(.engineering, "power of ten in multiples of three", aliases: ["eng"], kinds: real),
         .init(.hex, "hexadecimal, base 16", aliases: ["hexadecimal"], kinds: rational),
         .init(.binary, "binary, base 2", aliases: ["bin"], kinds: rational),
         .init(.octal, "octal, base 8", aliases: ["oct"], kinds: [.integer]),
@@ -125,8 +152,8 @@ enum Words {
             if key.hasPrefix("base ") { return "Base " + key.dropFirst(5) }
             return legacyBases[key]
         }
-        var nativeUnit: Bool { [.degrees, .radians, .turns, .percent].contains(id) }
-        var nativeView: Bool { [.polar, .rectangular, .engineering].contains(id) && key != "standard form" }
+        var nativeUnit: Bool { [.degrees, .radians, .turns].contains(id) }
+        var nativeView: Bool { [.polar, .rectangular].contains(id) && key != "standard form" }
         var conflictName: String {
             if let baseTitle { return baseTitle.lowercased() }
             return forms.count > 1 ? key : forms.first?.canonical ?? key

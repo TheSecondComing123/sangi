@@ -31,7 +31,7 @@ enum ExactCopy: String, CaseIterable {
     case unicode = "Unicode"
 }
 
-enum CodeLanguage: String, CaseIterable {
+enum CodeLanguage: String, CaseIterable, Codable {
     case python = "Python"
     case cpp = "C++"
     case swift = "Swift"

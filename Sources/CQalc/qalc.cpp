@@ -31,6 +31,7 @@
 
 static void registerMathFunctions(Calculator *c);
 static void installBoundedFunctions(Calculator *c);
+static bool roundToStep(Number &number, const Number &step);
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -125,6 +126,10 @@ struct EvaluationEvidence {
     bool conversion = false;
     bool authoredConstant = false;
     bool authoredUncertainty = false;
+    bool roundDecimal = false;
+    bool roundedToZero = false;
+    QalcFormID numberForm = QALC_FORM_EXACT;
+    QalcFormParameter precision{};
     int significantFigures = 0;
 };
 
@@ -1612,7 +1617,7 @@ static std::string divisorError(const MathStructure &argument, const std::string
 }
 
 class MathCommand final : public MathFunction {
-    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, algebra };
+    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, nearest, algebra };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -1636,6 +1641,7 @@ public:
         c->addFunction(new MathCommand("null", nullspace, 1));
         c->addFunction(new MathCommand("eig", eigenvalues, 1));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
+        c->addFunction(new MathCommand("sangiRoundNearest", nearest, 2));
         for (const char *name : {"together", "cancel", "apart", "zeros"})
             c->addFunction(new MathCommand(name, algebra, 1));
         for (const char *name : {"quotient", "remainder", "divrem"})
@@ -1645,6 +1651,20 @@ public:
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
         auto a = evaluated(args[0], eo);
+        if (operation == nearest) {
+            auto step = evaluated(args[1], eo);
+            if (!a.isNumber() && a.representsReal() && !a.containsUnknowns()) return 0;
+            if (a.isNumber() && a.number().isReal() && !a.isInfinity() && step.isNumber() && !step.isApproximate()) {
+                Number rounded(a.number());
+                if (roundToStep(rounded, step.number())) {
+                    rounded.setApproximate(a.isApproximate());
+                    result.set(rounded);
+                    return 1;
+                }
+            }
+            shared()->error(true, "Round to nearest needs a finite real number and a positive step", nullptr);
+            return 0;
+        }
         if (a.isMatrix()) {
             if (const char *limit = admissionLimit(a, eo)) {
                 runtimeLimit = limit;
@@ -2759,7 +2779,7 @@ static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathS
 
 // Round directly from the retained number. Read the exponent after rounding so a
 // carry across a display threshold selects the correct notation.
-static std::string roundForDisplay(Calculator *c, Number &number, int figures, bool scientific,
+static std::string roundForDisplay(Calculator *c, Number &number, int figures, int exponentMultiple,
                                    PrintOptions &options, bool &changed) {
     PrintOptions rounding;
     rounding.number_fraction_format = FRACTION_DECIMAL;
@@ -2779,7 +2799,7 @@ static std::string roundForDisplay(Calculator *c, Number &number, int figures, b
     number = rounded;
     options.number_fraction_format = FRACTION_DECIMAL_EXACT;
     options.use_max_decimals = false;
-    const bool exponential = scientific || exponent < -3 || exponent >= 6;
+    const bool exponential = !number.isZero() && (exponentMultiple || exponent < -3 || exponent >= 6);
     options.min_exp = exponential ? EXP_PURE : EXP_NONE;
     std::string mantissa = text.substr(0, marker);
     const bool negative = !mantissa.empty() && mantissa.front() == '-';
@@ -2789,7 +2809,14 @@ static std::string roundForDisplay(Calculator *c, Number &number, int figures, b
         if (mantissa.back() == '.') mantissa.pop_back();
     }
     if (exponential) {
-        mantissa += "E" + std::to_string(exponent);
+        const int shift = exponentMultiple == 3 ? (exponent % 3 + 3) % 3 : 0;
+        if (shift) {
+            if (const auto point = mantissa.find('.'); point != std::string::npos) mantissa.erase(point, 1);
+            const size_t point = 1 + shift;
+            if (mantissa.size() < point) mantissa.resize(point, '0');
+            else if (mantissa.size() > point) mantissa.insert(point, 1, '.');
+        }
+        mantissa += "E" + std::to_string(exponent - shift);
     } else if (exponent != 0) {
         if (const auto point = mantissa.find('.'); point != std::string::npos) mantissa.erase(point, 1);
         const int point = exponent + 1;
@@ -2800,6 +2827,82 @@ static std::string roundForDisplay(Calculator *c, Number &number, int figures, b
     if (negative) mantissa.insert(0, "−");
     if (auto sign = mantissa.find("E-"); sign != std::string::npos) mantissa.replace(sign + 1, 1, "−");
     return mantissa;
+}
+
+static bool mixedEligible(const MathStructure &value) {
+    return value.isNumber() && !value.isApproximate() && value.number().isRational() &&
+        !value.number().isInteger() && (value.number().isGreaterThan(1) || value.number().isLessThan(-1));
+}
+
+// Bound strings before copying GMP integers into the display and tree.
+static constexpr size_t scalarDisplayLimit = 20'000;
+
+static std::string fixedDecimal(const Number &scaled, int places) {
+    if (!scaled.isInteger() || !scaled.isRational()) return {};
+    const auto n = integer(scaled);
+    if (mpz_sizeinbase(n, 10) + 2 > scalarDisplayLimit) return {};
+    std::string text = mpz_class(n).get_str();
+    const bool negative = text.front() == '-';
+    if (negative) text.erase(0, 1);
+    if (places) {
+        if (text.size() <= size_t(places)) text.insert(0, places + 1 - text.size(), '0');
+        text.insert(text.size() - places, 1, '.');
+    }
+    return negative ? "−" + text : text;
+}
+
+static bool roundToStep(Number &number, const Number &step) {
+    if (!step.isPositive() || step.isInfinite()) return false;
+    number.intervalToMidValue();
+    return number.divide(step) && number.round(false) && number.multiply(step);
+}
+
+static Number precisionStep(const std::string &literal) {
+    const auto slash = literal.find('/');
+    const size_t start = !literal.empty() && literal.front() == '+' ? 1 : 0;
+    Number step(literal.substr(start, slash == std::string::npos ? slash : slash - start));
+    if (slash != std::string::npos && !step.divide(Number(literal.substr(slash + 1)))) return Number(0);
+    return step;
+}
+
+static int exactDecimalPlaces(const Number &number) {
+    if (!number.isRational()) return -1;
+    mpz_class denominator(mpq_denref(number.internalRational()));
+    const auto twos = mpz_remove(denominator.get_mpz_t(), denominator.get_mpz_t(), mpz_class(2).get_mpz_t());
+    const auto fives = mpz_remove(denominator.get_mpz_t(), denominator.get_mpz_t(), mpz_class(5).get_mpz_t());
+    const auto places = std::max(twos, fives);
+    return denominator == 1 && places <= 1200 ? static_cast<int>(places) : -1;
+}
+
+static std::string mixedNumber(const Number &number, std::string &json) {
+    const mpq_class rational(number.internalRational());
+    mpz_class numerator = abs(rational.get_num()), denominator = rational.get_den();
+    if (mpz_sizeinbase(numerator.get_mpz_t(), 10) + mpz_sizeinbase(denominator.get_mpz_t(), 10) + 6 > scalarDisplayLimit)
+        return {};
+    const mpz_class whole = numerator / denominator, remainder = numerator % denominator;
+    const auto a = (number.isNegative() ? "−" : "") + whole.get_str();
+    const auto b = remainder.get_str(), d = denominator.get_str();
+    json = "[\"mixed\",[\"n\",\"" + a + "\"],[\"/\",[\"n\",\"" + b + "\"],[\"n\",\"" + d + "\"]]]";
+    return a + " " + b + "⁄" + d;
+}
+
+static bool roundDecimalOperand(const std::string &source) {
+    const auto open = source.find('(');
+    if (open == std::string::npos) return false;
+    const auto end = source.find_first_of(",)", open + 1);
+    if (end == std::string::npos) return false;
+    const auto operand = source.substr(open + 1, end - open - 1);
+    return operand.find('.') != std::string::npos && operand.find_first_not_of("0123456789.+- \t") == std::string::npos;
+}
+
+static bool exceedsRetainedPrecision(const Number &number, int places, int figures, int fallback) {
+    if (!number.isFloatingPoint() || number.isZero()) return false;
+    int available = number.precision();
+    if (available < 0) available = fallback;
+    // Upper-bound the count of digits to the left of the point without converting
+    // a possibly huge float to an integer.
+    const int magnitude = static_cast<int>(std::ceil(mpfr_get_exp(number.internalUpperFloat()) * std::log10(2)));
+    return figures > available || (places >= 0 && places + magnitude > available);
 }
 
 static bool authoredConstant(const MathStructure &parsed) {
@@ -4606,12 +4709,88 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (!evidence->conversion && real && !hasUnit(result) && !result.isNumber())
             evidence->authoredConstant = authoredConstant(parsed);
     }
+    const bool roundDecimal = isCall(parsed, FUNCTION_ID_ROUND) && roundDecimalOperand(from) &&
+        result.isNumber() && !result.isInteger() && terminatingDecimal(result.number());
+    if (evidence) evidence->roundDecimal = roundDecimal;
+    if (roundDecimal && !canonical && form == 0) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
     if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
     bool negative_scientific = false;
     const bool exactSymbolicCalls = result.containsUnknowns() && containsPreservedCall(result);
     bool automaticRounded = false;
-    std::string automaticNumber;
-    if (evidence && evidence->significantFigures && (form == 1 || form == 5) && !exactSymbolicCalls) {
+    std::string automaticNumber, numberTree;
+    const QalcFormID numberForm = evidence ? evidence->numberForm : QALC_FORM_EXACT;
+    const QalcFormParameter setting = evidence ? evidence->precision : QalcFormParameter{};
+    const bool fixed = setting.kind == QALC_PARAMETER_PLACES;
+    const bool nearest = setting.kind == QALC_PARAMETER_NEAREST;
+    const bool exactDecimal = setting.kind == QALC_PARAMETER_EXACT_DECIMAL;
+    const bool percent = numberForm == QALC_FORM_PERCENT;
+    const bool engineering = numberForm == QALC_FORM_ENGINEERING;
+    const bool precisionSetting = fixed || nearest || evidence && evidence->significantFigures && form == 1;
+    const int retainedPrecision = c->getPrecision();
+    if ((precisionSetting || engineering) && !numericMagnitude(result) && !result.isApproximate())
+        c->setPrecision(std::max(retainedPrecision, (fixed ? setting.value : evidence->significantFigures) + 32));
+    if (numberForm == QALC_FORM_MIXED) {
+        if (!mixedEligible(exact)) return fail("Mixed needs a fraction larger than 1", QALC_STATUS_UNSUPPORTED);
+        automaticNumber = mixedNumber(exact.number(), numberTree);
+        if (automaticNumber.empty()) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+    } else if (fixed || nearest || percent || engineering || exactDecimal) {
+        if (boolean || !solve_variable.empty() || exact.isInfinity() ||
+            (!real && !hasUnit(exact)) || ((percent || engineering) && hasUnit(exact)))
+            return fail("This view needs a finite real number", QALC_STATUS_UNSUPPORTED);
+        if (!numericMagnitude(result)) {
+            eo.approximation = APPROXIMATION_APPROXIMATE;
+            eo.keep_prefixes = true;
+            result.eval(eo);
+        }
+        auto *part = numericMagnitude(result);
+        if (!part || part->number().isInfinite()) return fail("This view needs a finite real number", QALC_STATUS_UNSUPPORTED);
+        const Number original(part->number());
+        if (fixed && exact.isApproximate() && exceedsRetainedPrecision(original, setting.value, 0, retainedPrecision))
+            return fail("Value has too few reliable digits for this precision", QALC_STATUS_UNSUPPORTED);
+        Number number(original);
+        if (fixed || nearest) {
+            const Number step = fixed ? Number(1, 1, -setting.value) : precisionStep(setting.literal ? setting.literal : "");
+            if (!roundToStep(number, step)) return fail("Can't round this value", QALC_STATUS_UNSUPPORTED);
+            automaticRounded = original.isApproximate() || !original.equals(number);
+            evidence->roundedToZero = number.isZero() && !original.isZero();
+        }
+        if (percent) number.multiply(100);
+        const int places = fixed ? setting.value : (!engineering ? exactDecimalPlaces(number) : -1);
+        if (places >= 0) {
+            Number scaled(number);
+            scaled.multiply(Number(1, 1, places));
+            automaticNumber = fixedDecimal(scaled, places);
+        } else if (nearest || exactDecimal) {
+            PrintOptions fraction = po;
+            fraction.min_exp = EXP_NONE;
+            automaticNumber = number.print(fraction);
+        } else {
+            automaticNumber = roundForDisplay(c, number, 16, engineering ? 3 : 0, po, automaticRounded);
+        }
+        if (c->aborted()) return nullptr;
+        if (automaticNumber.empty() || automaticNumber.size() > scalarDisplayLimit)
+            return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        if (percent) {
+            numberTree = "[\"*\",[\"n\",";
+            quote(numberTree, automaticNumber);
+            numberTree += "],[\"u\",\"%\"]]";
+            automaticNumber += "%";
+            automaticRounded |= original.isApproximate();
+        }
+        if (part != &result) {
+            part->set(number);
+            if (places >= 0) {
+                po.number_fraction_format = FRACTION_DECIMAL;
+                po.min_exp = EXP_NONE;
+                po.use_min_decimals = fixed;
+                po.min_decimals = places;
+                po.use_max_decimals = true;
+                po.max_decimals = places;
+                po.show_ending_zeroes = fixed;
+            }
+            automaticNumber.clear();
+        }
+    } else if (evidence && evidence->significantFigures && (form == 1 || form == 5) && !exactSymbolicCalls) {
         if (!numericMagnitude(result)) {
             eo.approximation = APPROXIMATION_APPROXIMATE;
             eo.keep_prefixes = true;
@@ -4619,7 +4798,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         if (auto *part = numericMagnitude(result); part && !part->number().isInfinite()) {
             Number number(part->number());
-            auto numberText = roundForDisplay(c, number, evidence->significantFigures, form == 5, po, automaticRounded);
+            if (form == 1 && exact.isApproximate() &&
+                exceedsRetainedPrecision(number, -1, evidence->significantFigures, retainedPrecision))
+                return fail("Value has too few reliable digits for this precision", QALC_STATUS_UNSUPPORTED);
+            auto numberText = roundForDisplay(c, number, evidence->significantFigures, form == 5 ? 1 : 0, po, automaticRounded);
             part->set(number);
             if (part == &result) automaticNumber = std::move(numberText);
             else result.setApproximate(false, true);
@@ -4663,7 +4845,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         po.min_exp = EXP_PURE;
         po.show_ending_zeroes = true;
     }
-    if (exactInteger(result) && po.base >= 2 && po.base <= 36 && form != 5) {
+    if (automaticNumber.empty() && exactInteger(result) && po.base >= 2 && po.base <= 36 && form != 5) {
         const auto n = integer(result.number());
         const auto size = mpz_sizeinbase(n, po.base);
         if (size > 2'000'001) return fail("Answer has too many digits to format");
@@ -4713,9 +4895,20 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string answer = !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
-    if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()
-        && answer.find('E') == std::string::npos) answer += "E0";
+    if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
+        if (result.isZero()) answer = "0";
+        else if (answer.find('E') == std::string::npos) answer += "E0";
+    }
     if (negative_scientific) answer = "−" + answer;
+    if (form == 5 && automaticNumber.empty() && exact.isNumber() && exact.number().isReal() && !exact.isApproximate()) {
+        std::string literal = answer;
+        for (size_t pos = 0; (pos = literal.find("−", pos)) != std::string::npos; ++pos)
+            literal.replace(pos, strlen("−"), "-");
+        if (exact.number().equals(Number(literal))) {
+            approx = false;
+            result.setApproximate(false);
+        }
+    }
     if (evidence && evidence->significantFigures && hasUnit(result)) {
         for (size_t pos = 0; (pos = answer.find(" ∕ ", pos)) != std::string::npos; ++pos)
             answer.replace(pos, strlen(" ∕ "), "/");
@@ -4788,6 +4981,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 write(json, root, po);
             }
             json += ']';
+        } else if (!numberTree.empty()) {
+            json = std::move(numberTree);
         } else if (decimalComponents) {
             json = std::move(componentTree);
         } else if (boolean || base_mark || !automaticNumber.empty() || form == 5 && result.isNumber()) {
@@ -4956,6 +5151,9 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
             break;
         case QALC_FORM_OCTAL: evidence.outputBase = BASE_OCTAL; break;
         case QALC_FORM_ROMAN: evidence.outputBase = BASE_ROMAN_NUMERALS; break;
+        case QALC_FORM_MIXED:
+        case QALC_FORM_PERCENT:
+        case QALC_FORM_ENGINEERING: evidence.numberForm = options.form_id; break;
         case QALC_FORM_COMBINED: evidence.preferred = PolynomialForm::combined; break;
         case QALC_FORM_EXPANDED: evidence.preferred = PolynomialForm::expanded; break;
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
@@ -5028,6 +5226,9 @@ char *qalc_request_conditions(const QalcRequest *request) {
 
 static void evaluateTyped(QalcRequest *request, const char *expression, const QalcEvalOptions &options, QalcEvalResult *result) {
     EvaluationEvidence evidence;
+    if (options.parameter.kind == QALC_PARAMETER_PLACES || options.parameter.kind == QALC_PARAMETER_NEAREST ||
+        options.parameter.kind == QALC_PARAMETER_EXACT_DECIMAL)
+        evidence.precision = options.parameter;
     if (options.parameter.kind == QALC_PARAMETER_SIGNIFICANT_FIGURES)
         evidence.significantFigures = std::clamp(options.parameter.value, 1, 30);
     const int form = legacyOptions(options, request->formatted && !request->formatted->algebra, evidence);
@@ -5069,6 +5270,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     json += evidence.conversion ? ",\"conversion\":true" : ",\"conversion\":false";
     json += evidence.authoredConstant ? ",\"authoredConstant\":true" : ",\"authoredConstant\":false";
     json += evidence.authoredUncertainty ? ",\"authoredUncertainty\":true" : ",\"authoredUncertainty\":false";
+    json += evidence.roundDecimal ? ",\"roundDecimal\":true" : ",\"roundDecimal\":false";
+    json += evidence.roundedToZero ? ",\"roundedToZero\":true" : ",\"roundedToZero\":false";
     json += ",\"offers\":{";
     auto offer = [&](const char *name, bool available) {
         quote(json, name);
@@ -5081,6 +5284,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     offer("hasDistinctDecimal", flags & 128);
     offer("isAlgebra", flags & 512);
     offer("roman", flags & (1 << 28));
+    offer("mixed", retained && mixedEligible(retained->exact));
     const char *algebraForms[] = {"combined", "factored", "expanded", "partial-fractions", "long-division"};
     const char *displayed = nullptr;
     json += "\"algebraForms\":[";

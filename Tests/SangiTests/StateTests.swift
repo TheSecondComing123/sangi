@@ -84,8 +84,8 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "10^15 to scientific"
     model.evaluate()
-    try #require(await waitUntil { model.shownForm == .scientific })
-    #expect(model.approximate)
+    try #require(await waitUntil { model.shownForm == .scientific && model.answer.contains("E15") })
+    #expect(!model.approximate)
 }
 
 @Test @MainActor func stopWhileChangingToFactors() async throws {

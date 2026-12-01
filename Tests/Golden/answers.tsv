@@ -394,3 +394,7 @@ fpart(-8/3)	exact	−2 ∕ 3
 1/(x^2-1) in partial fractions	exact	−1 ∕ (2(x + 1)) + 1 ∕ (2(x − 1))
 52 choose 5	exact	2598960
 0.375 as a fraction	exact	3 ∕ 8
+round(2.675, 2)	exact	2.68
+round(-2.5)	exact	−3
+floor(-2.5)	exact	−3
+clip(9,1,5)	exact	5

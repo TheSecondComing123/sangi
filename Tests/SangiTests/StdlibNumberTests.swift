@@ -57,13 +57,16 @@ import Testing
     }
     let canonical: [(String, FormID)] = [
         ("5.0 in to cm", .exact), ("90 deg to rad", .exact), ("1.5 m", .exact),
-        ("0.1 to percent", .exact), ("1e-1 to percent", .exact),
         ("min(0.5,1e0)", .fraction), ("1 + (2^(0.5+0.5))", .exact),
         ("2^+2e0", .exact), ("2^(-1.0)", .fraction), ("2^2.0^1.0", .exact), ("2^√.25", .exact),
     ]
     for (source, form) in canonical {
         let result = await resolver.evaluate(EvaluationInput(source))
         #expect(result.selected == form && result.selectedBy == .canonical, Comment(rawValue: source))
+    }
+    for source in ["0.1 to percent", "1e-1 to percent"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.selected == .percent && result.selectedBy == .explicit && result.view?.copyText == "10%")
     }
     let degrees = await resolver.evaluate(EvaluationInput("1 rad to deg"))
     #expect(degrees.view?.text == "≈ 57.2958°" && degrees.selectedBy == .measurement)
@@ -131,4 +134,167 @@ import Testing
         #expect(result.view?.text == answer && result.view?.displayFidelity == fidelity, Comment(rawValue: source))
         #expect(result.metadata.retainedFidelity == .exact, Comment(rawValue: source))
     }
+}
+
+@Test func fixedAndSigFigCarryAcrossThreshold() async {
+    let resolver = Resolver()
+    let cases = [
+        ("9.995 to 2 dp", "≈ 10.00"),
+        ("-9.995 to 2 dp", "≈ −10.00"),
+        ("999999.9 to 0 dp", "≈ 1000000"),
+        ("999999.9 to 6 sf", "≈ 1 × 10⁶"),
+        ("1000000 to 6 sf", "1 × 10⁶"),
+        ("0.00099999999 to 3 sf", "≈ 0.001"),
+        ("0.00099949 to 3 sf", "≈ 9.99 × 10⁻⁴"),
+        ("0 to 3 sf", "0"),
+        ("0 to 2 dp", "0.00"),
+        ("0 as engineering", "0"),
+        ("0 as scientific", "0"),
+        ("999.99999999999999 as engineering", "≈ 1 × 10³"),
+        ("-0.000042 as eng", "−42 × 10⁻⁶"),
+    ]
+    for (source, answer) in cases {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.text == answer, Comment(rawValue: source))
+        #expect(result.metadata.retainedFidelity == .exact, Comment(rawValue: source))
+    }
+}
+
+@Test @MainActor func precisionSettingKeepsAnsButRoundChangesIt() async throws {
+    let operations = Mutex<[Engine.NativeOperation]>([])
+    let resolver = Resolver(engine: Engine(observeNative: { job in operations.withLock { $0.append(job) } }))
+    let base = await resolver.evaluate(EvaluationInput("1/7"))
+    let decimal = await resolver.view(FormRequest(.decimal, parameter: .places(2)), of: base)
+    #expect(decimal.view?.copyText == "0.14" && decimal.value === base.value)
+    #expect(operations.withLock { $0 } == [.evaluate, .format])
+
+    let model = barWithTestEditor()
+    model.input = "1/7 to 2 dp"
+    await model.waitForEvaluation()
+    #expect(model.copyText == "0.14" && model.slot == "2 dp")
+    #expect(model.spokenAnswer.contains("rounded to 2 decimal places"))
+    model.select(.fraction)
+    await model.waitForEvaluation()
+    #expect(model.copyText == "1/7" && model.slot == nil)
+    model.select(.decimal)
+    await model.waitForEvaluation()
+    #expect(model.copyText == "0.14" && model.slot == "2 dp")
+    model.submit()
+    model.input = "ans*7"
+    await model.waitForEvaluation()
+    #expect(model.copyText == "1")
+
+    model.input = "round(1/7,2)"
+    await model.waitForEvaluation()
+    #expect(model.copyText == "7/50")
+    model.submit()
+    model.input = "ans*7"
+    await model.waitForEvaluation()
+    #expect(model.copyText == "49/50")
+
+    model.input = "a = 1/7 to 2 dp"
+    await model.waitForEvaluation()
+    #expect(model.slot == "↩ sets a  ·  2 dp")
+    #expect(model.spokenAnswer.contains("Return sets a"))
+}
+
+@Test @MainActor func mixedNumberSignAndRoundTrip() async throws {
+    let resolver = Resolver()
+    for (source, copy) in [("11/8 as mixed", "1 3/8"), ("-11/8 as mixed", "-1 3/8")] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == copy)
+        #expect(result.rowForms == [.fraction, .mixed, .decimal, .latex, .code])
+        let tree = try #require(result.view?.tree)
+        guard case .mixed = tree else { Issue.record("Missing mixed-number tree"); continue }
+        #expect(tree.spoken.contains("and"))
+        let reparsed = await resolver.evaluate(EvaluationInput(copy))
+        #expect(reparsed.view?.copyText == (copy.hasPrefix("-") ? "-11/8" : "11/8"))
+    }
+    for source in ["3/8 as mixed", "2 as mixed", "sqrt(2) as mixed", "≈ 1.375 as mixed"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(!result.rowForms.contains(.mixed) && result.status.info?.code == "form-not-applicable")
+    }
+    for source in ["11/8 in mixed numbers", "min(11/8,2) as mixed", "(2 m/1 m)*(11/16) as mixed"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == "1 3/8", Comment(rawValue: source))
+    }
+}
+
+@Test @MainActor func dpShowsTrailingZerosAndSuggestsScientificForRoundedZero() async {
+    let model = BarModel()
+    model.input = "≈ 0.00042 to 2 dp"
+    await model.waitForEvaluation()
+    #expect(model.answer == "0.00" && model.approximate)
+    #expect(model.slot == "2 dp  ·  rounded to zero")
+    #expect(model.moreForms.contains(.scientific))
+    model.select(.scientific)
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .scientific && model.answer.contains("E−4"))
+    model.input = "0 to 2 dp"
+    await model.waitForEvaluation()
+    #expect(model.answer == "0.00" && !model.approximate && model.slot == "2 dp")
+    #expect(!model.moreForms.contains(.scientific))
+}
+
+@Test func roundTiesAwayFromZeroByDefault() async {
+    let resolver = Resolver()
+    let cases = [
+        ("round(2.5)", "3"), ("round(-2.5)", "-3"),
+        ("round(2.675,2)", "2.68"), ("round(-2.675,2)", "−2.68"),
+        ("round(2.5,0,1)", "2"), ("round(-2.5,0,1)", "-2"),
+        ("round(3.5,0,1)", "4"), ("round(-3.5,0,1)", "-4"),
+        ("round -35 to nearest 10", "-40"),
+        ("round 1.25 to nearest 0.5", "3/2"),
+        ("round 2.675 to 2 decimal places", "2.68"),
+        ("round 2.5 to even", "2"),
+        ("round(0.12345678901234,12)", "0.123456789012"),
+    ]
+    for (source, copy) in cases {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == copy, Comment(rawValue: source))
+        #expect(result.metadata.retainedFidelity == .exact && result.status.successful, Comment(rawValue: source))
+    }
+    let composed = await resolver.evaluate(EvaluationInput("round 37 to nearest 10 to nearest 100"))
+    let exact = await resolver.view(FormRequest(.exact), of: composed)
+    #expect(composed.view?.copyText == "0" && exact.view?.copyText == "40")
+    for source in ["round 37 to nearest 10 to cm", "round (3+4i) to nearest 1"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(!result.status.successful, Comment(rawValue: source))
+    }
+}
+
+@Test func precisionArgumentsValidated() async {
+    let resolver = Resolver()
+    for clause in ["-1 dp", "1.5 dp", "31 dp", "0 sf", "-1 sig fig", "nearest 0", "nearest -5",
+                   "nearest inf", "nearest 1/0", "nearest 1e1001", "nearest NaN"] {
+        let result = await resolver.evaluate(EvaluationInput("7 to \(clause)"))
+        #expect(result.status.info?.code == "invalid-precision", Comment(rawValue: clause))
+        #expect(!result.status.successful && result.view?.copyText == "7")
+    }
+    for (clause, copy) in [("2 dp", "0.14"), ("2 decimal places", "0.14"), ("2 sf", "0.14"),
+                           ("2 sig figs", "0.14"), ("2 digits", "0.14"), ("nearest 0.1", "0.1")] {
+        for connector in ["as", "in", "to", "into", "→"] {
+            let source = "1/7 \(connector) \(clause)"
+            let result = await resolver.evaluate(EvaluationInput(source))
+            #expect(result.status.successful && result.view?.copyText == copy, Comment(rawValue: source))
+        }
+    }
+    let inch = await resolver.evaluate(EvaluationInput("5 in to cm"))
+    #expect(inch.view?.copyText == "12.7 cm" && inch.status.successful)
+    let noConnector = await resolver.evaluate(EvaluationInput("1/7 2 digits"))
+    #expect(noConnector.requested == nil)
+    let signedStep = await resolver.evaluate(EvaluationInput("0.2 to nearest +.2"))
+    #expect(signedStep.status.successful && signedStep.view?.copyText == "0.2")
+    let pi = await resolver.evaluate(EvaluationInput("pi to 30 dp"))
+    #expect(pi.view?.copyText == "3.141592653589793238462643383280")
+    let quantity = await resolver.evaluate(EvaluationInput("5 m to cm to 2 dp"))
+    #expect(quantity.view?.copyText == "500.00 cm" && quantity.view?.displayFidelity == .exact)
+    let insufficient = await resolver.evaluate(EvaluationInput("sin(1) to 30 digits"))
+    #expect(insufficient.status.info?.code == "form-not-applicable" && insufficient.view?.copyText == "0.84147098")
+    let preferences = await resolver.evaluate(EvaluationInput("1/7 rounded", math: {
+        var math = MathOptions()
+        math.decimalPlaces = 3
+        return math
+    }()))
+    #expect(preferences.view?.copyText == "0.143" && preferences.requested?.parameter == .places(3))
 }

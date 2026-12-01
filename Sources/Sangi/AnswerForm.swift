@@ -5,14 +5,15 @@ import Foundation
 enum AnswerForm: Int, CaseIterable {
     case exact, decimal, hex, binary, factors, scientific, latex, code, base
     case combined, factored, expanded, partialFractions, division
-    case octal, roman, fraction
+    case octal, roman, fraction, mixed, percent, engineering
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
-         .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction][rawValue]
+         .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
+         .mixed, .percent, .engineering][rawValue]
     }
 
     var title: String { id.label }
@@ -29,6 +30,7 @@ enum AnswerForm: Int, CaseIterable {
         }
     }
     var isCode: Bool { self == .latex || self == .code }
+    var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering }
     var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
@@ -77,6 +79,7 @@ extension MathNode {
             }
             return out
         case .divide(let a, let b): return "\\frac{\(a.latex)}{\(b.latex)}"
+        case .mixed(let whole, let fraction): return whole.latex + #"\,"# + fraction.latex
         case .power(let base, let exponent): return (base.isAtom ? base.latex : "\\left(\(base.latex)\\right)") + "^{\(exponent.latex)}"
         case .negate(let x): return "-" + (x.isSum ? "\\left(\(x.latex)\\right)" : x.latex)
         case .function(let name, let args, let angle):
@@ -147,6 +150,7 @@ extension MathNode {
         case .divide(.number("1"), .number(let b)) where Self.unitFractions[b] != nil:
             return Self.unitFractions[b] ?? ""
         case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
+        case .mixed(let whole, let fraction): return "\(whole.spoken) and \(fraction.spoken)"
         case .power(let a, .number("2")): return "\(a.groupedSpeech) squared"
         case .power(let a, .number("3")): return "\(a.groupedSpeech) cubed"
         case .power(let a, let b): return "\(a.groupedSpeech) to the power of \(b.groupedSpeech)"
@@ -406,6 +410,10 @@ extension MathNode {
             }
             let slash = style == .unicode && unitExpression == nil ? "⁄" : "/"
             return numerator + slash + denominator
+        case .mixed(let whole, let fraction):
+            guard !style.isCode, let a = operand(whole, wrap: false),
+                  let b = fraction.source(.plain) else { return nil }
+            return a + " " + b
         case .power(let base, let exponent):
             guard let a = operand(base, wrap: !base.isAtom), let b = operand(exponent, wrap: !exponent.isAtom) else { return nil }
             switch style {

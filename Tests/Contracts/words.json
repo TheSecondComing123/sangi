@@ -430,7 +430,7 @@
       "answer": "6.020E23",
       "copy": "6.020E23",
       "retainedFidelity": "exact",
-      "displayFidelity": "rounded",
+      "displayFidelity": "exact",
       "conditions": [],
       "visibleConditions": [],
       "status": {
@@ -461,7 +461,7 @@
       "answer": "1.234E3",
       "copy": "1.234E3",
       "retainedFidelity": "exact",
-      "displayFidelity": "rounded",
+      "displayFidelity": "exact",
       "conditions": [],
       "visibleConditions": [],
       "status": {

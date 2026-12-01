@@ -39,7 +39,8 @@ struct BarView: View {
                         if !shown.forms.isEmpty || !shown.moreForms.isEmpty {
                             formsLine(shown).e2eView("forms")
                         } else if shown.slotCondition != nil {
-                            formNote(shown.note, condition: shown.slotCondition, readWithAnswer: shown.spokenConditions != nil)
+                            formNote(shown.note, condition: shown.slotCondition,
+                                     readWithAnswer: shown.spokenConditions != nil || shown.precisionSpeech != nil)
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                                 .padding(.horizontal, Theme.barInset)
                                 .padding(.bottom, Theme.rowInset)
@@ -181,7 +182,8 @@ struct BarView: View {
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
     private func answerLabel(_ shown: BarModel.Shown) -> String {
-        let value = model.held == nil ? model.spokenAnswer : (shown.tree?.spoken ?? shown.answer)
+        let value = model.held == nil ? model.spokenAnswer :
+            [shown.tree?.spoken ?? shown.answer, shown.precisionSpeech].compactMap { $0 }.joined(separator: ", ")
         let label: String
         if let summary = shown.summary { label = summary }
         else if answerOwnsRelation(shown) { label = value }
@@ -894,7 +896,8 @@ struct BarView: View {
                 .layoutValue(key: FormsLayoutRole.self, value: .hint)
             // Keep a layout subview even when the slot is empty.
             ZStack(alignment: .leading) {
-                formNote(shown.note, condition: shown.slotCondition, readWithAnswer: shown.spokenConditions != nil)
+                formNote(shown.note, condition: shown.slotCondition,
+                         readWithAnswer: shown.spokenConditions != nil || shown.precisionSpeech != nil)
             }
             .e2eFormSlot()
             .layoutValue(key: FormsLayoutRole.self, value: .slot)

@@ -29,6 +29,9 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .base: QALC_FORM_BASE
         case .octal: QALC_FORM_OCTAL
         case .roman: QALC_FORM_ROMAN
+        case .mixed: QALC_FORM_MIXED
+        case .percent: QALC_FORM_PERCENT
+        case .engineering: QALC_FORM_ENGINEERING
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
         case .partialFractions: QALC_FORM_PARTIAL_FRACTIONS
@@ -39,8 +42,37 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 }
 
 struct FormRequest: Sendable, Equatable {
-    enum Parameter: Sendable, Equatable {
-        case base(Int), places(Int), significantFigures(Int), codeLanguage(CodeLanguage)
+    enum Parameter: Sendable, Equatable, Codable {
+        case base(Int), places(Int), significantFigures(Int), nearest(String), exactDecimal, codeLanguage(CodeLanguage)
+
+        static let precisionLimit = MathOptions.decimalRange.upperBound
+
+        var precisionLabel: String? {
+            switch self {
+            case .places(let n): "\(n) dp"
+            case .significantFigures(let n): "\(n) \(n == 1 ? "sig fig" : "sig figs")"
+            case .nearest(let value): "nearest \(value)"
+            default: nil
+            }
+        }
+
+        var precisionSpeech: String? {
+            switch self {
+            case .places(let n): "rounded to \(n) decimal \(n == 1 ? "place" : "places")"
+            case .significantFigures(let n): "rounded to \(n) significant \(n == 1 ? "figure" : "figures")"
+            case .nearest(let value): "rounded to the nearest \(value)"
+            default: nil
+            }
+        }
+
+        var isValidPrecision: Bool {
+            switch self {
+            case .places(let n): (0...Self.precisionLimit).contains(n)
+            case .significantFigures(let n): (1...Self.precisionLimit).contains(n)
+            case .nearest(let literal): Words.positiveStep(literal)
+            default: false
+            }
+        }
     }
 
     let form: FormID
@@ -166,6 +198,7 @@ struct RenderedView: Sendable {
     let copyText: String?
     let latex: String?
     let code: String?
+    var roundedToZero = false
 }
 
 struct StatusInfo: Sendable {
@@ -184,7 +217,7 @@ struct ResultStatus: Sendable {
 
     var successful: Bool {
         request == .completed && (validity == .valid || validity == .undefined) &&
-            !["form-not-applicable", "pick-one", "precision-unavailable"].contains(info?.code)
+            !["form-not-applicable", "pick-one", "invalid-precision"].contains(info?.code)
     }
 }
 
@@ -193,6 +226,7 @@ enum SelectionRule: String, Codable, Sendable {
     case notationExact = "notation-exact"
     case notationScientific = "notation-scientific"
     case notationDecimal = "notation-decimal"
+    case operationDecimal = "operation-decimal"
     case measurement
 }
 
@@ -205,6 +239,7 @@ struct DefaultSelection {
         case .notationScientific: FormRequest(.scientific, parameter: .significantFigures(16))
         case .measurement: FormRequest(.decimal, parameter: .significantFigures(6))
         case .notationDecimal: FormRequest(.decimal)
+        case .operationDecimal: FormRequest(.decimal, parameter: .exactDecimal)
         default: nil
         }
     }
@@ -240,7 +275,7 @@ struct Resolution: Sendable {
             forms.append(id)
         }
         // Some explicitly requested views are absent from the default row.
-        for id: FormID in [.decimal, .scientific, .latex, .code] where !forms.contains(id) {
+        for id: FormID in [.decimal, .scientific, .engineering, .percent, .latex, .code] where !forms.contains(id) {
             let language = sourceAnswer.codeLanguage ?? input.codeLanguage
             let offers = Resolver.offers(for: sourceAnswer,
                                          code: Resolver.availableCode(for: sourceAnswer, language: language), requested: id)
@@ -251,7 +286,8 @@ struct Resolution: Sendable {
 
     func copyText(style: ExactCopy) -> String? {
         guard let view else { return nil }
-        return Resolver.copy(view.text, tree: view.tree, form: view.form, style: style,
+        let text = view.form == .decimal && view.text.hasPrefix("≈ ") ? String(view.text.dropFirst(2)) : view.text
+        return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
                              caretIsXOR: input.math.caretIsXOR, algebra: sourceAnswer.isPolynomial,
                              conditions: view.visibleConditions, estimate: sourceAnswer.isEstimate,
                              searchRange: sourceAnswer.searchRange)
@@ -312,6 +348,7 @@ struct Resolver: Sendable {
         if answer.native?.measurementDecimal == true, answer.value != nil {
             return DefaultSelection(form: .decimal, rule: .measurement)
         }
+        if answer.native?.roundDecimal == true { return DefaultSelection(form: .decimal, rule: .operationDecimal) }
         return DefaultSelection(form: canonical)
     }
 
@@ -323,6 +360,20 @@ struct Resolver: Sendable {
         answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
     }
 
+    static func acceptsPrecision(_ answer: Answer) -> Bool {
+        (answer.isReal || answer.isQuantity) && !answer.isSolve && !answer.isPolynomial && !answer.text.contains("∞")
+            && answer.native?.authoredUncertainty != true
+    }
+
+    static func decimalPreviewMath(for answer: Answer, math: MathOptions) -> MathOptions {
+        var options = math
+        if answer.native?.kind == .exactReal, answer.retainedFidelity == .exact,
+           math.decimalPlaces == MathOptions().decimalPlaces {
+            options.decimalPlaces = 8
+        }
+        return options
+    }
+
     static func requestedForm(_ id: FormID, for answer: Answer) -> FormID {
         if id == .exact { return exactChoice(for: answer).id }
         if id == .fraction, answer.isInteger, hasExactView(answer) { return .exact }
@@ -332,7 +383,8 @@ struct Resolver: Sendable {
     func evaluate(_ input: EvaluationInput, preview: Bool = false) async -> Resolution {
         let answer = await engine.evaluateRetaining(input, preview: preview)
         let language = answer.codeLanguage ?? input.codeLanguage
-        let requested = input.request ?? answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
+        let requested = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
+            input.request ?? answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
         let metadata = ResultMetadata(kind: answer.native?.kind ?? .other,
                                       retainedFidelity: answer.native?.retainedFidelity ?? .exact,
@@ -360,7 +412,7 @@ struct Resolver: Sendable {
             resolution.status.info = status.info
             return resolution
         }
-        if answer.diagnostic?.code == "precision-unavailable" {
+        if answer.diagnostic?.code == "invalid-precision" {
             resolution = await selectDefault(defaultSelection, of: resolution)
             resolution.selectedBy = .fallback
             return resolution
@@ -435,12 +487,19 @@ struct Resolver: Sendable {
             return next
         }
         guard resolution.defaultView != nil else { return next }
+        if let parameter = request.parameter, parameter.precisionLabel != nil, !parameter.isValidPrecision {
+            next.status.info = StatusInfo(code: "invalid-precision", message: "Invalid precision setting")
+            next.selectedBy = .fallback
+            return next
+        }
         var offered = Self.offers(for: source, code: Self.availableCode(for: source, language: language), requested: form)
         if form == .base, case .base(let base) = request.parameter, (2...36).contains(base),
            source.isInteger, !offered.contains(.base) { offered.named.append(.base) }
         let choice = offered.order.first { $0.id == form } ?? offered.named.first { $0.id == form }
-        let eligible = choice.map { offered.contains($0) } ?? false
+        let precision = request.parameter?.precisionLabel != nil
+        let eligible = choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
         var shown: RenderedView?
+        var refusal: String?
         if eligible {
             if form == resolution.defaultView?.form,
                form != .decimal || rule != .notationDecimal,
@@ -462,7 +521,8 @@ struct Resolver: Sendable {
                       source.isPolynomial || !form.isAlgebra || form == .factored {
                 let concrete = form == .base && request.parameter == nil ? source.radixRequest ?? request : request
                 let formatted = if explicit {
-                    await engine.format(concrete, value: value, math: resolution.input.math)
+                    await engine.format(concrete, value: value, math: form == .decimal && concrete.parameter == nil
+                        ? Self.decimalPreviewMath(for: source, math: resolution.input.math) : resolution.input.math)
                 } else {
                     await engine.formatAutomatic(concrete, value: value, math: resolution.input.math)
                 }
@@ -476,7 +536,9 @@ struct Resolver: Sendable {
                 if status.validity == .valid && !formatted.text.isEmpty {
                     next.status.info = status.info ?? next.status.info
                     shown = Self.render(formatted, as: form, in: resolution.input, metadata: resolution.metadata,
-                                        original: source, language: language, automatic: explicit ? nil : request)
+                                        original: source, language: language, decorate: !explicit || form == .decimal)
+                } else if status.validity == .unsupported {
+                    refusal = status.info?.message
                 }
             }
         }
@@ -491,12 +553,14 @@ struct Resolver: Sendable {
             next.view = resolution.defaultView
             next.selected = next.view?.form
             next.selectedBy = .fallback
-            next.status.info = StatusInfo(code: "form-not-applicable", message: Self.unavailable(form, source: source, language: language))
+            next.status.info = StatusInfo(code: "form-not-applicable", message: refusal ?? (precision
+                ? "Precision needs a finite real number or quantity" : Self.unavailable(form, source: source, language: language)))
             return next
         }
         next.view = shown
         next.selected = form
         next.selectedBy = rule
+        if shown.roundedToZero, source.isReal, !offered.contains(.scientific) { offered.named.append(.scientific) }
         let selected = offered.selecting(explicit && choice.map(offered.equivalent.contains) == true ? choice : source.authoredForm)
         next.rowForms = selected.row.map(\.id)
         next.namedForms = selected.named.map(\.id)
@@ -505,7 +569,7 @@ struct Resolver: Sendable {
 
     private static func render(_ answer: Answer, as form: FormID, in input: EvaluationInput,
                                metadata: ResultMetadata, original: Answer, language: CodeLanguage,
-                               automatic: FormRequest? = nil) -> RenderedView {
+                               decorate: Bool = false) -> RenderedView {
         let fidelity = if form == .latex || form == .code {
             original.native?.displayFidelity ?? metadata.retainedFidelity
         } else if metadata.retainedFidelity == .estimate {
@@ -515,14 +579,15 @@ struct Resolver: Sendable {
         }
         let tree = form == .latex || form == .code ? original.tree : answer.tree
         let conditions = (answer.native?.conditions ?? metadata.conditions).filter { form == .code || $0.vanished }
-        return RenderedView(form: form, text: automatic != nil ? displayText(answer) : answer.text,
+        let display = decorate || form == .engineering || form == .percent
+        return RenderedView(form: form, text: display ? displayText(answer) : answer.text,
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
                             copyText: copy(answer.text, tree: tree, form: form, style: input.copyStyle,
                                            caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial,
                                            conditions: conditions, estimate: original.isEstimate, searchRange: original.searchRange),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
-                                ((form == .code) ? answer.text : nil))
+                                ((form == .code) ? answer.text : nil), roundedToZero: answer.native?.roundedToZero == true)
     }
 
     static func displayText(_ answer: Answer) -> String {
@@ -621,7 +686,7 @@ struct Resolver: Sendable {
         case .polar, .exponential, .rectangular:
             "\(form.label) needs a complex number"
         case .mixed:
-            "Mixed needs an exact fraction"
+            "Mixed needs a fraction larger than 1"
         case .mixedUnits:
             "Mixed units needs a quantity"
         case .engineering, .percent:
@@ -669,6 +734,9 @@ struct Resolver: Sendable {
         let integer = exact.isInteger && hasExactView(exact)
         var forms: [AnswerForm] = integer ? AnswerForm.integer : (matrix || solution ? [.exact, .decimal, .latex] : AnswerForm.result)
         if let index = forms.firstIndex(of: .exact) { forms[index] = exactChoice(for: exact) }
+        if exact.native?.offers.mixed == true, let index = forms.firstIndex(of: .fraction) {
+            forms.insert(.mixed, at: index + 1)
+        }
         var named: [AnswerForm] = []
         if matrix, code != nil { named.append(.code) }
         if integer {
@@ -681,6 +749,10 @@ struct Resolver: Sendable {
         }
         if exact.isReal, !exact.text.contains("∞"), !forms.contains(.scientific),
            requested == .scientific || authored == .scientific || automatic == .scientific { named.append(.scientific) }
+        if exact.isReal, !exact.isQuantity, !exact.isSolve, !exact.text.contains("∞") {
+            if requested == .percent || authored == .percent { named.append(.percent) }
+            if requested == .engineering || authored == .engineering { named.append(.engineering) }
+        }
         if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if authored == .base, exact.radixRequest != nil, exact.message?.contains("needs") != true { named.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
@@ -709,6 +781,9 @@ struct Resolver: Sendable {
 
     private static func copyExpression(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
                                        caretIsXOR: Bool, algebra: Bool) -> String {
+        if [.mixed, .engineering, .percent].contains(form) {
+            return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
+        }
         if (form == .exact || form == .fraction || form.isAlgebra), !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text

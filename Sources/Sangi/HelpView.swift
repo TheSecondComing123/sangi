@@ -34,6 +34,8 @@ struct HelpView: View {
         .init(source: "255 in hex", form: .hex),
         .init(source: "x^2-1 factored", form: .factored),
         .init(source: "1/(x^2-1) in partial fractions", form: .partialFractions),
+        .init(source: "11/8 as mixed", form: .mixed),
+        .init(source: "1/3 to 2 dp", form: .decimal),
     ].filter { Words.byID[$0.form]?.shipped == true }
 
     static func spelling(_ source: String, caretIsXOR: Bool) -> String {
@@ -93,7 +95,7 @@ struct HelpView: View {
             Divider()
             column("Forms: add as, in or to", width: 236) {
                 ForEach(Self.forms, id: \.form) { row in
-                    example(row.source, inlineFractions: row.form != .partialFractions)
+                    example(row.source, inlineFractions: row.form != .partialFractions && row.form != .mixed)
                 }
             }
         }

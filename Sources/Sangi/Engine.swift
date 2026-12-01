@@ -36,6 +36,7 @@ struct Answer: Sendable {
     var wordSpans: [Reading.WordSpan] = []
     var draftTarget = false
     var writtenForm: FormID?
+    var precision: FormRequest.Parameter?
     var formConflict = false
     var checkpoint: EngineValue?
     var intent: LineIntent = .evaluate
@@ -128,7 +129,7 @@ struct NativeResultMetadata: Decodable, Sendable {
         let algebraForms: [FormID]
         let algebraForm: FormID?
         let equivalentAlgebra, deferredAlgebra: Int
-        let roman: Bool
+        let roman, mixed: Bool
     }
     let offers: Offers
     let decimalDigits: Int
@@ -136,6 +137,8 @@ struct NativeResultMetadata: Decodable, Sendable {
     let conversion: Bool
     let authoredConstant: Bool
     let authoredUncertainty: Bool
+    let roundDecimal: Bool
+    let roundedToZero: Bool
     let note: String?
 }
 
@@ -230,8 +233,10 @@ final class Engine: Sendable {
     func evaluateLegacyCLI(_ source: String) async -> Answer {
         let math = MathOptions()
         let answer = await run(source, math: math, legacyDefaults: true)
+        let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
+            answer.authoredForm.flatMap { $0.isNumberView ? FormRequest($0.id) : nil }
         guard !answer.isError, !answer.stopped, let value = answer.value,
-              let request = Resolver.defaultSelection(for: answer).formatRequest else { return answer }
+              let request = explicit ?? Resolver.defaultSelection(for: answer).formatRequest else { return answer }
         let shown = await formatAutomatic(request, value: value, math: math)
         guard !shown.isError, !shown.stopped, !shown.text.isEmpty else { return answer }
         var result = shown
@@ -281,7 +286,10 @@ final class Engine: Sendable {
 
     func format(_ form: FormRequest, value: EngineValue, math: MathOptions,
                 resuming: EngineValue? = nil, hold: FlintHold? = nil) async -> Answer {
-        await run("", resuming: resuming, formatting: value, math: math, formatRequest: form, hold: hold)
+        guard form.parameter?.precisionLabel == nil || form.parameter?.isValidPrecision == true else {
+            return Answer(text: "", message: "Invalid precision setting", nativeStatus: QALC_STATUS_UNSUPPORTED)
+        }
+        return await run("", resuming: resuming, formatting: value, math: math, formatRequest: form, hold: hold)
     }
 
     func formatAutomatic(_ request: FormRequest, value: EngineValue, math: MathOptions) async -> Answer {
@@ -476,7 +484,8 @@ final class Engine: Sendable {
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
-                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || unitPreview && formatting != nil {
+                        let typedNumber = nativeForm.isNumberView || legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true)
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let authoredBase = reading.form == .base && !reading.formConflict
@@ -492,7 +501,14 @@ final class Engine: Sendable {
                                 qalc_evaluate(request.handle, boundSource, &nativeOptions, &result)
                             } else if let formatting {
                                 self.observeNative?(.format)
-                                qalc_format(request.handle, formatting.handle, &nativeOptions, &result)
+                                if case .nearest(let literal) = formatRequest?.parameter {
+                                    literal.withCString {
+                                        nativeOptions.parameter.literal = $0
+                                        qalc_format(request.handle, formatting.handle, &nativeOptions, &result)
+                                    }
+                                } else {
+                                    qalc_format(request.handle, formatting.handle, &nativeOptions, &result)
+                                }
                             } else {
                                 self.observeNative?(.evaluate)
                                 qalc_evaluate(request.handle, boundSource, &nativeOptions, &result)
@@ -602,7 +618,8 @@ final class Engine: Sendable {
                     }
                     let kind = metadata?.kind ?? (flagsDecoded.integer ? .integer : flagsDecoded.real ? .exactReal : .other)
                     let nativeExponential = reading.contextualForm == "exponential" && kind == .complex
-                    let effectiveForm = nativeExponential ? nil : reading.contextualForm.flatMap {
+                    let nativeMixedUnits = reading.contextualForm == "mixed" && [.quantity, .angle].contains(kind)
+                    let effectiveForm = nativeExponential || nativeMixedUnits ? nil : reading.contextualForm.flatMap {
                         Words.form(for: $0, kind: kind)
                     } ?? reading.writtenForm
                     if reading.primeAlias, !flagsDecoded.integer, !isError {
@@ -679,7 +696,8 @@ final class Engine: Sendable {
                                                           polynomialForm: flagsDecoded.algebraForm,
                                                           retainedFidelity: metadata?.retainedFidelity ?? (flagsDecoded.approximate ? .rounded : .exact),
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
-                                                          wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm, formConflict: reading.formConflict,
+                                                          wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm,
+                                                          precision: reading.precision, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews,
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
                                                           deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman,
@@ -703,11 +721,15 @@ final class Engine: Sendable {
         options.degrees = reading.implicitDegrees ? 1 : 0
         options.max_decimals = Int32(clamping: math.decimalPlaces)
         if case .places(let count) = form.parameter {
-            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count))
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count), literal: nil)
         } else if case .significantFigures(let count) = form.parameter {
-            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_SIGNIFICANT_FIGURES, value: Int32(clamping: count))
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_SIGNIFICANT_FIGURES, value: Int32(clamping: count), literal: nil)
+        } else if case .nearest = form.parameter {
+            options.parameter.kind = QALC_PARAMETER_NEAREST
+        } else if case .exactDecimal = form.parameter {
+            options.parameter.kind = QALC_PARAMETER_EXACT_DECIMAL
         } else if case .base(let base) = form.parameter {
-            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base))
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base), literal: nil)
         }
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }

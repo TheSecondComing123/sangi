@@ -203,6 +203,7 @@ struct Reading: Equatable {
     var authoredAngles: [Range<String.Index>: String] = [:]
     var implicitDegrees = false
     var percentStart: String?
+    var precision: FormRequest.Parameter?
     var scalarNotation: ScalarNotation = .none
 
     static let unitAliases = ["lbs": "lb", "kgs": "kg", "mins": "min", "yrs": "yr",
@@ -235,6 +236,15 @@ struct Reading: Equatable {
                         if !unitPower { continue }
                     }
                     if let next {
+                        let targetEnd = tokens.dropFirst(i + 2).prefix(8).first {
+                            Words.connectors.contains($0.0.lowercased())
+                        }?.range.lowerBound ?? body.endIndex
+                        let target = trimmed(input[next.range.lowerBound..<targetEnd])
+                        if Words.precision(target, defaultPlaces: MathOptions().decimalPlaces) != nil {
+                            cuts.append(match.range)
+                            start = next.range.lowerBound
+                            continue
+                        }
                         if ["/", "∕", "×", "*", "^", ")", "%", "→", "->", "to", "as", "into"].contains(next.0.lowercased()) { continue }
                         if next.0 == "+", previous.0.first?.isNumber == true { continue }
                         if next.0 == "-", previous.0.first?.isNumber == true,
@@ -741,11 +751,44 @@ struct Reading: Equatable {
         typealias Clause = (id: FormID?, name: String, range: Range<String.Index>?)
         var written: [Clause] = []
         var nativeView: String?
+        var roundedOperation = false
         var unitTargets = 0
         var unitAfterForm: Substring?
+        func sourceMentionsUnits() -> Bool {
+            authoredSource.matches(of: Self.name).contains {
+                valueKind(String($0.0)) == 1 && !Self.isCall(typed, after: $0.range.upperBound)
+            }
+        }
         func record(_ id: FormID?, name: String? = nil, clause: Range<String.Index>? = nil) {
             guard let title = name ?? id.map({ Words.byID[$0]!.canonical }) else { return }
             written.append((id, title, clause))
+        }
+        let roundOperand = authoredSource.prefixMatch(of: /round\s+(?!\s)/.ignoresCase()).map {
+            Self.trimmed(authoredSource[$0.range.upperBound...])
+        }
+        func applyPrecision(_ target: Words.PrecisionTarget, phrase: Substring, clause: Range<String.Index>) {
+            wordSpans.append(span(phrase, .formWord))
+            if !roundedOperation, let operand = roundOperand, unitTargets == 0, written.isEmpty {
+                switch target {
+                case .valid(.nearest(let step)):
+                    s = "sangiRoundNearest((\(operand)),(\(step)))"
+                    roundedOperation = true
+                    return
+                case .valid(.places(let count)) where Words.spelling(phrase) != "rounded":
+                    s = "round(\(operand),\(count))"
+                    roundedOperation = true
+                    return
+                default: break
+                }
+            }
+            record(.decimal, name: Words.spelling(phrase), clause: clause)
+            switch target {
+            case .valid(let parameter):
+                precision = parameter
+                form = .decimal
+            case .invalid(let message):
+                diagnostic = .issue(message, in: typed, on: phrase.indicesRange, error: false)
+            }
         }
         func apply(_ target: Words.Target, clause: Range<String.Index>) {
             wordSpans.append(span(target.phrase, .formWord))
@@ -755,9 +798,9 @@ struct Reading: Equatable {
             primeAlias = target.key == "prime"
             contextualForm = target.forms.count > 1 ? target.key : nil
             let mixedUnit = (target.id == .mixedUnits || target.key == "mixed") &&
-                (unitTargets > 0 || authoredSource.matches(of: Self.name).contains { valueKind(String($0.0)) == 1 })
+                (unitTargets > 0 || sourceMentionsUnits())
             if mixedUnit || target.nativeView {
-                contextualForm = nil
+                contextualForm = mixedUnit && target.key == "mixed" ? "mixed" : nil
                 nativeView = mixedUnit ? "mixed" : target.key
                 record(nil, name: target.conflictName, clause: clause)
             } else if let baseTitle {
@@ -775,7 +818,7 @@ struct Reading: Equatable {
                 record(nil, name: simplified ? "simplified" : target.key, clause: clause)
                 simplify = simplified
                 if !simplify {
-                    diagnostic = .issue(target.key == "rounded" ? "Precision settings are unavailable" : "No supported rewrite found",
+                    diagnostic = .issue("No supported rewrite found",
                                         in: typed, on: target.phrase.indicesRange, error: false)
                 }
             }
@@ -790,12 +833,17 @@ struct Reading: Equatable {
             }
             let temperatureTarget = Self.isTemperatureTarget(word, after: before)
             let target = Words.target(word)
-            if let target, !target.nativeUnit {
-                apply(target, clause: before.endIndex..<word.endIndex)
-            } else if word.wholeMatch(of: Words.precision) != nil {
+            let legacyUnitPercent = target?.key == "%" && typed[cut].lowercased() == "to" &&
+                (unitTargets > 0 || sourceMentionsUnits())
+            if !roundedOperation, let operand = roundOperand, unitTargets == 0, written.isEmpty,
+               Words.spelling(word) == "even" {
+                s = "round(\(operand),0,1)"
+                roundedOperation = true
                 wordSpans.append(span(word, .formWord))
-                record(.decimal, name: Words.spelling(word), clause: before.endIndex..<word.endIndex)
-                diagnostic = .issue("Precision settings are unavailable", in: typed, on: word.indicesRange, error: false)
+            } else if let precisionTarget = Words.precision(word, defaultPlaces: math.decimalPlaces) {
+                applyPrecision(precisionTarget, phrase: word, clause: before.endIndex..<word.endIndex)
+            } else if let target, !target.nativeUnit, !legacyUnitPercent {
+                apply(target, clause: before.endIndex..<word.endIndex)
             } else if Words.spelling(word) == "base" ||
                       !temperatureTarget && Words.isPartialForm(word) && !Self.constants.contains(word.lowercased()) &&
                       !isFunction(String(word)) && valueKind(String(word)) == 0 {
@@ -820,7 +868,9 @@ struct Reading: Equatable {
                 s += " to " + String(target?.phrase ?? word)
             }
         }
-        if let participle, let target = Words.target(participle) {
+        if let participle, let precisionTarget = Words.precision(participle, defaultPlaces: math.decimalPlaces) {
+            applyPrecision(precisionTarget, phrase: participle, clause: body.endIndex..<participle.endIndex)
+        } else if let participle, let target = Words.target(participle) {
             apply(target, clause: body.endIndex..<participle.endIndex)
         } else if cuts.isEmpty, !finalWord.isEmpty,
                   let suffix = body.suffix(64).firstMatch(of: /[\p{L}\p{Nd})\]](\s+)([\p{L}]+(?:\s+[\p{L}]+)*)$/),
@@ -1007,6 +1057,7 @@ struct Reading: Equatable {
             expand = false
             simplify = false
             contextualForm = nil
+            precision = nil
             primeAlias = false
             let lastChoice = written.last
             let discarded = lastChoice?.range == nil ? [] : written.dropLast().compactMap(\.range)

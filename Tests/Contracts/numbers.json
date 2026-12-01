@@ -1,0 +1,879 @@
+[
+  {
+    "id": "fraction-request",
+    "source": "0.375 as fraction",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "3 ∕ 8",
+      "copy": "3/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "mixed",
+    "source": "11/8 as mixed",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "mixed",
+      "selectedForm": "mixed",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "1 3⁄8",
+      "copy": "1 3/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "mixed-negative",
+    "source": "-11/8 as mixed",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "mixed",
+      "selectedForm": "mixed",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "−1 3⁄8",
+      "copy": "-1 3/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "proper-no-mixed",
+    "source": "3/8 as mixed",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "mixed",
+      "selectedForm": "fraction",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "3 ∕ 8",
+      "copy": "3/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Mixed needs a fraction larger than 1",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "decimal-rounded",
+    "source": "sqrt(2) in decimal",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "≈ 1.41421356",
+      "copy": "1.41421356",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "engineering",
+    "source": "0.000042 as eng",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "engineering",
+      "selectedForm": "engineering",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "engineering"
+      ],
+      "answer": "42 × 10⁻⁶",
+      "copy": "42E-6",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prec-dp",
+    "source": "1/7 to 2 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "≈ 0.14",
+      "copy": "0.14",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prec-dp-zeros",
+    "source": "9.995 to 2 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "≈ 10.00",
+      "copy": "10.00",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prec-sf",
+    "source": "12345 to 3 sig figs",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "decimal"
+      ],
+      "answer": "≈ 12300",
+      "copy": "12300",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prec-sf-carry",
+    "source": "999.9999 to 3 sig figs",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "≈ 1000",
+      "copy": "1000",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prec-nearest",
+    "source": "37 to nearest 10",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman",
+        "decimal"
+      ],
+      "answer": "≈ 40",
+      "copy": "40",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "round-op",
+    "source": "round 37 to nearest 10",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "40",
+      "copy": "40",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "round-even",
+    "source": "round(2.5,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "2",
+      "copy": "2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "percent",
+    "source": "0.375 as percent",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "percent",
+      "selectedForm": "percent",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "percent"
+      ],
+      "answer": "37.5%",
+      "copy": "37.5%",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "multi-form",
+    "source": "11/8 as mixed as hex",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "mixed",
+      "selectedForm": "fraction",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "11 ∕ 8",
+      "copy": "11/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "pick-one",
+        "message": "Pick one: mixed or hex",
+        "action": "Keep hex"
+      }
+    }
+  },
+  {
+    "id": "dp-rounded-zero",
+    "source": "0.001 to 2 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "scientific"
+      ],
+      "answer": "≈ 0.00",
+      "copy": "0.00",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "rounded-preference",
+    "source": "1/7 rounded",
+    "request": {
+      "places": 3
+    },
+    "swiftOnly": true,
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "≈ 0.143",
+      "copy": "0.143",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "round-dp",
+    "source": "round 2.675 to 2 decimal places",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "2.68",
+      "copy": "2.68",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "round-word-even",
+    "source": "round 2.5 to even",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "2",
+      "copy": "2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "floor",
+    "source": "floor(-2.5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "−3",
+      "copy": "-3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "ceil",
+    "source": "ceil(-2.5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "−2",
+      "copy": "-2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "trunc",
+    "source": "trunc(-2.5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "−2",
+      "copy": "-2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "abs",
+    "source": "abs(-3)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "3",
+      "copy": "3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sgn",
+    "source": "sgn(-3)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "−1",
+      "copy": "-1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "clip",
+    "source": "clip(9,1,5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "5",
+      "copy": "5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "fpart",
+    "source": "fpart(-8/3)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "fraction",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "−2 ∕ 3",
+      "copy": "-2/3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  }
+]

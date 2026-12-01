@@ -83,7 +83,7 @@
   {"measureViews":{"type":"1","keep":["forms","note","scope"],"mayHideWhileWorking":["forms","note"]}},
   {"expect":{"note":"603 digits"}},
   {"key":"cmd-?"},
-  {"expect":{"help":true,"helpExamples":11}},
+  {"expect":{"help":true,"helpExamples":13}},
   {"measureViews":{"type":"+1","keep":["help"]}},
   {"expect":{"help":true}}
 ]

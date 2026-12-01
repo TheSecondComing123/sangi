@@ -34,6 +34,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case add([MathNode])
     case multiply([MathNode])
     case divide(MathNode, MathNode)
+    case mixed(MathNode, MathNode)
     case power(MathNode, MathNode)
     case negate(MathNode)
     enum Angle: String, Codable, Sendable {
@@ -64,6 +65,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("+", _): self = .add(children)
         case ("*", _): self = .multiply(children)
         case ("/", 2): self = .divide(children[0], children[1])
+        case ("mixed", 2): self = .mixed(children[0], children[1])
         case ("^", 2): self = .power(children[0], children[1])
         case ("-", 1): self = .negate(children[0])
         case ("f", _):

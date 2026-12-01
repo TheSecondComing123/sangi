@@ -31,7 +31,7 @@
   {"key":"esc"},
   {"key":"esc"},
   {"key":"cmd-?"},
-  {"expect":{"help":true,"helpExamples":11}},
+  {"expect":{"help":true,"helpExamples":13}},
   {"expect":{"helpScrolled":false}},
   {"snap":"help-200"},
   {"key":"page-down"},

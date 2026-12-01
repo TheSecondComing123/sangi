@@ -209,7 +209,8 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     #expect(model.highlightedSuggestion?.insertion == "factored" && model.ghost.isEmpty)
     model.input = "36 as p"
     await model.waitForTargetPreview()
-    #expect(model.suggestions.map(\.insertion) == ["factored", "code"] && !model.acceptTabSuggestion())
+    #expect(model.suggestions.map(\.insertion) == ["factored", "percent", "code"])
+    #expect(!model.acceptTabSuggestion())
 }
 
 @Test func connectorPreviewUsesSettledValueWithoutHeavyWork() async {
@@ -315,7 +316,7 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
         #expect(result.status.successful && result.selected == example.form, Comment(rawValue: example.source))
     }
     await model.loadHelpExamples()
-    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 11)
+    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 13)
 }
 
 @Test @MainActor func connectorDraftsRetainBaseAndCommittedUnitsStillWork() async {
