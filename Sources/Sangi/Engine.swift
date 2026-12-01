@@ -73,6 +73,13 @@ struct Answer: Sendable {
 
     var partialSolve: Bool { native?.kind == .solutions && native?.coverage == .partial }
     var isAffineSystem: Bool { native?.affineSystem == true }
+    var isBracketedSolve: Bool { native?.bracketedSolve == true }
+    var bracketScope: BracketScope? {
+        guard isBracketedSolve, let lower = native?.searchLower, let upper = native?.searchUpper else { return nil }
+        return BracketScope(lower: lower, upper: upper, certified: native?.coverage == .bracketed,
+                            lowerTree: native?.bracketLowerTree.flatMap(MathNode.init(json:)),
+                            upperTree: native?.bracketUpperTree.flatMap(MathNode.init(json:)))
+    }
 
     var spokenSolveAlternatives: [String] {
         solveAlternatives.map {
@@ -120,6 +127,7 @@ struct Answer: Sendable {
 
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
     var searchRange: String? {
+        if isBracketedSolve { return nil }  // The native snapshot owns both bounds and proof.
         if let lower = native?.searchLower, let upper = native?.searchUpper {
             return lower.replacingOccurrences(of: "-", with: "−") + "…" + upper
         }
@@ -133,6 +141,27 @@ struct Answer: Sendable {
         default: break
         }
         return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
+    }
+}
+
+struct BracketScope: Sendable {
+    let lower: String
+    let upper: String
+    let certified: Bool
+    let lowerTree: MathNode?
+    let upperTree: MathNode?
+
+    @MainActor var spoken: String {
+        (certified ? "root exists, " : "candidate, ") +
+            "searched from \(lowerTree?.spoken ?? lower) to \(upperTree?.spoken ?? upper)"
+    }
+
+    func copySuffix(latex: Bool) -> String {
+        if !latex { return "  (\(certified ? "on" : "candidate on") [\(lower), \(upper)])" }
+        let a = lowerTree?.latex ?? MathNode.number(lower).latex
+        let b = upperTree?.latex ?? MathNode.number(upper).latex
+        let label = certified ? "on" : "candidate on"
+        return #" \quad \text{\#(label) }[\#(a), \#(b)]"#
     }
 }
 
@@ -174,6 +203,10 @@ struct NativeResultMetadata: Decodable, Sendable {
     let coverage: Coverage.Kind?
     let searchLower: String?
     let searchUpper: String?
+    let bracketedSolve: Bool?
+    let bracketLowerTree: String?
+    let bracketUpperTree: String?
+    let retainedRootErrorBound: String?
     let complexRetry: Bool?
     let periodParameter: String?
     var solveAlternatives: [String]?

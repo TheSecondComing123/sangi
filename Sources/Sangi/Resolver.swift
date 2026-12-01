@@ -164,10 +164,10 @@ struct Branch: Sendable, Equatable {
 }
 
 enum Coverage: Sendable, Equatable {
-    case complete, conditional([Branch]), searched(String, String), provedEmpty, provedAll, partial
+    case complete, conditional([Branch]), searched(String, String), bracketed(String, String), provedEmpty, provedAll, partial
 
     enum Kind: String, Codable, Sendable {
-        case complete, conditional, searched, partial
+        case complete, conditional, searched, bracketed, partial
         case provedEmpty = "proved-empty"
         case provedAll = "proved-all"
     }
@@ -177,6 +177,7 @@ enum Coverage: Sendable, Equatable {
         case .complete: .complete
         case .conditional: .conditional
         case .searched: .searched
+        case .bracketed: .bracketed
         case .provedEmpty: .provedEmpty
         case .provedAll: .provedAll
         case .partial: .partial
@@ -185,17 +186,17 @@ enum Coverage: Sendable, Equatable {
 
     static func from(_ native: NativeResultMetadata?, answer: String) -> Self? {
         switch native?.coverage {
-        case .complete: .complete
+        case .complete: return .complete
         case .conditional:
-            .conditional([Branch(conditions: native?.conditions ?? [], text: answer)] +
-                         (native?.solveAlternatives ?? []).map { Branch(conditions: [], text: $0) })
-        case .searched:
-            if let lower = native?.searchLower, let upper = native?.searchUpper { .searched(lower, upper) }
-            else { nil }
-        case .provedEmpty: .provedEmpty
-        case .provedAll: .provedAll
-        case .partial: .partial
-        case nil: nil
+            return .conditional([Branch(conditions: native?.conditions ?? [], text: answer)] +
+                                (native?.solveAlternatives ?? []).map { Branch(conditions: [], text: $0) })
+        case .searched, .bracketed:
+            guard let lower = native?.searchLower, let upper = native?.searchUpper else { return nil }
+            return native?.coverage == .bracketed ? .bracketed(lower, upper) : .searched(lower, upper)
+        case .provedEmpty: return .provedEmpty
+        case .provedAll: return .provedAll
+        case .partial: return .partial
+        case nil: return nil
         }
     }
 }
@@ -268,6 +269,7 @@ struct DefaultSelection {
 
 struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
+    var retainedRootErrorBound: String? { sourceAnswer.native?.retainedRootErrorBound }
     var slot: String? {
         if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
         if let note = view?.normalTailNote ?? view?.estimateNote { return note }
@@ -330,7 +332,8 @@ struct Resolution: Sendable {
                              caretIsXOR: input.math.caretIsXOR, algebra: sourceAnswer.isPolynomial,
                              conditions: view.visibleConditions, approximation: sourceAnswer.isEstimate ||
                                 (sourceAnswer.native?.normalTail != nil && view.displayFidelity != .exact),
-                             searchRange: sourceAnswer.searchRange, solveAlternatives: sourceAnswer.solveAlternatives,
+                             searchRange: sourceAnswer.searchRange, bracket: sourceAnswer.bracketScope,
+                             solveAlternatives: sourceAnswer.solveAlternatives,
                              partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter)
     }
 }
@@ -661,7 +664,8 @@ struct Resolver: Sendable {
                                            caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial,
                                            conditions: conditions, approximation: original.isEstimate ||
                                                (original.native?.normalTail != nil && fidelity != .exact),
-                                           searchRange: original.searchRange, solveAlternatives: original.solveAlternatives,
+                                           searchRange: original.searchRange, bracket: original.bracketScope,
+                                           solveAlternatives: original.solveAlternatives,
                                            partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
                                 ((form == .code) ? answer.text : nil), roundedToZero: answer.native?.roundedToZero == true,
@@ -809,6 +813,19 @@ struct Resolver: Sendable {
             let row: [AnswerForm] = [.solutions, .augmentedRREF, .latex]
             return FormOffers(row: row, order: row)
         }
+        if exact.isBracketedSolve {
+            let numeric: [AnswerForm] = [.decimal, .scientific, .latex]
+            if exact.retainedFidelity != .exact { return FormOffers(row: numeric, order: numeric) }
+            let order: [AnswerForm] = [.exact] + numeric
+            if exact.hasDecimal { return FormOffers(row: order, order: order) }
+            let shortInteger = if case .solutions(_, _, let roots, _) = exact.tree, let root = roots.first,
+                                  case .number(let text) = root.unsignedTerm ?? root {
+                text.wholeMatch(of: /[0-9]/) != nil
+            } else { false }
+            let row: [AnswerForm] = shortInteger ? [.exact, .latex] : [.exact, .scientific, .latex]
+            let named = numeric.filter { $0.id == requested && !row.contains($0) }
+            return FormOffers(row: row, named: named, order: order)
+        }
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
         if exact.isUndefinedComparison { return FormOffers() }
@@ -941,19 +958,21 @@ struct Resolver: Sendable {
 
     static func copy(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
                      caretIsXOR: Bool, algebra: Bool, conditions: [Condition] = [],
-                     approximation: Bool = false, searchRange: String? = nil,
+                     approximation: Bool = false, searchRange: String? = nil, bracket: BracketScope? = nil,
                      solveAlternatives: [String] = [], partialSolve: Bool = false,
                      periodParameter: String? = nil) -> String {
         let body = copyExpression(text, tree: tree, form: form, style: style, caretIsXOR: caretIsXOR, algebra: algebra)
         let qualification: String
-        if let searchRange, form != .code {
+        if let bracket, form != .code {
+            qualification = bracket.copySuffix(latex: form == .latex)
+        } else if let searchRange, form != .code {
             qualification = form == .latex ? #" \quad (\text{searched } "# + searchRange + ")" : "  (searched " + searchRange + ")"
         } else if partialSolve {
             qualification = form == .latex ? #" \quad \text{(other solutions may exist)}"# : "  (other solutions may exist)"
         } else if let periodParameter {
             qualification = form == .latex ? #" \quad "# + periodParameter + #" \in \mathbb{Z}"# : "  (" + periodParameter + " ∈ ℤ)"
         } else { qualification = "" }
-        let prefix = approximation && searchRange == nil && form != .code && !body.contains("≈")
+        let prefix = approximation && searchRange == nil && bracket == nil && form != .code && !body.contains("≈")
             ? form == .latex ? #"\approx "# : "≈ " : ""
         let branches = if solveAlternatives.isEmpty {
             ""

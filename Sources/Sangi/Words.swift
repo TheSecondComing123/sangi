@@ -51,6 +51,9 @@ enum Words {
     static var solveTerms: Regex<Substring> {
         /\s+in\s+terms\s+of\s+[\p{L}_][\p{L}\p{Nd}_]*\s*$/.ignoresCase()
     }
+    static var bracketedSolve: Regex<(Substring, Substring, Substring, Substring?)> {
+        /solve\s+(.+?)\s+on\s*\[(.*)\](?:\s+for\s+([\p{L}_][\p{L}\p{Nd}_]*))?/.ignoresCase()
+    }
     static var equationField: Regex<(Substring, Substring)> {
         /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()
     }

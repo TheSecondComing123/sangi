@@ -1145,7 +1145,8 @@ final class BarModel {
 
     private var answerQualifications: String? {
         let source = answerStale ? nil : exact
-        let scope = source?.searchRange.map { "searched " + $0.replacingOccurrences(of: "…", with: " to ") }
+        let scope = source?.bracketScope?.spoken
+            ?? source?.searchRange.map { "searched " + $0.replacingOccurrences(of: "…", with: " to ") }
         let parameter = source?.native?.periodParameter.map { "\($0) is an integer" }
         let partial = source?.partialSolve == true ? "Other solutions may exist" : nil
         let estimate = if precisionSpeech == nil, source != nil, let note = baseNote,
@@ -1183,6 +1184,7 @@ final class BarModel {
             return [tail ?? reading, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if answerTooLarge != nil { return nil }
+        if exact?.isBracketedSolve == true { return exact?.note }
         if shownForm == .code {
             let language = shownLanguage.map { "in \($0.rawValue)" }
             let notes = [language, tail].compactMap { $0 }
@@ -1600,11 +1602,13 @@ final class BarModel {
                 else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
                 selected == .augmentedRREF ||
+                (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
             let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
             case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions: break
+            case .decimal where exact.isBracketedSolve && exact.retainedFidelity == .estimate: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break

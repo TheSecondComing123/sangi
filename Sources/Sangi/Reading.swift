@@ -205,9 +205,11 @@ struct Reading: Equatable {
         var equalities: [Range<String.Index>] = []
         var compares = false
         var target: (name: String, range: Range<String.Index>)?
+        var bracketDraft = false
 
-        init(_ source: String) {
-            guard source.contains(where: { "=<>≤≥≠".contains($0) }) || source.range(of: " for ", options: .caseInsensitive) != nil else { return }
+        init(_ source: String, bracket: Bool = false) {
+            guard bracket || source.contains(where: { "=<>≤≥≠".contains($0) }) ||
+                  source.range(of: " for ", options: .caseInsensitive) != nil else { return }
             var depth = 0
             var rangePhrase = false, rangeClause = false
             for match in source.matches(of: Reading.token) {
@@ -234,6 +236,14 @@ struct Reading: Equatable {
                     compares = true
                 default:
                     if depth == 0, match.0.first == "Σ" || match.0.first == "Π" { rangePhrase = true }
+                    if bracket, depth == 0, match.0.lowercased() == "on",
+                       match.range.lowerBound != source.startIndex,
+                       source[source.index(before: match.range.lowerBound)].isWhitespace,
+                       let before = source[..<match.range.lowerBound].last(where: { !$0.isWhitespace }),
+                       before.isLetter || before.isNumber || ")]}'\"".contains(before) {
+                        let tail = Reading.trimmed(source[match.range.upperBound...])
+                        bracketDraft = bracketDraft || tail.isEmpty || tail.first == "["
+                    }
                     if depth == 0, match.0.lowercased() == "for", match.range.lowerBound != source.startIndex,
                        source[source.index(before: match.range.lowerBound)].isWhitespace,
                        let tail = source[match.range.upperBound...].wholeMatch(of: /\s+([\p{L}_][\p{L}\p{Nd}_]*)\s*(?:\s+over\s+\S+)?\s*/.ignoresCase()) {
@@ -1251,7 +1261,43 @@ struct Reading: Equatable {
         if let nativeView, !formConflict { s += " to " + nativeView }
         factor = form == .factors || (factor && form == nil && !expand)
         let domain: SolveDomain = complex ? .complex : .real
-        if let system = Self.affineSystem(in: s) {
+        if let phrase = (explicitSolve ? "solve " + s : s).wholeMatch(of: Words.bracketedSolve) {
+            let bounds = Self.split(phrase.2, on: ",")
+            guard bounds.count == 2, bounds.allSatisfy({ !$0.isEmpty }) else {
+                diagnostic = .issue("Use solve … on [lower, upper]", in: typed)
+                return
+            }
+            var equation = String(phrase.1)
+            let target = Relations(equation).target
+            if let target { equation.removeSubrange(target.range) }
+            let name = phrase.3.map(String.init) ?? target?.name ?? Self.solveCandidate(in: equation, variables: variables, contextual: true,
+                                                           isFunction: isFunction, valueKind: valueKind) ?? "x"
+            s = "nsolve(\(equation), \(name), \(bounds[0]), \(bounds[1]))"
+        } else if explicitSolve, Relations(s, bracket: true).bracketDraft {
+            if s.contains("]") { diagnostic = .issue("Use solve … on [lower, upper]", in: typed) }
+            else { unfinished = true }
+            return
+        }
+        if let call = s.wholeMatch(of: /nsolve\s*\((.*)\)/.ignoresCase()) {
+            let args = Self.split(call.1, on: ",")
+            guard !factorField, args.count == 4, args.allSatisfy({ !$0.isEmpty }),
+                  let target = Self.bareSymbol(args[1]), !Self.constants.contains(target.lowercased()) else {
+                diagnostic = .issue("Use nsolve(equation, variable, lower, upper) over the reals", in: typed)
+                return
+            }
+            var operand = args[0]
+            while operand.first == "(", Self.closing(operand) == operand.indices.last {
+                operand = Self.trimmed(operand.dropFirst().dropLast())
+            }
+            let relations = Relations(String(operand))
+            guard !relations.compares, relations.equalities.count <= 1 else {
+                diagnostic = .issue("nsolve needs an equation or an expression", in: typed)
+                return
+            }
+            let equation = relations.equalities.isEmpty ? "(\(operand))=0" : String(operand)
+            intent = .solve(target: target, domain: .real)
+            s = "nsolve(\(equation), \(args[1]), \(args[2]), \(args[3]))"
+        } else if let system = Self.affineSystem(in: s) {
             if system.variables == nil, system.equations.last.map(Self.isSystemDraft) == true {
                 unfinished = true
                 return
@@ -1838,7 +1884,7 @@ struct Reading: Equatable {
     private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
                                      simplify: Bool = false) -> [ScopeRegion] {
         let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
-            "solve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
+            "solve": (1, .solveTarget), "nsolve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
             "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
             "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
@@ -1850,7 +1896,7 @@ struct Reading: Equatable {
         if simplify && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|sangiaffine|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return scopes }
         struct Frame {
             let call: String

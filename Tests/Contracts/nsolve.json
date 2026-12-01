@@ -1,0 +1,166 @@
+[
+  {
+    "id": "nsolve-cos",
+    "source": "nsolve(cos(x)=x, x, 0, 1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "selectedForm": "decimal",
+      "rowForms": ["decimal", "scientific", "latex"],
+      "answer": "x ≈ 0.7390851332",
+      "copy": "x ≈ 0.7390851332  (on [0, 1])",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "on [0, 1]",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "bracketed",
+        "range": ["0", "1"],
+        "retainedRootErrorBound": "1e-13",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "nsolve-endpoint",
+    "source": "nsolve(x=0,x,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "exact",
+      "rowForms": ["exact", "latex"],
+      "answer": "x = 0",
+      "copy": "x = 0  (on [0, 1])",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "bracketed",
+        "range": ["0", "1"],
+        "retainedRootErrorBound": "0",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "nsolve-pole",
+    "source": "nsolve(1/x=0,x,-1,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "searched",
+        "range": ["−1", "1"],
+        "code": "uncertified-bracket",
+        "message": "Can't certify a root on [−1, 1]",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "nsolve-no-bracket",
+    "source": "nsolve(x^2+1=0,x,0,2)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "searched",
+        "range": ["0", "2"],
+        "code": "search-miss",
+        "message": "No root found in [0, 2]",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "nsolve-reversed",
+    "source": "nsolve(x,x,1,0)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "nsolve needs finite real bounds with lower < upper"
+      }
+    }
+  },
+  {
+    "id": "nsolve-phrase-latex",
+    "source": "solve cos(x)=x on [1/10,9/10]",
+    "request": {"form": "latex"},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "latex",
+      "rowForms": ["decimal", "scientific", "latex"],
+      "answer": "x \\approx 0.7390851332",
+      "copy": "x \\approx 0.7390851332 \\quad \\text{on }[\\frac{1}{10}, \\frac{9}{10}]",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "slot": "on [1 ∕ 10, 9 ∕ 10]",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "bracketed",
+        "range": ["1 ∕ 10", "9 ∕ 10"],
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "nsolve-degrees",
+    "source": "nsolve(sin(t)=1/2,t,15,45)",
+    "request": {"degrees": true},
+    "swiftOnly": true,
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "decimal",
+      "rowForms": ["decimal", "scientific", "latex"],
+      "answer": "t ≈ 30.00000000",
+      "copy": "t ≈ 30.00000000  (on [15, 45])",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "slot": "on [15, 45]",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "bracketed",
+        "range": ["15", "45"],
+        "code": null
+      }
+    }
+  }
+]

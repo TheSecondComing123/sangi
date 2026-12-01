@@ -29,6 +29,9 @@ enum Status: Equatable {
         if answer.nativeStatus == QALC_STATUS_SEARCH_MISS {
             return StatusInfo(code: "search-miss", message: message)
         }
+        if answer.nativeStatus == QALC_STATUS_UNCERTIFIED_BRACKET {
+            return StatusInfo(code: "uncertified-bracket", message: message)
+        }
         if answer.native?.coverage == .provedEmpty {
             return StatusInfo(code: "proved-empty", message: message,
                               action: answer.native?.complexRetry == true ? complexAction : nil)

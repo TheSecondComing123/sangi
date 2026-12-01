@@ -150,6 +150,13 @@ static const char *matrixFormName(MatrixForm form) {
     }
 }
 
+struct RootBracket {
+    std::string lower, upper, errorBound;
+    std::string lowerTree, upperTree;
+
+    std::string interval() const { return "[" + lower + ", " + upper + "]"; }
+};
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -170,6 +177,7 @@ struct QalcValue {
     size_t basisDimension = 0;
     bool spectrumEstimate = false;
     std::shared_ptr<const AffineSystem> affine;
+    std::optional<RootBracket> rootBracket;
 };
 
 struct EvaluationEvidence {
@@ -198,6 +206,7 @@ struct EvaluationEvidence {
     QalcFormParameter precision{};
     int significantFigures = 0;
     std::string normalTail;
+    std::optional<RootBracket> rootBracket;
 };
 
 struct FlintBarrier {
@@ -2582,7 +2591,7 @@ public:
 
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
-                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem };
+                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2626,6 +2635,7 @@ public:
         c->addFunction(new MathCommand("sangiRoundNearest", nearest, 2));
         c->addFunction(new MathCommand("linsolve", affineSystem, 2));
         c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
+        c->addFunction(new MathCommand("nsolve", numericalSolve, 4));
         for (const char *name : {"together", "cancel", "apart", "zeros"})
             c->addFunction(new MathCommand(name, algebra, 1));
         for (const char *name : {"quotient", "remainder", "divrem"})
@@ -2637,6 +2647,10 @@ public:
         if (!runtimeFailure.message.empty()) return 0;
         if (operation == affineSystem) {
             runtimeFailure = {"Use linear solve as a whole-line command", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
+        if (operation == numericalSolve) {
+            runtimeFailure = {"Use nsolve as a whole-line command", QALC_STATUS_UNSUPPORTED};
             return 0;
         }
         if (operation == nullspace || operation == eigenvalues)
@@ -4343,20 +4357,66 @@ static DomainFailure domainFailure(const MathStructure &m, Calculator *c, const 
     return {};
 }
 
+// Exact rational arithmetic handles ties that a fixed-precision enclosure
+// cannot resolve, such as x = 1/3 at the rational endpoint 1/3.
+static std::optional<mpq_class> bracketRational(const MathStructure &m, const MathStructure &variable,
+                                                const mpq_class *point, unsigned &remaining, unsigned depth = 0) {
+    if (!remaining || depth >= 24 || CALCULATOR->aborted()) return {};
+    --remaining;
+    if (point && m.equals(variable)) return *point;
+    if (isExactRational(m) && !oversizedExact(m, 4096)) return mpq_class(m.number().internalRational());
+    if (!m.size() || !(m.isAddition() || m.isMultiplication() || m.isDivision() || m.isPower() ||
+                       m.isInverse() || m.isNegate() || isCall(m, FUNCTION_ID_ABS))) return {};
+    auto first = bracketRational(m[0], variable, point, remaining, depth + 1);
+    if (!first) return {};
+    auto &q = *first;
+    if (m.isNegate()) q = -q;
+    else if (isCall(m, FUNCTION_ID_ABS)) q = abs(q);
+    else if (m.isInverse()) {
+        if (q == 0) return {};
+        q = 1 / q;
+    }
+    for (size_t i = 1; i < m.size(); ++i) {
+        auto other = bracketRational(m[i], variable, point, remaining, depth + 1);
+        if (!other) return {};
+        if (m.isAddition()) q += *other;
+        else if (m.isMultiplication()) q *= *other;
+        else if (m.isDivision()) {
+            if (*other == 0) return {};
+            q /= *other;
+        } else {
+            if (other->get_den() != 1 || abs(*other) > 128 || (q == 0 && *other <= 0)) return {};
+            const long exponent = other->get_num().get_si();
+            if (exponent < 0) q = 1 / q;
+            mpz_pow_ui(mpq_numref(q.get_mpq_t()), mpq_numref(q.get_mpq_t()), std::abs(exponent));
+            mpz_pow_ui(mpq_denref(q.get_mpq_t()), mpq_denref(q.get_mpq_t()), std::abs(exponent));
+        }
+        if (mpz_sizeinbase(mpq_numref(q.get_mpq_t()), 2) > 4096 ||
+            mpz_sizeinbase(mpq_denref(q.get_mpq_t()), 2) > 4096) return {};
+    }
+    return first;
+}
+
 // Only outward-rounded operations on known inputs enter the enclosure. Rounded
 // qalc results are not bounds, and unsupported structures stay undecidable.
 class ComparisonEnclosure {
-    static constexpr slong precision = 167;  // 50 decimal digits
     Calculator *calculator;
     bool authored;
+    const MathStructure *variable = nullptr;
+    arb_srcptr interval = nullptr;
+    const mpq_class *lower = nullptr, *upper = nullptr;
+    bool degrees = false;
     unsigned remaining = 128;
 
+public:
+    static constexpr slong precision = 167;  // 50 decimal digits
     struct Ball {
         arb_t value;
         Ball() { arb_init(value); }
         ~Ball() { arb_clear(value); }
     };
 
+private:
     static bool withinBudget(const arb_t value) {
         Ball limit, magnitude;
         arb_abs(magnitude.value, value);
@@ -4364,9 +4424,39 @@ class ComparisonEnclosure {
         return arb_le(magnitude.value, limit.value);
     }
 
-    bool read(const MathStructure &m, arb_t out, unsigned depth = 0) {
+    bool affineInVariable(const MathStructure &m) const {
+        if (m.equals(*variable) || !m.contains(*variable)) return true;
+        if (m.isDivision()) return !m[1].contains(*variable) && affineInVariable(m[0]);
+        if (!(m.isAddition() || m.isMultiplication() || m.isNegate())) return false;
+        unsigned dependent = 0;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (!m[i].contains(*variable)) continue;
+            if ((m.isMultiplication() && ++dependent > 1) || !affineInVariable(m[i])) return false;
+        }
+        return true;
+    }
+
+    // Arb balls can extend slightly outside their input endpoints. Preserve a
+    // proved nonnegative real branch for sqrt even when an endpoint is zero.
+    bool nonnegative(const MathStructure &m) const {
+        if (!lower || !upper) return false;
+        if (m.equals(*variable)) return *lower >= 0;
+        if (m.isPower() && m.size() == 2 && exactInteger(m[1]) && m[1].number().isEven())
+            return true; // The base and the power have already passed enclosure.
+        if (!affineInVariable(m)) return false;
+        unsigned nodes = 128;
+        const auto a = bracketRational(m, *variable, lower, nodes);
+        const auto b = bracketRational(m, *variable, upper, nodes);
+        return a && b && *a >= 0 && *b >= 0;
+    }
+
+    bool read(const MathStructure &m, arb_t out, unsigned depth) {
         if (!remaining || depth >= 24 || calculator->aborted()) return false;
         --remaining;
+        if (interval && m.equals(*variable)) {
+            arb_set(out, interval);
+            return true;
+        }
         if (authored && m.isNumber() && m.number().isReal() && m.number().isInterval()) {
             arb_set_interval_mpfr(out, m.number().internalLowerFloat(), m.number().internalUpperFloat(), precision);
             return arb_is_finite(out);
@@ -4389,10 +4479,18 @@ class ComparisonEnclosure {
             return true;
         }
         if (m.size() == 0) return false;
-        const int function = m.isFunction() ? m.function()->id() : 0;
+        const auto *preserved = variable ? symbolicCall(m) : nullptr;
+        const int function = preserved ? preserved->nativeID : m.isFunction() ? m.function()->id() : 0;
         if (isForwardTrig(function) && m.size() == 1) {
             MathStructure magnitude;
-            const auto angle = angleQuantity(calculator, m[0], &magnitude);
+            auto angle = angleQuantity(calculator, m[0], &magnitude);
+            if (variable) {
+                magnitude = m[0];
+                angle = preserved && preserved->angle != AngleNotation::quantity ? preserved->angle
+                    : takeAngle(calculator, magnitude, degrees);
+                if (angle == AngleNotation::implicitDegrees) angle = AngleNotation::degrees;
+                if (angle == AngleNotation::implicitRadians) angle = AngleNotation::radians;
+            }
             if (angle && *angle != AngleNotation::radians && *angle != AngleNotation::degrees &&
                 *angle != AngleNotation::turns && *angle != AngleNotation::gradians) return false;
             if (!read(angle ? magnitude : m[0], out, depth + 1)) return false;
@@ -4434,7 +4532,10 @@ class ComparisonEnclosure {
             else if (m.isPower()) {
                 // Avoid argument reduction and exponent work on huge inputs.
                 if (!withinBudget(second.value)) return false;
-                arb_pow(out, out, second.value, precision);
+                if (variable && arb_contains_zero(out) && !arb_is_positive(second.value)) return false;
+                if (variable && arb_is_exact(second.value) && arf_cmp_d(arb_midref(second.value), 0.5) == 0 &&
+                    !arb_is_nonnegative(out) && nonnegative(m[0])) arb_sqrtpos(out, out, precision);
+                else arb_pow(out, out, second.value, precision);
             } else {
                 arb_log(out, out, precision);
                 arb_log(second.value, second.value, precision);
@@ -4443,27 +4544,46 @@ class ComparisonEnclosure {
         } else if (m.size() == 1) {
             if (m.isNegate()) arb_neg(out, out);
             else if (m.isInverse()) arb_inv(out, out, precision);
-            else if (function == FUNCTION_ID_SQRT) arb_sqrt(out, out, precision);
+            else if (function == FUNCTION_ID_SQRT) {
+                if (variable && !arb_is_nonnegative(out) && nonnegative(m[0]))
+                    arb_sqrtpos(out, out, precision);
+                else arb_sqrt(out, out, precision);
+            }
             else if (function == FUNCTION_ID_LOG) arb_log(out, out, precision);
+            else if (variable && m.isFunction() && (m.function() == calculator->getActiveFunction("log10") ||
+                                                    m.function() == calculator->getActiveFunction("log2"))) {
+                const auto base = m.function() == calculator->getActiveFunction("log10") ? 10 : 2;
+                arb_log_base_ui(out, out, base, precision);
+            }
             else if (function == FUNCTION_ID_EXP) {
                 if (!withinBudget(out)) return false;
                 arb_exp(out, out, precision);
-            } else return false;
+            } else if (variable && function == FUNCTION_ID_ABS) arb_abs(out, out);
+            else if (variable && function == FUNCTION_ID_ATAN && !degrees) arb_atan(out, out, precision);
+            else if (variable && function == FUNCTION_ID_SINH && withinBudget(out)) arb_sinh(out, out, precision);
+            else if (variable && function == FUNCTION_ID_COSH && withinBudget(out)) arb_cosh(out, out, precision);
+            else if (variable && function == FUNCTION_ID_TANH && withinBudget(out)) arb_tanh(out, out, precision);
+            else return false;
         } else return false;
         return arb_is_finite(out);
     }
 
 public:
     explicit ComparisonEnclosure(Calculator *c, bool authored = true) : calculator(c), authored(authored) {}
+    ComparisonEnclosure(Calculator *c, const MathStructure &variable, bool degrees, arb_srcptr interval = nullptr,
+                        const mpq_class *lower = nullptr, const mpq_class *upper = nullptr)
+        : calculator(c), authored(false), variable(&variable), interval(interval), lower(lower), upper(upper), degrees(degrees) {}
+
+    bool bound(const MathStructure &expression, arb_t out) { return read(expression, out, 0); }
 
     bool encloses(const MathStructure &expression) {
         Ball ball;
-        return read(expression, ball.value);
+        return bound(expression, ball.value);
     }
 
     std::optional<bool> prove(const MathStructure &lhs, const MathStructure &rhs, ComparisonType relation) {
         Ball difference, other;
-        if (!read(lhs, difference.value) || !read(rhs, other.value)) return {};
+        if (!bound(lhs, difference.value) || !bound(rhs, other.value)) return {};
         arb_sub(difference.value, difference.value, other.value, precision);
         const auto nonzero = !arb_contains_zero(difference.value);
         switch (relation) {
@@ -6085,7 +6205,12 @@ public:
         }
         if (!value.solutionVariable.empty()) {
             if (!atom(value.solutionVariable)) return {};
-            if (value.solutionSet) out << (value.complexSet ? "solution-set-complex " : "solution-set ");
+            if (value.rootBracket) {
+                const auto &scope = *value.rootBracket;
+                out << "solution-bracket " << std::quoted(scope.lower) << ' ' << std::quoted(scope.upper) << ' '
+                    << std::quoted(scope.errorBound) << ' ' << std::quoted(scope.lowerTree) << ' '
+                    << std::quoted(scope.upperTree) << ' ';
+            } else if (value.solutionSet) out << (value.complexSet ? "solution-set-complex " : "solution-set ");
             else if (!value.solveAlternatives.empty()) {
                 out << "solution-conditional ";
                 out << value.solveAlternatives.size() << ' ';
@@ -6156,7 +6281,22 @@ public:
                 if (!(in >> text) || text.size() > 1235 || !integerText(text)) return {};
         } else if (kind == "solution" || kind == "solution-conditional" || kind == "solution-periodic" ||
                    kind == "solution-complete" || kind == "solution-partial" || kind == "solution-searched" ||
-                   kind == "solution-set" || kind == "solution-set-complex") {
+                   kind == "solution-set" || kind == "solution-set-complex" || kind == "solution-bracket") {
+            if (kind == "solution-bracket") {
+                auto &scope = value.rootBracket.emplace();
+                if (!(in >> std::quoted(scope.lower) >> std::quoted(scope.upper) >> std::quoted(scope.errorBound) >>
+                      std::quoted(scope.lowerTree) >> std::quoted(scope.upperTree))) return {};
+                const auto validLabel = [](const std::string &label) {
+                    return !label.empty() && label.size() <= 128 && std::none_of(label.begin(), label.end(),
+                        [](unsigned char ch) { return ch < 32 || ch == 127; });
+                };
+                if (!validLabel(scope.lower) || !validLabel(scope.upper) ||
+                    scope.lowerTree.size() > 4096 || scope.upperTree.size() > 4096 ||
+                    (!scope.errorBound.empty() && scope.errorBound != "0" &&
+                     (scope.errorBound.size() > 10 || scope.errorBound.rfind("1e", 0) != 0 ||
+                      !integerText(scope.errorBound.substr(2))))) return {};
+                value.solutionCoverage = scope.errorBound.empty() ? "searched" : "bracketed";
+            }
             value.solutionSet = kind == "solution-set" || kind == "solution-set-complex";
             value.complexSet = kind == "solution-set-complex";
             if (kind == "solution-complete") value.solutionCoverage = "complete";
@@ -6184,6 +6324,14 @@ public:
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
+        if (value.rootBracket) {
+            if (exact.size() != 1 || exact[0].isInfinity()) return {};
+            const auto &root = exact[0];
+            if (value.rootBracket->errorBound == "0") {
+                if (root.isApproximate() || !root.representsReal()) return {};
+            } else if (!root.isNumber() || !root.number().isReal() || !root.isApproximate() ||
+                       root.number().isInterval()) return {};
+        }
         if (value.normalTail && (!exact.isNumber() || !exact.isApproximate() || !exact.number().isReal() ||
             !exact.number().isGreaterThanOrEqualTo(0) || !exact.number().isLessThanOrEqualTo(1))) return {};
         if (value.matrixForm == MatrixForm::basis &&
@@ -7275,6 +7423,285 @@ static std::string renderAffine(const AffineSystem &system, bool augmented, std:
     return text;
 }
 
+static void bracketPoint(arb_t out, const mpq_class &point) {
+    fmpq_t rational;
+    fmpq_init(rational);
+    fmpq_set_mpq(rational, point.get_mpq_t());
+    arb_set_fmpq(out, rational, ComparisonEnclosure::precision);
+    fmpq_clear(rational);
+}
+
+// An inward dyadic bound lets us search inside a symbolic endpoint such as pi.
+// Rational endpoints keep their exact value, including non-dyadic fractions.
+static std::optional<mpq_class> bracketEndpoint(Calculator *c, const MathStructure &bound,
+                                                 const MathStructure &variable, bool degrees, bool lower,
+                                                 arb_t enclosure, bool &exact) {
+    if (!ComparisonEnclosure(c, variable, degrees).bound(bound, enclosure)) return {};
+    unsigned nodes = 128;
+    if (auto rational = bracketRational(bound, variable, nullptr, nodes)) {
+        exact = true;
+        return rational;
+    }
+    exact = arb_is_exact(enclosure);
+    arf_t lo, hi;
+    arf_init(lo);
+    arf_init(hi);
+    arb_get_interval_arf(lo, hi, enclosure, ComparisonEnclosure::precision);
+    auto point = lower ? hi : lo;
+    std::optional<mpq_class> result;
+    if (arf_is_zero(point) || (arf_cmpabs_2exp_si(point, 512) <= 0 && arf_cmpabs_2exp_si(point, -4096) >= 0)) {
+        fmpq_t rational;
+        fmpq_init(rational);
+        arf_get_fmpq(rational, point);
+        fmpq_get_mpq(result.emplace().get_mpq_t(), rational);
+        fmpq_clear(rational);
+    }
+    arf_clear(lo);
+    arf_clear(hi);
+    return result;
+}
+
+struct BracketResult {
+    std::optional<MathStructure> root;
+    RootBracket scope;
+    RuntimeFailure failure;
+    bool certified = false;
+};
+
+// A bounded exact endpoint check covers identities such as sin(pi) and ln(e).
+// The enclosure checks the original domain first. Powers and deeper formulas
+// stay on the bounded numerical path.
+static bool simpleBracketIdentity(const MathStructure &m, unsigned &remaining, unsigned depth = 0) {
+    if (!remaining || depth >= 6 || m.isPower()) return false;
+    --remaining;
+    if (m.isNumber()) return isExactRational(m) && !oversizedExact(m, 256);
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!simpleBracketIdentity(m[i], remaining, depth + 1)) return false;
+    return true;
+}
+
+static BracketResult findBracketRoot(CalculatorSession &session, MathStructure call, bool degrees) {
+    auto *c = CALCULATOR;
+    BracketResult result;
+    if (call.size() != 4 || symbolName(call[1]).empty() || !call[0].isComparison() ||
+        call[0].comparisonType() != COMPARISON_EQUALS) {
+        result.failure = {"Use nsolve(equation, variable, lower, upper)"};
+        return result;
+    }
+    const auto &request = session.owner();
+    // Conditions inherited from a stored value or public paste still apply.
+    // The bounded elementary reader below certifies authored branches directly.
+    const bool inheritedDomain = !request.pastedGuards.empty() ||
+        std::any_of(request.bindings.begin(), request.bindings.end(), [](const auto &binding) {
+            return !binding.second->conditions.empty();
+        });
+    if (!request.bindings.empty()) expandGuardBindings(call, c, request);
+    const auto &variable = call[1];
+    using Ball = ComparisonEnclosure::Ball;
+    constexpr auto precision = ComparisonEnclosure::precision;
+    Ball lowerBound, upperBound;
+    bool exactLower = false, exactUpper = false;
+    const auto lo = bracketEndpoint(c, call[2], variable, degrees, true, lowerBound.value, exactLower);
+    const auto hi = bracketEndpoint(c, call[3], variable, degrees, false, upperBound.value, exactUpper);
+    if (!lo || !hi || *lo >= *hi) {
+        result.failure = {"nsolve needs finite real bounds with lower < upper"};
+        return result;
+    }
+
+    auto label = [](MathStructure bound, std::string &tree) {
+        PrintOptions options;
+        options.use_unicode_signs = true;
+        options.number_fraction_format = FRACTION_FRACTIONAL;
+        bound.format(options);
+        write(tree, bound, options);
+        return bound.print(options);
+    };
+    result.scope.lower = label(call[2], result.scope.lowerTree);
+    result.scope.upper = label(call[3], result.scope.upperTree);
+    if (result.scope.lower.size() > 128 || result.scope.upper.size() > 128 ||
+        result.scope.lowerTree.size() > 4096 || result.scope.upperTree.size() > 4096) {
+        result.failure = {"nsolve bounds are too large to display", QALC_STATUS_SIZE_LIMIT};
+        return result;
+    }
+    const RuntimeFailure uncertified{"Can't certify a root on " + result.scope.interval(),
+                                      QALC_STATUS_UNCERTIFIED_BRACKET, "searched"};
+    if (inheritedDomain) {
+        result.failure = uncertified;
+        return result;
+    }
+    const auto &lhs = call[0][0], &rhs = call[0][1];
+    unsigned evaluations = 0;
+    auto evaluate = [&](arb_srcptr enclosure, arb_t out, const mpq_class *a = nullptr, const mpq_class *b = nullptr) -> bool {
+        if (evaluations >= 256 || !session.running()) return false;
+        ++evaluations;
+        ComparisonEnclosure evaluator(c, variable, degrees, enclosure, a, b);
+        Ball right;
+        if (!evaluator.bound(lhs, out) || !evaluator.bound(rhs, right.value)) return false;
+        arb_sub(out, out, right.value, precision);
+        return arb_is_finite(out);
+    };
+    // A symbolic endpoint uses a wider outer enclosure for continuity and an
+    // inward point for sign tests. Signs at the inward points prove existence
+    // within the authored range without using a rounded endpoint as exact.
+    Ball interval, residual;
+    arb_union(interval.value, lowerBound.value, upperBound.value, precision);
+    auto panel = [&](const mpq_class &a, const mpq_class &b) {
+        Ball low, high, hull;
+        bracketPoint(low.value, a);
+        bracketPoint(high.value, b);
+        arb_union(hull.value, low.value, high.value, precision);
+        return evaluate(hull.value, residual.value, &a, &b);
+    };
+    auto covers = [&](auto &&covers, const mpq_class &a, const mpq_class &b, unsigned depth) -> bool {
+        if (evaluations >= 64 || !session.running()) return false;
+        if (panel(a, b)) return true;
+        if (!depth) return false;
+        const mpq_class mid = (a + b) / 2;
+        return covers(covers, a, mid, depth - 1) && covers(covers, mid, b, depth - 1);
+    };
+    const bool exactBounds = exactLower && exactUpper;
+    const bool continuous = exactBounds ? covers(covers, *lo, *hi, 7)
+        : evaluate(interval.value, residual.value);
+
+    auto sign = [&](const mpq_class &point, arb_t value) -> std::optional<int> {
+        Ball at;
+        bracketPoint(at.value, point);
+        if (!evaluate(at.value, value, &point, &point)) {
+            arb_indeterminate(value);
+            return {};
+        }
+        if (arb_is_positive(value)) return 1;
+        if (arb_is_negative(value)) return -1;
+        if (arb_is_zero(value)) return 0;
+        unsigned remaining = 128;
+        const auto left = bracketRational(lhs, variable, &point, remaining);
+        const auto right = bracketRational(rhs, variable, &point, remaining);
+        if (left && right) return (*left > *right) - (*left < *right);
+        return {};
+    };
+    auto finishExact = [&](MathStructure point) {
+        result.root = std::move(point);
+        result.scope.errorBound = "0";
+        result.certified = true;
+    };
+    Ball lowValue, highValue;
+    const auto lowSign = sign(*lo, lowValue.value), highSign = sign(*hi, highValue.value);
+    if (continuous) {
+        if (exactLower && lowSign == 0) { finishExact(MathStructure(rationalNumber(*lo))); return result; }
+        if (exactUpper && highSign == 0) { finishExact(MathStructure(rationalNumber(*hi))); return result; }
+        auto authoredSign = [&](size_t i, bool exact, const std::optional<int> &sampled, arb_srcptr point) {
+            if (exact && sampled) return true;
+            Ball at;
+            if (!evaluate(point, at.value)) return false;
+            if (!arb_contains_zero(at.value)) return true;
+            unsigned nodes = 24;
+            if (!simpleBracketIdentity(call[0], nodes) || !simpleBracketIdentity(call[i], nodes)) return false;
+            EvaluationOptions exactOptions;
+            exactOptions.approximation = APPROXIMATION_EXACT;
+            exactOptions.allow_complex = false;
+            exactOptions.parse_options.angle_unit = degrees ? ANGLE_UNIT_DEGREES : ANGLE_UNIT_RADIANS;
+            auto equation = call[0], bound = call[i];
+            applyAngleDefaults(c, equation, degrees);
+            applyAngleDefaults(c, bound, degrees);
+            if (verifyRoot(c, equation, variable, bound, exactOptions))
+                finishExact(evaluated(bound, exactOptions));
+            return false;
+        };
+        const bool authoredLowerSign = authoredSign(2, exactLower, lowSign, lowerBound.value);
+        if (result.root) return result;
+        const bool authoredUpperSign = authoredSign(3, exactUpper, highSign, upperBound.value);
+        if (result.root) return result;
+        if ((!authoredLowerSign || !authoredUpperSign) && (!lowSign || !highSign || *lowSign == *highSign)) {
+            result.failure = uncertified;
+            return result;
+        }
+    }
+    if (!lowSign || !highSign || *lowSign == 0 || *highSign == 0 || *lowSign == *highSign) {
+        result.failure = continuous && lowSign && highSign && *lowSign == *highSign
+            ? RuntimeFailure{"No root found in " + result.scope.interval(), QALC_STATUS_SEARCH_MISS, "searched"}
+            : uncertified;
+        return result;
+    }
+
+    // Measure residual reduction against the smaller endpoint residual.
+    // Scaling the original equation by a small constant cannot hide a jump.
+    arb_abs(lowValue.value, lowValue.value);
+    arb_abs(highValue.value, highValue.value);
+    Ball tolerance, factor;
+    arb_min(tolerance.value, lowValue.value, highValue.value, precision);
+    arb_set_str(factor.value, "1e-12", precision);
+    arb_mul(tolerance.value, tolerance.value, factor.value, precision);
+    mpq_class left = *lo, right = *hi;
+    for (unsigned i = 0; i < 192 && session.running(); ++i) {
+        mpq_class mid = (left + right) / 2;
+        auto midSign = sign(mid, residual.value);
+        if (continuous && midSign == 0) { finishExact(MathStructure(rationalNumber(mid))); return result; }
+        const mpq_class width = right - left;
+        arb_abs(residual.value, residual.value);
+        if ((midSign == 0 || (width * 100000000000000L <= abs(mid) && arb_is_finite(residual.value) &&
+                              arb_lt(residual.value, tolerance.value))) &&
+            (continuous || (midSign == 0 ? panel(mid, mid) : panel(left, right)))) {
+            // Keep the exact midpoint coordinates and mark their meaning as an
+            // estimate. Copying a qalc float at a lower precision can widen it.
+            Number root = rationalNumber(mid);
+            root.setApproximate();
+            result.root = MathStructure(root);
+            result.certified = continuous;
+            if (continuous) {
+                // Round the retained absolute error bound up to a power of ten.
+                long power = static_cast<long>(mpz_sizeinbase(mpq_numref(width.get_mpq_t()), 10)) -
+                    static_cast<long>(mpz_sizeinbase(mpq_denref(width.get_mpq_t()), 10)) + 1;
+                result.scope.errorBound = "1e" + std::to_string(power);
+            }
+            return result;
+        }
+        if (!midSign) {
+            mid = (left + mid) / 2;
+            midSign = sign(mid, residual.value);
+        }
+        if (!midSign) break;
+        if (midSign == 0) {
+            if (continuous) { finishExact(MathStructure(rationalNumber(mid))); return result; }
+            break;
+        }
+        if (*midSign == *lowSign) left = mid;
+        else right = mid;
+    }
+    result.failure = uncertified;
+    return result;
+}
+
+static std::string bracketView(Calculator *c, const QalcValue &value, int form, int maxDecimals,
+                               std::string &json, bool &rounded) {
+    MathStructure root(value.exact[0]);
+    PrintOptions options;
+    options.use_unicode_signs = true;
+    options.is_approximate = &rounded;
+    options.number_fraction_format = FRACTION_FRACTIONAL;
+    options.interval_display = INTERVAL_DISPLAY_SIGNIFICANT_DIGITS;
+    if (root.isApproximate() || form == 1 || form == 5) {
+        c->setPrecision(10);
+        options.number_fraction_format = FRACTION_DECIMAL;
+        if (root.isApproximate()) options.show_ending_zeroes = true;
+        if (!root.isApproximate() && form == 1) options.max_decimals = maxDecimals;
+        if (form == 5) options.min_exp = EXP_PURE;
+        if (!root.isNumber()) {
+            EvaluationOptions numeric;
+            numeric.approximation = APPROXIMATION_APPROXIMATE;
+            root.eval(numeric);
+        }
+    }
+    root.format(options);
+    auto shown = root.print(options);
+    rounded |= root.isApproximate();
+    json = "[\"solutions\",";
+    quote(json, value.solutionVariable);
+    json += rounded ? ",true," : ",false,";
+    write(json, root, options);
+    json += ']';
+    return value.solutionVariable + (rounded ? " ≈ " : " = ") + shown;
+}
+
 static char *evaluate(Calculator *c, CalculatorSession &session, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous, EvaluationEvidence *evidence) {
@@ -7365,8 +7792,56 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         } while (start < from.size());
     } else {
         auto syntax = eo.parse_options;
-        syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0;
+        syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
         c->parse(&parsed, from, syntax);
+    }
+    const bool bracketCall = !formatOnly && parsed.isFunction() && parsed.function() == c->getActiveFunction("nsolve");
+    if (bracketCall || (formatOnly && request.formatted->rootBracket)) {
+        c->setPrecision(50);
+        if (evidence) evidence->kind = "solutions";
+        QalcValue found;
+        if (bracketCall) {
+            if (factor_field || !to.empty()) {
+                c->endTemporaryStopMessages(false);
+                return fail("nsolve needs a real equation without a unit conversion");
+            }
+            const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+            auto bracket = findBracketRoot(session, parsed, degrees);
+            if (!session.running()) {
+                c->endTemporaryStopMessages(false);
+                return nullptr;
+            }
+            if (!bracket.root) {
+                if (evidence && bracket.failure.coverage) evidence->rootBracket = std::move(bracket.scope);
+                c->endTemporaryStopMessages(false);
+                return fail(bracket.failure.message, bracket.failure.status, bracket.failure.coverage);
+            }
+            found.exact.clearVector();
+            found.exact.addChild(*bracket.root);
+            found.solutionVariable = symbolName(parsed[1]);
+            found.solutionCoverage = bracket.certified ? "bracketed" : "searched";
+            found.rootBracket = std::move(bracket.scope);
+        }
+        const auto &retained = bracketCall ? found : *request.formatted;
+        std::string json;
+        bool rounded = false;
+        const auto answer = bracketView(c, retained, form, max_decimals, json, rounded);
+        c->endTemporaryStopMessages(false);
+        if (!session.running()) return nullptr;
+        const bool estimate = retained.exact.isApproximate();
+        if (evidence) {
+            evidence->rootBracket = retained.rootBracket;
+            evidence->coverage = retained.solutionCoverage;
+            evidence->estimate = estimate;
+        }
+        *flags = 32 | (rounded ? 1 : 0) | (!retained.exact[0].isInteger() ? 128 : 0);
+        if (tree) *tree = strdup(json.c_str());
+        if (note) {
+            const auto qualifier = std::strcmp(retained.solutionCoverage, "searched") == 0 ? "candidate on " : "on ";
+            *note = strdup((qualifier + retained.rootBracket->interval()).c_str());
+        }
+        if (value && bracketCall) *value = new QalcValue(std::move(found));
+        return strdup(answer.c_str());
     }
     const bool affineEquationCall = parsed.isFunction() && parsed.function() == c->getActiveFunction("sangiAffine");
     const bool linearSolveCall = parsed.isFunction() && parsed.function() == c->getActiveFunction("linsolve");
@@ -9522,7 +9997,20 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
              std::strcmp(kind, "solutions") != 0)
         quote(json, "complete");
     else json += "null";
-    if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)
+    if (evidence.rootBracket) {
+        json += ",\"bracketedSolve\":true,\"searchLower\":";
+        quote(json, evidence.rootBracket->lower);
+        json += ",\"searchUpper\":";
+        quote(json, evidence.rootBracket->upper);
+        json += ",\"bracketLowerTree\":";
+        quote(json, evidence.rootBracket->lowerTree);
+        json += ",\"bracketUpperTree\":";
+        quote(json, evidence.rootBracket->upperTree);
+        if (!evidence.rootBracket->errorBound.empty()) {
+            json += ",\"retainedRootErrorBound\":";
+            quote(json, evidence.rootBracket->errorBound);
+        }
+    } else if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)
         json += ",\"searchLower\":\"" + std::to_string(-rootRange) + "\",\"searchUpper\":\"" + std::to_string(rootRange) + "\"";
     if (!evidence.periodParameter.empty()) {
         json += ",\"periodParameter\":";

@@ -149,11 +149,14 @@ enum EvaluationCLI {
             "code": nullable(status.info?.code), "message": nullable(status.info?.message), "action": nullable(status.info?.action),
         ]
         switch metadata?.coverage {
-        case .searched(let lower, let upper):
+        case .searched(let lower, let upper), .bracketed(let lower, let upper):
             statusFields["range"] = [lower, upper]
         case .conditional(let branches):
             statusFields["branches"] = branches.map { ["text": $0.text, "conditions": conditions($0.conditions)] }
         default: break
+        }
+        if let errorBound = resolution?.retainedRootErrorBound {
+            statusFields["retainedRootErrorBound"] = errorBound
         }
         return [
             "schemaVersion": 1, "input": nullable(input), "kind": (metadata?.kind ?? .other).rawValue,
