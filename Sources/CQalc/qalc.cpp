@@ -2,7 +2,9 @@
 #include "Polynomial.hpp"
 #include <libqalculate/qalculate.h>
 #include <gmpxx.h>
+#include <flint/arb.h>
 #include <flint/fmpz.h>
+#include <flint/fmpq.h>
 #include <flint/fmpz_factor.h>
 #include <flint/ulong_extras.h>
 #include <algorithm>
@@ -84,8 +86,7 @@ static Calculator *shared() {
                                    {"rk", "rank"}, {"frac", "fpart"}}) {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
-        for (auto [name, formula] : {std::pair{"normcdf", R"(normdist(\x,\y,\z,1))"},
-                                     {"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"},
+        for (auto [name, formula] : {std::pair{"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"},
                                      {"simplify", R"(\x)"}, {"rationalize", R"(\x)"}, {"rationalise", R"(\x)"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
@@ -124,6 +125,11 @@ static const char *integerFormName(IntegerForm form) {
     }
 }
 
+struct NormalTail {
+    Number probability;
+    bool upper;
+};
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -134,6 +140,7 @@ struct QalcValue {
     bool algebra = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
+    std::optional<NormalTail> normalTail;
 };
 
 struct EvaluationEvidence {
@@ -156,6 +163,7 @@ struct EvaluationEvidence {
     bool rectangular = false, phaseEligible = false;
     QalcFormParameter precision{};
     int significantFigures = 0;
+    std::string normalTail;
 };
 
 struct FlintBarrier {
@@ -273,6 +281,7 @@ int qalc_function_arity(const char *name) {
     // Reading rewrites the modular overloads before calling libqalculate.
     if (strcasecmp(name, "pow") == 0) return 3;
     if (strcasecmp(name, "inv") == 0) return 2;
+    if (function->referenceName() == "normcdf" || function->referenceName() == "normsf") return 3;
     for (const char *list : {"mean", "median", "stdev", "stdevp", "min", "max", "total", "gcd", "lcm"}) {
         if (function->referenceName() == list) return -1;
     }
@@ -1970,6 +1979,106 @@ static std::string divisorError(const MathStructure &argument, const std::string
     return "Couldn't factor this integer for " + name + " within the time limit";
 }
 
+class NormalProbability final : public MathFunction {
+    const bool survival;
+
+public:
+    explicit NormalProbability(bool survival)
+        // Preserve authored arity so the legacy single vector tuple can still unpack.
+        : MathFunction(survival ? "normsf" : "normcdf", 1, -1), survival(survival) {}
+    NormalProbability(const NormalProbability *source) : MathFunction(source), survival(source->survival) {}
+    ExpressionItem *copy() const override { return new NormalProbability(this); }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        return probability(result, args, eo, nullptr);
+    }
+
+    int probability(MathStructure &result, const MathStructure &args, EvaluationOptions eo, NormalTail *tail) const {
+        if (args.size() == 0 || args.size() > 3) {
+            runtimeFailure = {referenceName() + " needs a value, with an optional mean and scale"};
+            return 0;
+        }
+        auto *c = shared();
+        struct Precision {
+            Calculator *calculator;
+            int previous;
+            ~Precision() { calculator->setPrecision(previous); }
+        } precision{c, c->getPrecision()};
+        c->setPrecision(std::max(precision.previous, 50));
+        const auto &first = args[0];
+        const bool unpack = !survival && args.size() == 1 && first.isVector() && first.size() == 3;
+        const auto scale = unpack ? evaluated(first[2], eo)
+            : args.size() > 2 ? evaluated(args[2], eo) : MathStructure(1);
+        if (scale.isNumber() && (!scale.number().isReal() || scale.isInfinity() || !scale.number().isPositive())) {
+            runtimeFailure = {referenceName() + " needs σ > 0"};
+            return 0;
+        }
+        const auto mean = unpack ? evaluated(first[1], eo)
+            : args.size() > 1 ? evaluated(args[1], eo) : MathStructure(0);
+        const auto point = evaluated(unpack ? first[0] : first, eo);
+        if (c->aborted() || !runtimeFailure.message.empty() || !scale.isNumber() || !mean.isNumber()) return 0;
+        if (!mean.number().isReal() || mean.isInfinity()) {
+            runtimeFailure = {referenceName() + " needs a finite real mean"};
+            return 0;
+        }
+        if (!point.isVector()) return probabilityAt(result, point, mean.number(), scale.number(), eo, tail);
+        if (point.size() > 4096) {
+            runtimeFailure = {referenceName() + " accepts up to 4,096 values", QALC_STATUS_SIZE_LIMIT};
+            return 0;
+        }
+        result.clearVector();
+        for (size_t i = 0; i < point.size(); ++i) {
+            MathStructure value;
+            if (c->aborted() || !probabilityAt(value, point[i], mean.number(), scale.number(), eo, nullptr)) return 0;
+            result.addChild(value);
+        }
+        return 1;
+    }
+
+private:
+    int probabilityAt(MathStructure &result, const MathStructure &point, const Number &mean, const Number &scale,
+                      const EvaluationOptions &eo, NormalTail *tail) const {
+        if (!point.isNumber()) return 0;
+        if (!point.isInfinity() && !point.number().isReal()) {
+            runtimeFailure = {referenceName() + " needs a real value"};
+            return 0;
+        }
+        if (point.isInfinity()) {
+            result.set(point.number().isPositive() != survival ? 1 : 0);
+            return 1;
+        }
+        Number z(point.number());
+        if (!z.subtract(mean)) return 0;
+        if (z.isZero()) {
+            Number half(1, 2);
+            half.setApproximate(z.isApproximate());
+            result.set(half);
+            return 1;
+        }
+        if (eo.approximation == APPROXIMATION_EXACT || !z.divide(scale)) return 0;
+        const bool upper = z.isPositive();
+        const bool sided = upper || z.isNegative();
+        if (!sided) {
+            // erfc is monotone, including for a standard score interval spanning zero.
+            if (!survival) z.negate();
+        } else z.abs();
+        Number rootTwo(2);
+        if (!rootTwo.sqrt() || !z.divide(rootTwo) || !z.erfc() || !z.divide(2)) {
+            runtimeFailure = {referenceName() + " exceeds the normal tail calculation range", QALC_STATUS_SIZE_LIMIT};
+            return 0;
+        }
+        if (tail && sided && z.isPositive() && z.isLessThan(Number(1, 2)))
+            *tail = NormalTail{z, upper};
+        if (sided && upper != survival) {
+            z.negate();
+            if (!z.add(1)) return 0;
+        }
+        z.setApproximate(true);
+        result.set(z);
+        return 1;
+    }
+};
+
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, algebra };
@@ -2271,7 +2380,11 @@ public:
     }
 };
 
-static void registerMathFunctions(Calculator *c) { MathCommand::install(c); }
+static void registerMathFunctions(Calculator *c) {
+    MathCommand::install(c);
+    c->addFunction(new NormalProbability(false));
+    c->addFunction(new NormalProbability(true));
+}
 
 static bool resolveNestedPrimality(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo, bool top = true) {
     if (!session.running() || !runtimeFailure.message.empty()) return false;
@@ -2429,8 +2542,9 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
 
 static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo, bool checkZeroDenominator = false) {
     for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo, checkZeroDenominator)) return true;
-    if (checkZeroDenominator && m.isDivision() && m.size() == 2 && evaluated(m[1], eo).isZero())
-        return true;
+    if (checkZeroDenominator &&
+        ((m.isDivision() && m.size() == 2 && evaluated(m[1], eo).isZero()) ||
+         (m.isInverse() && m.size() == 1 && evaluated(m[0], eo).isZero()))) return true;
     if (checkZeroDenominator && (isCall(m, FUNCTION_ID_MOD) || isCall(m, FUNCTION_ID_REM))
         && m.size() == 2 && evaluated(m[1], eo).isZero()) return true;
     if (m.isPower() && m.size() == 2) {
@@ -3381,6 +3495,268 @@ static DomainFailure domainFailure(const MathStructure &m, Calculator *c, const 
     return {};
 }
 
+// Only outward-rounded operations on known inputs enter the enclosure. Rounded
+// qalc results are not bounds, and unsupported structures stay undecidable.
+class ComparisonEnclosure {
+    static constexpr slong precision = 167;  // 50 decimal digits
+    Calculator *calculator;
+    bool authored;
+    unsigned remaining = 128;
+
+    struct Ball {
+        arb_t value;
+        Ball() { arb_init(value); }
+        ~Ball() { arb_clear(value); }
+    };
+
+    static bool withinBudget(const arb_t value) {
+        Ball limit, magnitude;
+        arb_abs(magnitude.value, value);
+        arb_set_ui(limit.value, 4096);
+        return arb_le(magnitude.value, limit.value);
+    }
+
+    bool read(const MathStructure &m, arb_t out, unsigned depth = 0) {
+        if (!remaining || depth >= 24 || calculator->aborted()) return false;
+        --remaining;
+        if (authored && m.isNumber() && m.number().isReal() && m.number().isInterval()) {
+            arb_set_interval_mpfr(out, m.number().internalLowerFloat(), m.number().internalUpperFloat(), precision);
+            return arb_is_finite(out);
+        }
+        if (m.isNumber() && m.number().isRational() && m.number().isReal() && !m.isApproximate() &&
+            !oversizedExact(m, 4096)) {
+            fmpq_t fraction;
+            fmpq_init(fraction);
+            fmpq_set_mpq(fraction, m.number().internalRational());
+            arb_set_fmpq(out, fraction, precision);
+            fmpq_clear(fraction);
+            return true;
+        }
+        if (m.isVariable() && m.variable()->id() == VARIABLE_ID_PI) {
+            arb_const_pi(out, precision);
+            return true;
+        }
+        if (m.isVariable() && m.variable()->id() == VARIABLE_ID_E) {
+            arb_const_e(out, precision);
+            return true;
+        }
+        if (m.size() == 0) return false;
+        const int function = m.isFunction() ? m.function()->id() : 0;
+        if (isForwardTrig(function) && m.size() == 1) {
+            MathStructure magnitude;
+            const auto angle = angleQuantity(calculator, m[0], &magnitude);
+            if (angle && *angle != AngleNotation::radians && *angle != AngleNotation::degrees &&
+                *angle != AngleNotation::turns && *angle != AngleNotation::gradians) return false;
+            if (!read(angle ? magnitude : m[0], out, depth + 1)) return false;
+            if (angle && *angle != AngleNotation::radians) {
+                Ball pi;
+                arb_const_pi(pi.value, precision);
+                arb_mul(out, out, pi.value, precision);
+                switch (*angle) {
+                    case AngleNotation::degrees: arb_div_ui(out, out, 180, precision); break;
+                    case AngleNotation::turns: arb_mul_2exp_si(out, out, 1); break;
+                    case AngleNotation::gradians: arb_div_ui(out, out, 200, precision); break;
+                    default: return false;
+                }
+            }
+            if (!withinBudget(out)) return false;
+            if (function == FUNCTION_ID_SIN) arb_sin(out, out, precision);
+            else if (function == FUNCTION_ID_COS) arb_cos(out, out, precision);
+            else if (function == FUNCTION_ID_TAN) arb_tan(out, out, precision);
+            else return false;
+            return arb_is_finite(out);
+        }
+        if (!read(m[0], out, depth + 1)) return false;
+        if (m.isAddition() || m.isMultiplication()) {
+            Ball part;
+            for (size_t i = 1; i < m.size(); ++i) {
+                if (!read(m[i], part.value, depth + 1)) return false;
+                if (m.isAddition()) arb_add(out, out, part.value, precision);
+                else arb_mul(out, out, part.value, precision);
+            }
+        } else if (function == FUNCTION_ID_INTERVAL && authored &&
+                   (m.size() == 2 || (m.size() == 3 && m[2].isZero() && !m[2].isApproximate()))) {
+            Ball second;
+            if (!read(m[1], second.value, depth + 1)) return false;
+            arb_union(out, out, second.value, precision);
+        } else if (m.size() == 2 && (m.isDivision() || m.isPower() || function == FUNCTION_ID_LOGN)) {
+            Ball second;
+            if (!read(m[1], second.value, depth + 1)) return false;
+            if (m.isDivision()) arb_div(out, out, second.value, precision);
+            else if (m.isPower()) {
+                // Avoid argument reduction and exponent work on huge inputs.
+                if (!withinBudget(second.value)) return false;
+                arb_pow(out, out, second.value, precision);
+            } else {
+                arb_log(out, out, precision);
+                arb_log(second.value, second.value, precision);
+                arb_div(out, out, second.value, precision);
+            }
+        } else if (m.size() == 1) {
+            if (m.isNegate()) arb_neg(out, out);
+            else if (m.isInverse()) arb_inv(out, out, precision);
+            else if (function == FUNCTION_ID_SQRT) arb_sqrt(out, out, precision);
+            else if (function == FUNCTION_ID_LOG) arb_log(out, out, precision);
+            else if (function == FUNCTION_ID_EXP) {
+                if (!withinBudget(out)) return false;
+                arb_exp(out, out, precision);
+            } else return false;
+        } else return false;
+        return arb_is_finite(out);
+    }
+
+public:
+    explicit ComparisonEnclosure(Calculator *c, bool authored = true) : calculator(c), authored(authored) {}
+
+    bool encloses(const MathStructure &expression) {
+        Ball ball;
+        return read(expression, ball.value);
+    }
+
+    std::optional<bool> prove(const MathStructure &lhs, const MathStructure &rhs, ComparisonType relation) {
+        Ball difference, other;
+        if (!read(lhs, difference.value) || !read(rhs, other.value)) return {};
+        arb_sub(difference.value, difference.value, other.value, precision);
+        const auto nonzero = !arb_contains_zero(difference.value);
+        switch (relation) {
+            case COMPARISON_EQUALS:
+            case COMPARISON_NOT_EQUALS:
+                if (nonzero || arb_is_zero(difference.value))
+                    return nonzero == (relation == COMPARISON_NOT_EQUALS);
+                break;
+            case COMPARISON_LESS:
+                if (arb_is_negative(difference.value)) return true;
+                if (arb_is_nonnegative(difference.value)) return false;
+                break;
+            case COMPARISON_GREATER:
+                if (arb_is_positive(difference.value)) return true;
+                if (arb_is_nonpositive(difference.value)) return false;
+                break;
+            case COMPARISON_EQUALS_LESS:
+                if (arb_is_nonpositive(difference.value)) return true;
+                if (arb_is_positive(difference.value)) return false;
+                break;
+            case COMPARISON_EQUALS_GREATER:
+                if (arb_is_nonnegative(difference.value)) return true;
+                if (arb_is_negative(difference.value)) return false;
+                break;
+        }
+        return {};
+    }
+};
+
+struct ComparisonDecision {
+    std::optional<bool> value;
+    DomainFailure failure;
+};
+
+static DomainFailure comparisonOperandDomain(Calculator *c, const MathStructure &m, const EvaluationOptions &exact) {
+    if (c->aborted() || rewriteScopeBoundary(m)) return {};
+    for (size_t i = 0; i < m.size(); ++i) {
+        auto error = comparisonOperandDomain(c, m[i], exact);
+        if (!error.message.empty()) return error;
+    }
+    if (!m.isFunction() || m.containsUnknowns()) return {};
+    const auto id = m.function()->id();
+    if (id == FUNCTION_ID_TAN || id == FUNCTION_ID_ATAN2 || id == FUNCTION_ID_ZETA ||
+        id == FUNCTION_ID_GAMMA || id == FUNCTION_ID_FACTORIAL) {
+        const auto value = evaluated(m, exact);
+        const auto failure = domainFailure(value, c, exact, &m);
+        if (failure.status == QALC_STATUS_UNDEFINED) return failure;
+    }
+    if (dynamic_cast<const NormalProbability *>(m.function()) && m.size() == 3) {
+        const auto positive = ComparisonEnclosure(c).prove(m[2], MathStructure(0), COMPARISON_GREATER);
+        if (positive == false) return {m.function()->referenceName() + " needs σ > 0"};
+    }
+    return {};
+}
+
+static ComparisonDecision decideComparison(Calculator *c, const MathStructure &comparison, EvaluationOptions exact) {
+    if (c->aborted()) return {};
+    if (comparison.isLogicalNot() && comparison.size() == 1) {
+        auto decision = decideComparison(c, comparison[0], exact);
+        if (decision.value) decision.value = !*decision.value;
+        return decision;
+    }
+    if (comparison.isLogicalAnd() || comparison.isLogicalOr() || comparison.isLogicalXor()) {
+        const bool conjunction = comparison.isLogicalAnd(), disjunction = comparison.isLogicalOr();
+        bool result = conjunction, uncertain = false;
+        for (size_t i = 0; i < comparison.size(); ++i) {
+            const auto child = decideComparison(c, comparison[i], exact);
+            if (!child.failure.message.empty()) return child;
+            if (!child.value) uncertain = true;
+            else if (conjunction) result &= *child.value;
+            else if (disjunction) result |= *child.value;
+            else result ^= *child.value;
+        }
+        if (!uncertain || (conjunction && !result) || (disjunction && result)) return {result, {}};
+        return {};
+    }
+    if (comparison.isNumber() && !comparison.isApproximate() && (comparison.isZero() || comparison.isOne()))
+        return {comparison.isOne(), {}};
+    if (!comparison.isComparison() || comparison.size() != 2) return {};
+    exact.approximation = APPROXIMATION_EXACT;
+    exact.test_comparisons = -1;  // Disable libqalculate's internal numeric retry.
+    c->beginTemporaryStopMessages();
+    for (size_t i = 0; i < 2; ++i) {
+        auto failure = comparisonOperandDomain(c, comparison[i], exact);
+        if (!failure.message.empty()) {
+            c->endTemporaryStopMessages(false);
+            return {{}, failure};
+        }
+    }
+    const auto lhs = evaluated(comparison[0], exact);
+    const auto rhs = evaluated(comparison[1], exact);
+    std::vector<CalculatorMessage> diagnostics;
+    c->endTemporaryStopMessages(false, &diagnostics);
+    if (c->aborted() || !runtimeFailure.message.empty()) return {};
+    for (const auto *operand : {&lhs, &rhs}) {
+        if (operand->isUndefined()) return {{}, {"Undefined", QALC_STATUS_UNDEFINED}};
+        const auto failure = domainFailure(*operand, c, exact, nullptr);
+        if (failure.status == QALC_STATUS_UNDEFINED) return {{}, failure};
+    }
+    for (auto &diagnostic : diagnostics) {
+        if (diagnostic.message().rfind("Division by zero", 0) == 0)
+            return {{}, {"Undefined", QALC_STATUS_UNDEFINED}};
+        if (diagnostic.type() == MESSAGE_ERROR) return {{}, {diagnostic.message()}};
+    }
+    if (!lhs.isApproximate() && !rhs.isApproximate() && comparison[0].equals(comparison[1]) &&
+        lhs.containsType(STRUCT_FUNCTION)) {
+        // Reflexivity needs a defined point value. Entire trig/exp functions
+        // at a free symbol also denote the same value wherever substituted.
+        const auto &operand = comparison[0];
+        const auto *preserved = symbolicCall(operand);
+        const int id = preserved ? preserved->nativeID : operand.isFunction() ? operand.function()->id() : 0;
+        const bool entire = operand.size() == 1 && operand[0].containsUnknowns() &&
+            (operand[0].isSymbolic() || operand[0].isVariable()) &&
+            (id == FUNCTION_ID_SIN || id == FUNCTION_ID_COS || id == FUNCTION_ID_EXP);
+        if (entire || ComparisonEnclosure(c, false).encloses(operand)) {
+            const auto type = comparison.comparisonType();
+            return {type == COMPARISON_EQUALS || type == COMPARISON_EQUALS_LESS ||
+                    type == COMPARISON_EQUALS_GREATER, {}};
+        }
+    }
+    if (!lhs.isApproximate() && !rhs.isApproximate() &&
+        !lhs.containsType(STRUCT_FUNCTION) && !rhs.containsType(STRUCT_FUNCTION) &&
+        !comparison[0].containsFunction(c->getFunctionById(FUNCTION_ID_INTERVAL)) &&
+        !comparison[1].containsFunction(c->getFunctionById(FUNCTION_ID_INTERVAL))) {
+        MathStructure relation(comparison);
+        relation[0] = lhs;
+        relation[1] = rhs;
+        relation.childrenUpdated();
+        c->beginTemporaryStopMessages();
+        const auto result = evaluated(relation, exact);
+        const auto errors = c->endTemporaryStopMessages(static_cast<int *>(nullptr));
+        if (c->aborted() || !runtimeFailure.message.empty()) return {};
+        if (!errors && !result.isApproximate() && (result.isZero() || result.isOne()))
+            return {result.isOne(), {}};
+    }
+    auto proof = ComparisonEnclosure(c).prove(comparison[0], comparison[1], comparison.comparisonType());
+    if (!proof && !lhs.isApproximate() && !rhs.isApproximate())
+        proof = ComparisonEnclosure(c, false).prove(lhs, rhs, comparison.comparisonType());
+    return {proof, {}};
+}
+
 static double sample(const MathStructure &expression, const MathStructure &variable, double x, EvaluationOptions eo) {
     Number point;
     point.setFloat(x);
@@ -3755,7 +4131,7 @@ static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathS
         value.containsUnknowns() || value.isInfinity()) return false;
     const auto &name = parsed.function()->referenceName();
     for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "covar",
-                                  "corr", "percentile", "normcdf", "normdist", "norminv", "binomdist",
+                                  "corr", "percentile", "normcdf", "normsf", "normdist", "norminv", "binomdist",
                                   "poissondist", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
         if (name == statistic) return !value.isNumber() || !shortRational(value.number());
     }
@@ -3812,6 +4188,19 @@ static std::string roundForDisplay(Calculator *c, Number &number, int figures, i
     if (negative) mantissa.insert(0, "−");
     if (auto sign = mantissa.find("E-"); sign != std::string::npos) mantissa.replace(sign + 1, 1, "−");
     return mantissa;
+}
+
+static std::string normalTailText(Calculator *c, const NormalTail &tail, PrintOptions options) {
+    std::string label = tail.upper ? "upper tail" : "lower tail";
+    Number probability(tail.probability);
+    if (probability.isInterval() && probability.precision(1) < 4) {
+        mpfr_exp_t exponent;
+        char digits[5];
+        mpfr_get_str(digits, &exponent, 10, 3, probability.internalUpperFloat(), MPFR_RNDU);
+        return label + " ≤ " + digits[0] + "." + (digits + 1) + "E" + std::to_string(exponent - 1);
+    }
+    bool rounded = false;
+    return label + " ≈ " + roundForDisplay(c, probability, 3, 1, options, rounded);
 }
 
 static bool mixedEligible(const MathStructure &value) {
@@ -4691,6 +5080,9 @@ public:
             out << "solution " << value.solutionVariable << ' ';
         } else if (value.integerForm == IntegerForm::bezout) {
             out << "bezout " << value.bezoutOperands[0] << ' ' << value.bezoutOperands[1] << ' ';
+        } else if (value.normalTail) {
+            out << (value.normalTail->upper ? "normal-upper " : "normal-lower ");
+            if (!writeNumber(out, value.normalTail->probability)) return {};
         } else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
         else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
@@ -4718,11 +5110,17 @@ public:
                 if (!(in >> text) || text.size() > 1235 || !integerText(text)) return {};
         } else if (kind == "solution") {
             if (!(in >> value.solutionVariable) || !atom(value.solutionVariable)) return {};
+        } else if (kind == "normal-upper" || kind == "normal-lower") {
+            Number tail;
+            if (!readNumber(in, tail, false) || !tail.isPositive() || !tail.isLessThan(Number(1, 2))) return {};
+            value.normalTail = NormalTail{tail, kind == "normal-upper"};
         } else if (kind != "value") return {};
         if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
+        if (value.normalTail && (!exact.isNumber() || !exact.isApproximate() || !exact.number().isReal() ||
+            !exact.number().isGreaterThanOrEqualTo(0) || !exact.number().isLessThanOrEqualTo(1))) return {};
         if (value.integerForm == IntegerForm::bezout || value.integerForm == IntegerForm::congruence ||
             value.integerForm == IntegerForm::list) {
             if (!exact.isVector() || exact.size() == 0) return {};
@@ -5529,6 +5927,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool boolean = false, changed = false, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
+    std::optional<NormalTail> normalTail;
     TemperatureSyntax temperatures(c, request);
     std::optional<Temperature> temperatureResult;
     const bool thermalSource = !formatOnly && (hasUnit(parsed) || !request.bindings.empty()) && temperatures.hasReading(parsed);
@@ -5578,6 +5977,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         solve_variable = request.formatted->solutionVariable;
         boolean = request.formatted->boolean;
         integerForm = request.formatted->integerForm;
+        normalTail = request.formatted->normalTail;
         c->endTemporaryStopMessages(false);
     } else {
     // Source evaluation. Retained values enter directly at the display stage below.
@@ -5722,6 +6122,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
+    if (compare && evidence) evidence->kind = "boolean";
     if (undefined) return fail("Undefined", QALC_STATUS_UNDEFINED);
     if (zero_modulus) return fail("Can't take mod 0", QALC_STATUS_UNDEFINED);
     if (oversized_fib) return fail("Fibonacci index too large for exact evaluation", QALC_STATUS_SIZE_LIMIT);
@@ -5736,7 +6137,16 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const std::string name = parsed.isFunction() ? parsed.function()->referenceName() : "";
     const std::string divisor = parsed.size() != 1 ? "" : isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" :
         isCall(parsed, FUNCTION_ID_DIVISORS) ? "divisors" : name;
-    if (preserveSymbolic) {
+    if (compare) {
+        const auto decision = decideComparison(c, prepared, eo);
+        if (c->aborted() || !runtimeFailure.message.empty()) return nullptr;
+        if (!decision.failure.message.empty()) return fail(decision.failure.message, decision.failure.status);
+        if (!decision.value || request.approximateInput)
+            return fail("Can't decide: too close to call at 50 digits", QALC_STATUS_UNDECIDABLE);
+        result.set(*decision.value ? 1 : 0);
+        boolean = true;
+        integerForm = IntegerForm::boolean;
+    } else if (preserveSymbolic) {
         result = prepared;
     } else if (divisor == "phi" || divisor == "dsum" || divisor == "dcount" || divisor == "divisors") {
         const auto argument = evaluated(prepared[0], eo);
@@ -5750,6 +6160,16 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         argument.isZero() ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR);
         }
         if (operation == DivisorOperation::list) integerForm = IntegerForm::list;
+    } else if ((name == "normcdf" || name == "normsf") && prepared.size() >= 1 && units.empty()) {
+        auto *normal = static_cast<const NormalProbability *>(prepared.function());
+        NormalTail tail{Number(0), false};
+        auto numeric = eo;
+        numeric.approximation = APPROXIMATION_TRY_EXACT;
+        if (!normal->probability(result, prepared, numeric, &tail)) {
+            if (c->aborted() || !runtimeFailure.message.empty()) return nullptr;
+            return fail(name + " needs real numbers and a positive scale");
+        }
+        if (tail.probability.isPositive()) normalTail = std::move(tail);
     } else if (integral_context.active) {
         auto remaining = [&] {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -5802,7 +6222,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     }
     const MathStructure *typed_unit = nullptr;
-    if (to.empty() && !result.isAddition() && from.find('%') == std::string::npos && from.find(" per ") == std::string::npos &&
+    if (!boolean && to.empty() && !result.isAddition() && from.find('%') == std::string::npos && from.find(" per ") == std::string::npos &&
         hasUnit(parsed) && sharedUnit(parsed, typed_unit) && typed_unit) {
         eo.keep_prefixes = true;
         eo.auto_post_conversion = POST_CONVERSION_NONE;
@@ -6169,11 +6589,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             form = 1;
             evidence->significantFigures = 6;
         }
-    }
-    if (compare) {
-        if (!result.isZero() && !result.isOne())
-            return fail("Can't decide this comparison", QALC_STATUS_UNSUPPORTED);
-        boolean = true;
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
@@ -6790,8 +7205,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (tree && !json.empty()) *tree = strdup(json.c_str());
     if (value && !formatOnly && error.empty() && !answer.empty())
         *value = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean,
-                              false, integerForm, std::move(bezoutOperands)};
+                              false, integerForm, std::move(bezoutOperands), normalTail};
     if (evidence) {
+        if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
         if (error == "tan is undefined at this angle" || error == "Log base cannot be zero or one" ||
@@ -7056,6 +7472,10 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     json += evidence.authoredUncertainty ? ",\"authoredUncertainty\":true" : ",\"authoredUncertainty\":false";
     json += evidence.roundDecimal ? ",\"roundDecimal\":true" : ",\"roundDecimal\":false";
     json += evidence.roundedToZero ? ",\"roundedToZero\":true" : ",\"roundedToZero\":false";
+    if (!evidence.normalTail.empty()) {
+        json += ",\"normalTail\":";
+        quote(json, evidence.normalTail);
+    }
     json += ",\"offers\":{";
     auto offer = [&](const char *name, bool available) {
         quote(json, name);

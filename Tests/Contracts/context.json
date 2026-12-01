@@ -123,10 +123,10 @@
       "intent": "compare",
       "kind": "boolean",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "boolean",
       "rowForms": [
-        "exact",
-        "latex"
+        "boolean",
+        "number"
       ],
       "answer": "true",
       "copy": "true",

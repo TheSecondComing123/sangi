@@ -429,3 +429,5 @@ simplify(sin(x)^2+cos(x)^2)	exact	1
 1/(1+sqrt(2))	exact	√(2) − 1
 sin(pi/12)	exact	(√(6) − √(2)) ∕ 4
 cos(15 deg)	exact	(√(6) + √(2)) ∕ 4
+3 < 5	exact	true
+normsf(10, 0, 1)	exact	7.6198530E−24

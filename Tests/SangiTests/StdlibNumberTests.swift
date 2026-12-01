@@ -14,7 +14,7 @@ import Testing
         ("0.1*pi", .exact, .notationExact),
         ("0.3*euler", .exact, .notationExact),
         ("2^100", .exact, .canonical),
-        ("0.1+0.2=0.3", .exact, .canonical),
+        ("0.1+0.2=0.3", .boolean, .canonical),
         ("x+0.5", .exact, .canonical),
     ]
     for (source, form, rule) in cases {

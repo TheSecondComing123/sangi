@@ -69,6 +69,18 @@ struct Answer: Sendable {
         return request
     }
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
+    var isUndefinedComparison: Bool { intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED }
+    var isUndecidable: Bool { nativeStatus == QALC_STATUS_UNDECIDABLE }
+
+    func normalEndpointNote(for shown: Answer, form: FormID) -> String? {
+        guard let tail = native?.normalTail else { return nil }
+        let endpoint = if form == .percent {
+            shown.text.wholeMatch(of: /(?:0|100)(?:\.0+)?%/) != nil
+        } else {
+            shown.text.wholeMatch(of: /(?:0|1)(?:\.0+)?(?:[Ee][+−-]?0+)?/) != nil
+        }
+        return endpoint ? Resolver.displayExponents(tail) : nil
+    }
     var visibleConditions: [Condition] { conditions.filter(\.vanished) }
     var conditionText: String? {
         let visible = visibleConditions
@@ -126,6 +138,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let kind: ResultKind
     let retainedFidelity: Fidelity
     let displayFidelity: Fidelity
+    let normalTail: String?
     let coverage: Coverage.Kind?
     let searchLower: String?
     let searchUpper: String?
@@ -698,7 +711,8 @@ final class Engine: Sendable {
                         }
                         node = .plot(curves)
                     }
-                    let answerText = text.map { restoreSymbols(String(cString: $0)) } ?? ""
+                    let undefinedComparison = intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED
+                    let answerText = undefinedComparison ? "undefined" : text.map { restoreSymbols(String(cString: $0)) } ?? ""
                     let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
                         flagsDecoded.algebraForm
                     } else {
@@ -722,7 +736,7 @@ final class Engine: Sendable {
                     }
                     continuation.resume(returning: Answer(text: answerText,
                                                           approximate: flagsDecoded.approximate, isInteger: flagsDecoded.integer,
-                                                          isError: isError, stopped: stopped,
+                                                          isError: isError && !undefinedComparison, stopped: stopped,
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: authored, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),

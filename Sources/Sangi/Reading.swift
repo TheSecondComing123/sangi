@@ -959,7 +959,7 @@ struct Reading: Equatable {
             applyPrecision(precisionTarget, phrase: participle, clause: body.endIndex..<participle.endIndex)
         } else if let participle, let target = Words.target(participle) {
             apply(target, clause: body.endIndex..<participle.endIndex)
-        } else if cuts.isEmpty, !finalWord.isEmpty,
+        } else if cuts.isEmpty, !finalWord.isEmpty, body.wholeMatch(of: Words.primalityQuestion) == nil,
                   let suffix = body.suffix(64).firstMatch(of: /[\p{L}\p{Nd})\]](\s+)([\p{L}]+(?:\s+[\p{L}]+)*)$/),
                   let target = Words.target(suffix.2), !target.nativeUnit, Self.isTopLevelEnd(body),
                   valueKind(String(suffix.2)) == 0, !variables.contains(String(suffix.2)) {

@@ -1,0 +1,324 @@
+[
+  {
+    "id": "bool-true",
+    "source": "3<5",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "boolean",
+      "rowForms": [
+        "boolean",
+        "number"
+      ],
+      "answer": "true",
+      "copy": "true",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bool-false",
+    "source": "5<3",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "boolean",
+      "rowForms": [
+        "boolean",
+        "number"
+      ],
+      "answer": "false",
+      "copy": "false",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bool-decimal-eq",
+    "source": "0.1+0.2=0.3",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "boolean",
+      "rowForms": [
+        "boolean",
+        "number"
+      ],
+      "answer": "true",
+      "copy": "true",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bool-is-prime",
+    "source": "is 2^61-1 prime",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "boolean",
+      "rowForms": [
+        "boolean",
+        "number"
+      ],
+      "answer": "true",
+      "copy": "true",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bool-undefined",
+    "source": "0/0 = 0/0",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": "undefined",
+      "copy": "undefined",
+      "retainedFidelity": null,
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "undefined",
+        "request": "completed",
+        "coverage": null,
+        "code": "undefined",
+        "message": "Undefined",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "bool-undecidable",
+    "source": "interval(-1,1)>0",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": null,
+        "code": "undecidable-comparison",
+        "message": "Can't decide: too close to call at 50 digits",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "normcdf",
+    "source": "normcdf(0,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "fraction",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 ∕ 2",
+      "copy": "1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "normcdf-bad-sigma",
+    "source": "normcdf(1,0,-1)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "normcdf needs σ > 0",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "normcdf-zero-sigma",
+    "source": "normcdf(1,0,0)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "normcdf needs σ > 0",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "normcdf-tail",
+    "source": "normcdf(10,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ 1",
+      "copy": "≈ 1",
+      "retainedFidelity": "rounded",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "upper tail ≈ 7.62 × 10⁻²⁴",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "normsf",
+    "source": "normsf(10,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ 7.61985 × 10⁻²⁴",
+      "copy": "≈ 7.61985E−24",
+      "retainedFidelity": "rounded",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  }
+]

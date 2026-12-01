@@ -23,7 +23,7 @@
   {"expect":{"clipboard":"x = 3"}},
   {"key":"cmd-a"},
   {"paste":"x==2"},
-  {"expect":{"answer":"true","form":"Exact","status":null,"variables":["x = 2"]}},
+  {"expect":{"answer":"true","form":"true/false","forms":["true/false","Number"],"status":null,"variables":["x = 2"]}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"true"}},
   {"resetScope":true},

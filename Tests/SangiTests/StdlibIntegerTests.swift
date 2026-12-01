@@ -179,3 +179,54 @@ import Testing
     #expect(await resolver.evaluate(EvaluationInput("divisors(-1)")).view?.text == "[1]")
     #expect(await resolver.evaluate(EvaluationInput("nPr(10^9,0)")).view?.text == "1")
 }
+
+@Test func unprovedComparisonHasNoAnswer() async {
+    let resolver = Resolver()
+    for source in ["interval(-1,1)>0", "interval(-1,1)==0", "≈ 1 == 1",
+                   "pi == 3.14159265358979323846264338327950288419716939937510"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.metadata.kind == .boolean)
+        #expect(result.view == nil && result.value == nil && result.rowForms.isEmpty)
+        #expect(result.status.validity == .valid && result.status.request == .completed)
+        #expect(result.status.info?.code == "undecidable-comparison")
+        #expect(result.status.info?.message == "Can't decide: too close to call at 50 digits")
+    }
+}
+
+@Test func bitAndBooleanKindsNeverConflate() async {
+    let resolver = Resolver()
+    for source in ["3<5", "0.1+0.2=0.3", "is 2^61-1 prime", "is 2^61-1 prime?",
+                   "sqrt(2) < 1.42", "sin(1) < 0.85", "interval(1,2)>0",
+                   "1<2<3", "1<2 && 3<4", "sin(1)==sin(1)", "sin(x)==sin(x)", "ln(2)==ln(2)"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.metadata.kind == .boolean && result.view?.text == "true", Comment(rawValue: source))
+        #expect(result.rowForms == [.boolean, .number])
+        let number = await resolver.view(FormRequest(.number), of: result)
+        #expect(number.view?.copyText == "1" && number.value === result.value)
+    }
+    for source in ["0 & 1", "0 | 1", "xor(3,2)", "1<<0"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.metadata.kind == .integer && result.rowForms == [.exact, .hex, .binary, .factored],
+                Comment(rawValue: source))
+    }
+}
+
+@Test func invalidOperandsBeatReflexiveEquality() async {
+    let resolver = Resolver()
+    for operand in ["0/0", "1/0", "mod(1,0)", "tan(pi/2)", "1+tan(pi/2)", "0*atan2(0,0)", "5 m + 3 kg"] {
+        let source = "(\(operand)) == (\(operand))"
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.validity == .undefined, Comment(rawValue: source))
+        #expect(result.view?.text == "undefined" && result.value == nil && result.rowForms.isEmpty)
+    }
+}
+
+@Test func certifiedComparisonRespectsAngleSettings() async {
+    let resolver = Resolver()
+    var degrees = MathOptions()
+    degrees.degrees = true
+    for (source, expected) in [("sin(1) < 0.02", "true"), ("sin(1 rad) < 0.02", "false")] {
+        let result = await resolver.evaluate(EvaluationInput(source, math: degrees))
+        #expect(result.view?.text == expected, Comment(rawValue: source))
+    }
+}

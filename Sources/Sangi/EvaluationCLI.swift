@@ -164,8 +164,8 @@ enum EvaluationCLI {
             "namedForms": (resolution?.namedForms ?? []).map(\.rawValue),
             "answer": nullable(view?.text), "copy": nullable(view?.copyText),
             "slot": nullable(resolution?.slot),
-            "retainedFidelity": nullable(status.validity == .valid && status.request == .completed
-                ? metadata?.retainedFidelity.rawValue : nil),
+            "retainedFidelity": nullable(status.validity == .valid && status.request == .completed &&
+                status.info?.code != "undecidable-comparison" ? metadata?.retainedFidelity.rawValue : nil),
             "displayFidelity": nullable(view?.displayFidelity.rawValue),
             "conditions": conditions((metadata?.conditions ?? []).map { condition in
                 var condition = condition

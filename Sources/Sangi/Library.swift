@@ -96,6 +96,7 @@ struct LibraryEntry: Sendable {
         .init("stdev values", "sample standard deviation", "stdev(1, 2, 3)"),
         .init("pstdev values", "population standard deviation", "pstdev(1, 2, 3)"),
         .init("normcdf x mean sd", "normal cumulative probability", "normcdf(0, 0, 1)"),
+        .init("normsf x mean sd", "normal upper tail, 1 − cdf", "normsf(10, 0, 1)"),
         .init("hex digits", "read hexadecimal digits", "hex(FF)"),
         .init("bin digits", "read binary digits", "bin(1011)"),
         .init("oct digits", "read octal digits", "oct(377)"),

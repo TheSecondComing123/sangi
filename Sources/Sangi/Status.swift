@@ -44,7 +44,9 @@ enum Status: Equatable {
         }
         if message.hasPrefix("Every "), message.hasSuffix(" is a solution") { return .warning(AttributedString(message)) }
         if !isError, message == "Integral assumed real" || message.hasPrefix("No unknown variable/symbol") { return nil }
-        if message.contains("arguments in function normcdf()") { return .error(markdown("`normcdf` needs a value, mean, and standard deviation")) }
+        if let normal = message.firstMatch(of: /^(normcdf|normsf) needs (.+)$/) {
+            return .error(markdown("`\(normal.1)` needs \(normal.2)"))
+        }
         if message.hasPrefix("Division by zero") { return .error(AttributedString("Division by zero")) }
         if let (kind, source, target) = InputDiagnostic.conversionIssue(message, in: input) {
             let text = switch kind {

@@ -1075,26 +1075,34 @@ final class BarModel {
 
     private var precisionSpeech: String? {
         guard let speech = displayedPrecision?.precisionSpeech else { return nil }
-        let rounded = lastGood?.answer.native?.roundedToZero == true ? speech + ", rounded to zero" : speech
+        let rounded = resolution?.view?.normalTailNote == nil && lastGood?.answer.native?.roundedToZero == true
+            ? speech + ", rounded to zero" : speech
         guard slotCondition == nil, let baseNote else { return rounded }
-        return rounded + ", " + Self.speakNote(baseNote)
+        return rounded + ", " + (spokenNormalTail ?? Self.speakNote(baseNote))
     }
 
     /// The existing form note, also used independently of the right slot.
     var note: String? {
         guard let label = displayedPrecision?.precisionLabel else { return baseNote }
-        let zero = lastGood?.answer.native?.roundedToZero == true ? "rounded to zero" : nil
+        let zero = resolution?.view?.normalTailNote == nil && lastGood?.answer.native?.roundedToZero == true
+            ? "rounded to zero" : nil
         return [baseNote, label, zero].compactMap { $0 }.joined(separator: "  ·  ")
     }
 
     private var baseNote: String? {
+        let tail = resolution?.view?.normalTailNote
         if case let .assign(name, _)? = exact?.intent, presentedInput == input {
             let assignment = "↩ sets \(name)"
-            if let note = exact?.note, note.hasPrefix("Read as ") { return note + "  ·  " + assignment }
-            return assignment
+            let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") ? $0 : nil }
+            return [tail ?? reading, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if answerTooLarge != nil { return nil }
-        if shownForm == .code { return shownLanguage.map { "in \($0.rawValue)" } }
+        if shownForm == .code {
+            let language = shownLanguage.map { "in \($0.rawValue)" }
+            let notes = [language, tail].compactMap { $0 }
+            return notes.isEmpty ? nil : notes.joined(separator: "  ·  ")
+        }
+        if let tail { return tail }
         if exact?.isPolynomial == true { return lastGood?.answer.conditionText }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
             return MathView.grouped(lastGood?.answer.note ?? note)
@@ -1132,15 +1140,25 @@ final class BarModel {
 
     private var spokenSlotCondition: String? {
         guard let visible = slotCondition else {
-            return precisionSpeech == nil && baseNote?.hasPrefix("Read as ") == true ? baseNote : nil
+            guard precisionSpeech == nil else { return nil }
+            return spokenNormalTail ?? (baseNote?.hasPrefix("Read as ") == true ? baseNote : nil)
         }
         let spoken = visible == "Original denominators must be nonzero"
             ? visible : visibleConditions.map(\.spoken).joined(separator: ", ")
         if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), without \(spoken)" }
         if let baseNote, baseNote != visible {
-            return spoken + ", " + Self.speakNote(baseNote)
+            return spoken + ", " + (spokenNormalTail ?? Self.speakNote(baseNote))
         }
         return spoken
+    }
+
+    private var spokenNormalTail: String? {
+        guard let displayed = resolution?.view?.normalTailNote, let tail = exact?.native?.normalTail,
+              let relation = tail.firstMatch(of: #/ (≈|≤) /#) else { return nil }
+        let sign = relation.1 == "≈" ? " approximately " : " at most "
+        let speech = tail[..<relation.range.lowerBound] + sign
+            + MathNode.number(String(tail[relation.range.upperBound...])).spoken
+        return baseNote.map { Self.speakNote($0.replacingOccurrences(of: displayed, with: speech)) } ?? speech
     }
 
     private static func speakNote(_ note: String) -> String {
@@ -1376,7 +1394,8 @@ final class BarModel {
                 restoreDraftPlot(for: expression)
                 return await say(nil)
             }
-            if exact.native?.kind == .congruence, exact.native?.coverage == .provedEmpty, let message = exact.message {
+            if (exact.isUndecidable || (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
+               let message = exact.message {
                 submitWhenEvaluated = false
                 clear()
                 lastGood = nil
@@ -1384,7 +1403,8 @@ final class BarModel {
                 progress.cancel()
                 return await say(.info(AttributedString(message)))
             }
-            var next = exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
+            var next = exact.isUndefinedComparison ? nil
+                : exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
             var diagnostic = exact.diagnostic
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
                 diagnostic = annotation.diagnostic(in: typed)
@@ -1459,11 +1479,11 @@ final class BarModel {
                 exact.precision ?? (restoredFullLine || expression == presentedInput ? pasted?.payload.precision : nil)
             } else { nil }
             let setting = precision.flatMap { Resolver.acceptsPrecision(exact) ? $0 : nil }
-            if precision != nil, setting == nil {
+            if precision != nil, setting == nil, !exact.isUndefinedComparison {
                 selected = defaultSelection.form
                 next = .warning(AttributedString("Precision needs a finite real number or quantity"))
             }
-            if next == nil, let written = exact.writtenForm,
+            if next == nil, !exact.isUndefinedComparison, let written = exact.writtenForm,
                written != .decimal, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
                 next = .warning(AttributedString(Resolver.unavailable(written, source: exact, language: language)))
             }
