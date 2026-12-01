@@ -187,7 +187,8 @@ struct BarView: View {
         Group {
             if shown.plot != nil { EmptyView() }
             else if let summary = shown.summary { Text(summary).font(.system(size: bodySize)).e2eGlyph(summary) }
-            else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale, baselineLayout: inline) }
+            else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale, baselineLayout: inline,
+                                                           leadingFraction: shown.form.isPolynomial && !inline) }
             else { Text(shown.answer).font(answerFont(shown)).e2eGlyph(shown.answer) }
         }
         .foregroundStyle(Theme.ink)
@@ -788,8 +789,8 @@ struct BarView: View {
 
     /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
     private func formsLine(_ shown: BarModel.Shown) -> some View {
-        HStack(spacing: Theme.rowGap) {
-            HStack(spacing: 0) {
+        let polynomial = shown.forms.contains(where: \.isPolynomial)
+        let segments = HStack(spacing: 0) {
                 ForEach(shown.forms, id: \.self) { form in
                     let on = form == shown.form
                     Button { model.select(form) } label: {
@@ -807,24 +808,36 @@ struct BarView: View {
                     .disabled(model.held != nil)
                     .accessibilityHidden(model.held != nil)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .id(form)
                 }
             }
             .padding(2)
             .background(Theme.wash, in: .rect(cornerRadius: 8))
-            .padding(.leading, -12)
+            .padding(.leading, polynomial ? 0 : -12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Answer form")
+        return HStack(spacing: Theme.rowGap) {
+            if polynomial {
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) { segments.fixedSize(horizontal: true, vertical: false) }
+                        .scrollIndicators(.never)
+                        .onChange(of: shown.form, initial: true) { scroll.scrollTo(shown.form) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                segments
+            }
             Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if scale < 1.5 { formNote(shown.note) }
+            if scale < 1.5 && !polynomial { formNote(shown.note) }
         }
         .frame(minHeight: Theme.hit)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, Theme.barInset)
-        .padding(.bottom, scale < 1.5 || shown.note == nil ? Theme.rowInset : 4)
+        .padding(.bottom, (scale < 1.5 && !polynomial) || shown.note == nil ? Theme.rowInset : 4)
         .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
-            if scale >= 1.5, shown.note != nil {
+            if scale >= 1.5 || polynomial, shown.note != nil {
                 formNote(shown.note).padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
                     .padding(.bottom, Theme.rowInset)
             }

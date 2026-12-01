@@ -1,4 +1,5 @@
 #include "qalc.h"
+#include "Polynomial.hpp"
 #include <libqalculate/qalculate.h>
 #include <gmpxx.h>
 #include <flint/fmpz.h>
@@ -72,10 +73,13 @@ static Calculator *shared() {
 }
 
 struct FactorWork;
+struct PolynomialWork;
 
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
+    std::shared_ptr<const PolynomialWork> polynomial;
+    std::vector<std::string> restrictions;
 };
 
 struct QalcRequest {
@@ -415,6 +419,124 @@ public:
     }
 };
 
+using polynomial::Expression;
+using PolynomialForm = polynomial::Form;
+
+struct PolynomialWork {
+    std::vector<Expression> arguments;
+    PolynomialForm form;
+    std::shared_ptr<FlintJob<polynomial::Result>> job;
+};
+
+struct PolynomialSyntax {
+    Calculator *calculator;
+    const QalcRequest &request;
+    std::set<std::string> variables;
+    unsigned nodes = 0;
+    bool tooLarge = false;
+
+    std::optional<Expression> read(const MathStructure &m, unsigned depth = 0) {
+        if (++nodes > 512 || depth > 48) { tooLarge = true; return {}; }
+        if (m.isNumber() && m.number().isRational() && !m.isApproximate()) {
+            const auto &value = m.number().internalRational();
+            if (mpz_sizeinbase(mpq_numref(value), 2) > 512 || mpz_sizeinbase(mpq_denref(value), 2) > 512) {
+                tooLarge = true;
+                return {};
+            }
+            return Expression{'n', mpq_class(value).get_str(), {}};
+        }
+        if (m.isVariable() && m.variable()->isKnown()) {
+            for (const auto &[name, bound] : request.bindings) {
+                if (m.variable()->referenceName() != name) continue;
+                auto value = read(bound->exact, depth + 1);
+                if (!value || bound->restrictions.empty()) return value;
+                Expression result{'r', {}, {std::move(*value)}};
+                for (const auto &restriction : bound->restrictions) {
+                    ParseOptions symbols;
+                    symbols.units_enabled = false;
+                    symbols.variables_enabled = false;
+                    auto guard = read(calculator->parse(restriction, symbols), depth + 1);
+                    if (!guard) return {};
+                    result.children.push_back(std::move(*guard));
+                }
+                return result;
+            }
+            return {};
+        }
+        if (m.isVariable() || m.isSymbolic()) {
+            const std::string name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
+            if (name.size() != 1 || !((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')))
+                return {};
+            variables.insert(name);
+            if (variables.size() > 4) { tooLarge = true; return {}; }
+            return Expression{'v', name, {}};
+        }
+        if (m.isPower()) {
+            if (m.size() != 2) return {};
+            auto base = read(m[0], depth + 1);
+            if (!base) return {};
+            auto exponent = read(m[1], depth + 1);
+            if (!exponent) return {};
+            return Expression{'^', {}, {std::move(*base), std::move(*exponent)}};
+        }
+        if (m.isInverse() && m.size() == 1) {
+            auto base = read(m[0], depth + 1);
+            if (base) return Expression{'^', {}, {std::move(*base), {'n', "-1", {}}}};
+            return {};
+        }
+        char operation;
+        switch (m.type()) {
+            case STRUCT_ADDITION: operation = '+'; break;
+            case STRUCT_MULTIPLICATION: operation = '*'; break;
+            case STRUCT_DIVISION: operation = '/'; break;
+            case STRUCT_NEGATE: operation = '-'; break;
+            default: return {};
+        }
+        if (!m.size()) return {};
+        Expression result{operation, {}, {}};
+        for (size_t i = 0; i < m.size(); ++i) {
+            auto child = read(m[i], depth + 1);
+            if (!child) return {};
+            result.children.push_back(std::move(*child));
+        }
+        return result;
+    }
+};
+
+static bool unknownPolynomialWord(const MathStructure &m) {
+    if (m.isSymbolic() && m.symbol().size() > 1)
+        return m.symbol().find_first_not_of("xyz") != std::string::npos;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (unknownPolynomialWord(m[i])) return true;
+    return false;
+}
+
+static unsigned linearDegree(const Expression &e) {
+    if (e.operation == 'n') return 0;
+    if (e.operation == 'v') return 1;
+    if (e.operation != '+' && e.operation != '-' && e.operation != '*') return 2;
+    unsigned degree = 0;
+    for (const auto &child : e.children) {
+        const auto order = linearDegree(child);
+        degree = e.operation == '*' ? degree + order : std::max(degree, order);
+        if (degree > 1) return 2;
+    }
+    return degree;
+}
+
+static PolynomialForm polynomialCommand(const MathStructure &m) {
+    if (m.isFunction()) {
+        const auto &name = m.function()->referenceName();
+        for (auto [word, mode] : {std::pair{"together", PolynomialForm::combined}, {"cancel", PolynomialForm::combined},
+                                  {"apart", PolynomialForm::apart}, {"gcd", PolynomialForm::gcd},
+                                  {"lcm", PolynomialForm::lcm}, {"quotient", PolynomialForm::quotient},
+                                  {"remainder", PolynomialForm::remainder}, {"divrem", PolynomialForm::divrem},
+                                  {"zeros", PolynomialForm::zeros}})
+            if (name == word) return mode;
+    }
+    return PolynomialForm::automatic;
+}
+
 static bool flintPrime(mpz_srcptr n) {
     if (mpz_cmp_ui(n, 2) < 0) return false;
     const FlintInteger value(n);
@@ -691,7 +813,7 @@ static std::string divisorError(const MathStructure &argument, const std::string
 }
 
 class MathCommand final : public MathFunction {
-    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount };
+    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, algebra };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -715,9 +837,14 @@ public:
         c->addFunction(new MathCommand("null", nullspace, 1));
         c->addFunction(new MathCommand("eig", eigenvalues, 1));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
+        for (const char *name : {"together", "cancel", "apart", "zeros"})
+            c->addFunction(new MathCommand(name, algebra, 1));
+        for (const char *name : {"quotient", "remainder", "divrem"})
+            c->addFunction(new MathCommand(name, algebra, 2));
     }
 
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        if (operation == algebra) return 0;
         auto a = evaluated(args[0], eo);
         if (operation == eigenvalues && (a.isNumber() || (a.isVector() && a.size() == 1 && a[0].isNumber()))) {
             result = a;
@@ -1599,6 +1726,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     const bool plotting = form & 1024;
     const bool factor_field = form & 2048;
     std::string result_note, solve_variable;
+    int polynomialZeros = -1;
     double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
@@ -1673,6 +1801,132 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (tree) *tree = strdup(graph.c_str());
         *flags = 0;
         return strdup("Plot");
+    }
+    if (!request.formatted && to.empty() && !factor_field &&
+        (form == 0 || (form >= int(PolynomialForm::combined) && form <= int(PolynomialForm::division)))) {
+        const auto command = polynomialCommand(parsed);
+        const bool gcd = command == PolynomialForm::gcd || command == PolynomialForm::lcm;
+        const bool explicitCommand = command != PolynomialForm::automatic && !gcd;
+        const bool requested = form >= int(PolynomialForm::combined);
+        const bool boundAlgebra = std::any_of(request.bindings.begin(), request.bindings.end(), [](const auto &binding) {
+            return !binding.second->restrictions.empty() || binding.second->exact.containsUnknowns();
+        });
+        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra) {
+            if (explicitCommand || requested) {
+                auto symbols = eo.parse_options;
+                symbols.units_enabled = false;
+                parsed = c->parse(from, symbols);
+            }
+            PolynomialSyntax syntax{c, request};
+            std::vector<Expression> arguments;
+            bool valid = true;
+            if (command != PolynomialForm::automatic) {
+                const size_t minimum = gcd || (command >= PolynomialForm::quotient && command <= PolynomialForm::divrem) ? 2 : 1;
+                valid = parsed.size() >= minimum && (gcd || parsed.size() == minimum);
+                for (size_t i = 0; valid && i < parsed.size(); ++i) {
+                    if (auto arg = syntax.read(parsed[i])) arguments.push_back(std::move(*arg));
+                    else valid = false;
+                }
+            } else if (auto arg = syntax.read(parsed)) arguments.push_back(std::move(*arg));
+            else valid = false;
+            if (valid && symbolic(parsed)) {
+                auto strict = eo.parse_options;
+                strict.limit_implicit_multiplication = true;
+                if (explicitCommand || requested) strict.units_enabled = false;
+                if (unknownPolynomialWord(c->parse(from, strict))) valid = false;
+            }
+            if (valid && !requested && !factor && !expand && command == PolynomialForm::automatic &&
+                linearDegree(arguments.front()) <= 1) valid = false;
+            if (syntax.tooLarge && (requested || explicitCommand || parsed.containsUnknowns()) &&
+                !parsed.containsType(STRUCT_FUNCTION) && !hasUnit(parsed)) {
+                c->endTemporaryStopMessages(false);
+                return fail("Polynomial exceeds the exact algebra size limit");
+            }
+            if (!valid && (requested || explicitCommand || (gcd && parsed.containsUnknowns()))) {
+                c->endTemporaryStopMessages(false);
+                return fail(syntax.tooLarge ? "Polynomial exceeds the exact algebra size limit" :
+                            "Use polynomials with rational coefficients");
+            }
+            if (valid && (requested || explicitCommand || !syntax.variables.empty())) {
+                auto mode = command;
+                if (!gcd && command < PolynomialForm::quotient) {
+                    if (requested) mode = static_cast<PolynomialForm>(form);
+                    else if (factor) mode = PolynomialForm::factored;
+                    else if (expand) mode = PolynomialForm::expanded;
+                }
+                auto work = previous ? previous->polynomial : nullptr;
+                if (!work || work->arguments != arguments || work->form != mode) {
+                    std::vector<std::string> variables(syntax.variables.begin(), syntax.variables.end());
+                    auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode] {
+                        return polynomial::evaluate(arguments, variables, mode);
+                    });
+                    if (!job) {
+                        c->endTemporaryStopMessages(false);
+                        return fail("Number theory workers are busy");
+                    }
+                    work = std::make_shared<PolynomialWork>(PolynomialWork{std::move(arguments), mode, std::move(job)});
+                }
+                const auto answer = work->job->wait(c, request.deadline);
+                if (!answer) {
+                    c->endTemporaryStopMessages(false);
+                    if (value) *value = new QalcValue{parsed, nullptr, work};
+                    *flags = 8 | 256;
+                    return nullptr;
+                }
+                if (!answer->error.empty()) {
+                    c->endTemporaryStopMessages(false);
+                    return fail(answer->error);
+                }
+                auto emit = [&](const std::string &text, bool expressionResult) {
+                    auto parseOptions = eo.parse_options;
+                    parseOptions.preserve_format = true;
+                    parseOptions.units_enabled = false;
+                    parseOptions.variables_enabled = false;
+                    po.use_unicode_signs = true;
+                    po.short_multiplication = true;
+                    po.min_exp = EXP_NONE;
+                    MathStructure display = c->parse(text, parseOptions);
+                    auto output = expressionResult ? display.print(po) : text;
+                    if (expressionResult)
+                        output.erase(std::remove(output.begin(), output.end(), '\''), output.end());
+                    if (tree) {
+                        std::string json;
+                        if (expressionResult) write(json, display, po);
+                        else { json = "[\"x\","; quote(json, text); json += ']'; }
+                        *tree = strdup(json.c_str());
+                    }
+                    if (note && !answer->note.empty()) {
+                        std::string domain = answer->note.size() <= 180 ? answer->note :
+                            "Original denominators must be nonzero";
+                        for (size_t pos = 0; (pos = domain.find('-', pos)) != std::string::npos; pos += strlen("−"))
+                            domain.replace(pos, 1, "−");
+                        *note = strdup(domain.c_str());
+                    }
+                    if (value && expressionResult)
+                        *value = new QalcValue{c->parse(answer->value, parseOptions), nullptr, nullptr, answer->restrictions};
+                    *flags = 512 | (answer->forms << 10) |
+                        ((answer->form == PolynomialForm::automatic ? 0 : int(answer->form) - 8) << 15);
+                    c->endTemporaryStopMessages(false);
+                    return strdup(output.c_str());
+                };
+                if (!answer->rootVariable.empty()) {
+                    if (answer->value == "0") return emit("Every point in the domain is a zero", false);
+                    if (answer->realZeros == 0) return emit("No real zeros", false);
+                    polynomialZeros = answer->realZeros;
+                    eo.parse_options.units_enabled = false;
+                    eo.parse_options.variables_enabled = false;
+                    from = input = "solve((" + answer->value + ")=0," + answer->rootVariable + ")";
+                    parsed = c->parse(from, eo.parse_options);
+                    result_note = answer->note;
+                } else if (!answer->display.empty()) return emit(answer->display, true);
+            }
+        }
+    }
+    for (const char *name : {"together", "cancel", "apart", "zeros", "quotient", "remainder", "divrem"}) {
+        if (parsed.containsFunction(c->getActiveFunction(name))) {
+            c->endTemporaryStopMessages(false);
+            return fail(std::string("Use ") + name + " as a whole-line algebra command");
+        }
     }
     struct IntegralContext {
         Calculator *calculator;
@@ -1808,6 +2062,8 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         && parsed[0].comparisonType() == COMPARISON_EQUALS) {
         const auto &variable = parsed[1];
         solve_variable = variable.print(po);
+        if (polynomialZeros >= 0)
+            solve_variable.erase(std::remove(solve_variable.begin(), solve_variable.end(), '\''), solve_variable.end());
         c->beginTemporaryStopMessages();
         const auto comparison = evaluated(parsed[0], eo);
         c->endTemporaryStopMessages(false);
@@ -1930,13 +2186,23 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (result.isVector()) {
             for (size_t i = 0; i < result.size(); ++i) append(result[i]);
         } else append(result);
+        if (polynomialZeros >= 0 && roots.size() != static_cast<size_t>(polynomialZeros))
+            return fail("Couldn’t find all " + std::to_string(polynomialZeros) + " real zeros");
         if (roots.empty()) return fail(has_complex ? "Complex roots for " + solve_variable : "No real solution");
+        if (polynomialZeros >= 0) {
+            auto numericOptions = eo;
+            numericOptions.approximation = APPROXIMATION_APPROXIMATE;
+            std::stable_sort(roots.begin(), roots.end(), [&](const MathStructure &a, const MathStructure &b) {
+                const auto x = evaluated(a, numericOptions), y = evaluated(b, numericOptions);
+                return x.isNumber() && y.isNumber() && x.number().isLessThan(y.number());
+            });
+        }
         if (std::all_of(roots.begin(), roots.end(), [](const auto &root) { return root.isNumber() && root.number().isReal(); })) {
             std::sort(roots.begin(), roots.end(), [](const auto &a, const auto &b) { return a.number().isLessThan(b.number()); });
         }
         result.clearVector();
         for (const auto &root : roots) result.addChild(root);
-        if (numeric) result_note = std::to_string(roots.size()) + (roots.size() == 1 ? " real root in −" : " real roots in −")
+        if (numeric && polynomialZeros < 0) result_note = std::to_string(roots.size()) + (roots.size() == 1 ? " real root in −" : " real roots in −")
             + std::to_string(rootRange) + "…" + std::to_string(rootRange);
         c->clearMessages();
     }

@@ -20,7 +20,7 @@ struct LibraryEntry: Sendable {
     }
 
     static let entries: [Self] = [
-        .init("factor n", "prime factorization", "factor(360)"),
+        .init("factor n", "factor an integer or polynomial", "factor(360)"),
         .init("factorial n", "product of 1 to n", "factorial(5)"),
         .init("fib n", "Fibonacci number", "fib(12)"),
         .init("inv a m", "modular or matrix inverse", "inv(3, 7)", note: "is the modulus"),
@@ -101,6 +101,13 @@ struct LibraryEntry: Sendable {
         .init("null matrix", "a basis for the null space", "null([1, 2; 2, 4])"),
         .init("eig matrix", "numeric eigenvalues", "eig([1, 2; 3, 4])"),
         .init("plot", "graph one or more functions of x", "plot sin(x)/x, cos(x)"),
+        .init("together f", "combine a rational expression", "together(1/(x+1)+1/(x-1))"),
+        .init("cancel f", "reduce a fraction and show exclusions", "cancel((x^2-1)/(x-1))"),
+        .init("apart f", "split into partial fractions", "apart(1/(x^2-1))"),
+        .init("quotient f g", "polynomial division quotient", "quotient(x^2-1,x-1)"),
+        .init("remainder f g", "polynomial division remainder", "remainder(x^2+1,x-1)"),
+        .init("divrem f g", "returns [quotient, remainder]", "divrem(x^2+1,x-1)"),
+        .init("zeros f", "find the real zeros in the domain", "zeros(x^2-4)"),
     ]
 
     static let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.name.lowercased(), $0) })

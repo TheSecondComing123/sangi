@@ -64,6 +64,7 @@ struct Reading: Equatable {
 
     var expression: String
     var factor = false            // factor the whole line: 2³ · 3² · 5
+    var simplify = false
     var expand = false            // multiply the whole line out
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
     var codeLanguage: CodeLanguage?
@@ -484,7 +485,7 @@ struct Reading: Equatable {
     }
 
     private static var expressionVerb: Regex<Substring> {
-        /factor(?:s|ize|ise)?|expand|solve|simplify|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
+        /factor(?:s|ize|ise)?|expand|solve|simplify|together|cancel|apart|partial\s+fractions|zeros|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
     }
 
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
@@ -653,6 +654,13 @@ struct Reading: Equatable {
             if name.hasPrefix("factor") { factor = true }
             else if name == "expand" { expand = true }
             else if name == "solve" { solving = true }
+            else if name == "simplify" { simplify = true }
+            else if ["together", "cancel", "apart", "zeros"].contains(name) || name.hasPrefix("partial") {
+                s = (name.hasPrefix("partial") ? "apart" : name) + "(" + rest + ")"
+                solving = name == "zeros"
+                if name == "together" || name == "cancel" { form = form ?? (expand ? .expanded : .combined) }
+                if name == "apart" || name.hasPrefix("partial") { form = form ?? (expand ? .expanded : .partialFractions) }
+            }
         } else if let derivative = s.wholeMatch(of: Self.derivative), let operand = derivative.4 {
             let variable = derivative.2 ?? derivative.3 ?? "x"
             let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
@@ -877,6 +885,7 @@ struct Reading: Equatable {
         "dec": .decimal, "decimal": .decimal, "decimals": .decimal, "sci": .scientific, "scientific": .scientific,
         "latex": .latex, "tex": .latex, "code": .code, "python": .code,
         "exact": .exact, "fraction": .exact, "fractions": .exact, "frac": .exact,
+        "combined": .combined, "factored": .factored, "partial fractions": .partialFractions, "division": .division,
         "factors": nil, "factor": nil, "factorization": nil, "factorisation": nil, "primes": nil,
     ]
 

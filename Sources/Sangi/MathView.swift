@@ -9,6 +9,7 @@ struct MathView: View {
     var inlineFractions = false
     var inputLayout = false
     var baselineLayout = false
+    var leadingFraction = false
 
 
     var body: some View { render(node, size) }
@@ -304,7 +305,7 @@ struct MathView: View {
             ]))
         }
         let inner = max(s * Theme.fractionScale, Theme.hintSize)
-        return axisAligned(VStack(spacing: s * 0.08) {
+        return axisAligned(VStack(alignment: leadingFraction && node == .divide(a, b) ? .leading : .center, spacing: s * 0.08) {
             render(a, inner)
             Rectangle().frame(height: max(Theme.mathRule, s * 0.045))
             render(b, inner)

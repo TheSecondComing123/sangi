@@ -4,12 +4,15 @@ import Foundation
 /// The forms an answer can be shown and copied in. Raw values 0–5 are the engine's; LaTeX and Code are written here from the exact tree.
 enum AnswerForm: Int, CaseIterable {
     case exact, decimal, hex, binary, factors, scientific, latex, code, base
+    case combined, factored, expanded, partialFractions, division
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
-    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code", "Base"][rawValue] }
+    var title: String { ["Exact", "Decimal", "Hex", "Binary", "Factors", "Scientific", "LaTeX", "Code", "Base",
+                         "Combined", "Factored", "Expanded", "Partial fractions", "Division"][rawValue] }
     var isCode: Bool { self == .latex || self == .code }
+    var isPolynomial: Bool { rawValue >= Self.combined.rawValue }
 }
 
 extension MathNode {
@@ -200,8 +203,8 @@ extension MathNode {
 
     func code(_ language: CodeLanguage) -> String? { source(.code(language)) }
 
-    func exactCopy(_ style: ExactCopy, caretIsXOR: Bool = false) -> String? {
-        source(style == .unicode ? .unicode : caretIsXOR ? .plainPower : .plain)
+    func exactCopy(_ style: ExactCopy, caretIsXOR: Bool = false, quoteAlgebraSymbols: Bool = false) -> String? {
+        source(style == .unicode ? .unicode : caretIsXOR ? .plainPower : .plain, quoteAlgebraSymbols: quoteAlgebraSymbols)
     }
 
     private enum SourceStyle: Equatable {
@@ -244,13 +247,13 @@ extension MathNode {
         return "\(value) \\times 10^{\(exponent)}"
     }
 
-    private func source(_ style: SourceStyle) -> String? {
+    private func source(_ style: SourceStyle, quoteAlgebraSymbols: Bool = false) -> String? {
         func list(_ nodes: [MathNode], wrap: (MathNode) -> Bool = { _ in false }) -> [String]? {
             let parts = nodes.compactMap { operand($0, wrap: wrap($0)) }
             return parts.count == nodes.count ? parts : nil
         }
         func operand(_ node: MathNode, wrap: Bool) -> String? {
-            node.source(style).map { wrap ? "(\($0))" : $0 }
+            node.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols).map { wrap ? "(\($0))" : $0 }
         }
 
         switch self {
@@ -258,14 +261,14 @@ extension MathNode {
             let n = Self.plain(value).replacing(/\s*∕\s*/) { _ in "/" }
             if let fraction = n.wholeMatch(of: #/(-?)([0-9]+)/([0-9]+)/#) {
                 return MathNode.divide(.number(String(fraction.2)), .number(String(fraction.3)))
-                    .source(style).map { (fraction.1.isEmpty ? "" : style == .unicode ? "−" : "-") + $0 }
+                    .source(style, quoteAlgebraSymbols: quoteAlgebraSymbols).map { (fraction.1.isEmpty ? "" : style == .unicode ? "−" : "-") + $0 }
             }
             let unsigned = String(n.drop(while: { "+-".contains($0) }))
             if unsigned == "∞" || unsigned == "i" {
                 if style == .unicode { return value }
                 let negative = n.hasPrefix("-")
                 let node = MathNode.variable(unsigned)
-                return (negative ? MathNode.negate(node) : node).source(style)
+                return (negative ? MathNode.negate(node) : node).source(style, quoteAlgebraSymbols: quoteAlgebraSymbols)
             }
             guard style.isCode else { return style == .unicode ? value : n }
             if style == .code(.python), let scientific = Self.scientificParts(n), !scientific.0.contains("."),
@@ -291,6 +294,10 @@ extension MathNode {
             }
             return n
         case .variable(let v):
+            if quoteAlgebraSymbols, v.count == 1, let letter = v.first,
+               letter.isASCII && letter.isLetter, !["x", "y", "z"].contains(v) {
+                return "'\(v)'"
+            }
             switch style {
             case .plain, .plainPower: return ["π": "pi", "∞": "inf"][v] ?? v
             case .unicode: return v
@@ -314,7 +321,7 @@ extension MathNode {
             var result = ""
             for (index, factor) in factors.enumerated() {
                 if let unit = factor.unitExpression {
-                    guard let part = unit.source(style) else { return nil }
+                    guard let part = unit.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
                     result += (result.isEmpty || part.hasPrefix("°") || part == "%" ? "" : " ") + part
                 } else {
                     let quantity = factors.dropFirst(index + 1).first?.unitExpression != nil
@@ -350,7 +357,7 @@ extension MathNode {
             case .plainPower: return a + "**" + b
             case .unicode:
                 let digits = Dictionary(uniqueKeysWithValues: zip("0123456789−-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁻"))
-                if let n = exponent.source(style), n.allSatisfy({ digits[$0] != nil }) {
+                if let n = exponent.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), n.allSatisfy({ digits[$0] != nil }) {
                     return a + String(n.compactMap { digits[$0] })
                 }
                 return a + "^" + b
@@ -361,7 +368,7 @@ extension MathNode {
         case .negate(let x): return operand(x, wrap: x.isSum).map { (style == .unicode ? "−" : "-") + $0 }
         case .function(let name, let args):
             if style.isCode, ["√", "sqrt"].contains(name), args.count == 1, let positive = args[0].unsignedTerm {
-                guard style == .code(.python), let argument = positive.source(style) else { return nil }
+                guard style == .code(.python), let argument = positive.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
                 return "(math.sqrt(\(argument))*1j)"
             }
             if style == .unicode, ["√", "sqrt"].contains(name), let value = args.first, args.count == 1 {
@@ -370,7 +377,7 @@ extension MathNode {
             guard let call = style.function(name), let arguments = list(args) else { return nil }
             return call + "(" + arguments.joined(separator: ", ") + ")"
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
-            guard !style.isCode, let low = lower.source(style), let high = upper.source(style) else { return nil }
+            guard !style.isCode, let low = lower.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), let high = upper.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
             let included = style == .unicode ? " ≤ " : " <= "
             return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
         case .solutions(let name, let approximate, let roots) where !style.isCode:

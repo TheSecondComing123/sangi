@@ -16,6 +16,8 @@ struct HelpView: View {
         ("30deg", n("30°")),
         ("pi", x("π")),
         ("[1 2; 3 4]", .vector([.vector([n("1"), n("2")]), .vector([n("3"), n("4")])])),
+        ("factor(x^2-1)", .multiply([.add([x("x"), n("−1")]), .add([x("x"), n("1")])])),
+        ("divrem(x^2+1,x-1)", .vector([.add([x("x"), n("1")]), n("2")])),
     ]
 
     static let actions = [

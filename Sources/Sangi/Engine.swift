@@ -24,6 +24,9 @@ struct Answer: Sendable {
     var note: String?
     var resumable = false
     var hasDecimal = false
+    var isPolynomial = false
+    var polynomialForms: [AnswerForm] = []
+    var polynomialForm: AnswerForm?
     var unfinished = false
 
     @MainActor var spoken: String {
@@ -114,7 +117,8 @@ final class Engine: Sendable {
                     if let variable = reading.solveVariable ?? reading.calculusVariable { values.removeValue(forKey: variable) }
                     let (boundSource, aliases) = Self.bind(formatting == nil ? reading.expression : expression,
                                                            values: values, request: request)
-                    let options = form.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
+                    let nativeForm = if form == .exact, let typed = reading.form, typed.isPolynomial { typed } else { form }
+                    let options = nativeForm.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
                         | (reading.complex ? 512 : 0)
                         | (!reading.plotLabels.isEmpty ? 1024 : 0)
@@ -188,18 +192,28 @@ final class Engine: Sendable {
                     if let variable = reading.calculusVariable {
                         answerText = answerText.replacingOccurrences(of: "'\(variable)'", with: variable)
                     }
+                    let polynomialForms = AnswerForm.allCases.filter {
+                        $0.isPolynomial && flags & (1 << ($0.rawValue - AnswerForm.combined.rawValue + 10)) != 0
+                    }
+                    let polynomialForm = polynomialForms.first { $0.rawValue - 8 == Int(flags >> 15) }
+                    let typed = if flags & 512 != 0, reading.factor || reading.expand || reading.simplify || reading.form?.isPolynomial == true {
+                        polynomialForm
+                    } else {
+                        reading.form ?? (canonical && reading.factor && flags & 2 != 0 ? .factors : nil)
+                    }
                     continuation.resume(returning: Answer(text: answerText,
                                                           approximate: flags & 1 != 0, isInteger: flags & 2 != 0,
                                                           isError: flags & 4 != 0, stopped: flags & 8 != 0,
                                                           message: diagnostic,
                                                           tree: node,
-                                                          typed: reading.form ?? (canonical && reading.factor && flags & 2 != 0 ? .factors : nil), codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
+                                                          typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
                                                           value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flags & 16 != 0,
                                                           isReal: flags & 32 != 0, isFactored: flags & 64 != 0,
                                                           isSolve: reading.solving, note: note.map { String(cString: $0) }, resumable: flags & 256 != 0,
-                                                          hasDecimal: flags & 128 != 0))
+                                                          hasDecimal: flags & 128 != 0, isPolynomial: flags & 512 != 0,
+                                                          polynomialForms: polynomialForms, polynomialForm: polynomialForm))
                 }
             }
         } onCancel: {

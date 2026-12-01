@@ -663,6 +663,10 @@ final class BarModel {
     /// The forms on offer, with a fixed order per kind and an eligible requested form appended.
     private static func forms(for exact: Answer, code: String?) -> [AnswerForm] {
         if case .plot = exact.tree { return [] }
+        if exact.isPolynomial {
+            if case .text? = exact.tree { return [.exact] }
+            return (exact.polynomialForms.isEmpty ? [.exact] : exact.polynomialForms) + [.latex]
+        }
         var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
         if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
         if exact.isInteger, let typed = exact.typed, typed.isCode || typed == .decimal { forms.append(typed) }
@@ -692,6 +696,7 @@ final class BarModel {
     /// The one quiet fact on the right of the forms line.
     var note: String? {
         if answerTooLarge != nil { return nil }
+        if exact?.isPolynomial == true { return exact?.note }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
             return MathView.grouped(lastGood?.answer.note ?? note)
         }
@@ -759,9 +764,8 @@ final class BarModel {
         let assignment = Reading.assignment(in: expression)
         let source = assignment?.source ?? expression
         let end = source.last { !$0.isWhitespace }
-        if expression != presentedInput {
-            clear()
-        }
+        let newExpression = expression != presentedInput
+        if newExpression { clear() }
         guard let end else {
             finishDraft()
             clear()
@@ -846,7 +850,7 @@ final class BarModel {
                 }
                 pendingDefinitions = updated
             }
-            if exact.typed != typedForm {
+            if exact.typed != typedForm || (newExpression && exact.typed?.isPolynomial == true) {
                 if let typed = exact.typed { requestedForm = typed }
                 else if typedForm == requestedForm { requestedForm = .exact }
                 typedForm = exact.typed
@@ -855,7 +859,7 @@ final class BarModel {
             let code = exact.isQuantity || exact.isSolve || (exact.isInteger && exact.typed != .code)
                 ? nil : exact.tree?.code(language)
             let available = Self.forms(for: exact, code: code)
-            let selected = available.contains(requestedForm) ? requestedForm : available.first ?? .exact
+            let selected = available.contains(requestedForm) ? requestedForm : exact.polynomialForm ?? available.first ?? .exact
             if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
@@ -872,18 +876,19 @@ final class BarModel {
             var shown = exact
             switch selected {
             case .exact: break
+            case let form where form == exact.polynomialForm: break
             case .decimal where !exact.hasDecimal && !exact.approximate: break
             case .latex: shown = Answer(text: exact.tree?.latex ?? exact.text, approximate: exact.approximate)
             case .code: shown = Answer(text: code ?? exact.text, approximate: exact.approximate, codeLanguage: language)
             case let other:
-                let captured: EngineValue? = if exact.isReal, !exact.isQuantity, !exact.isSolve, exact.note == nil {
+                let captured: EngineValue? = if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve, exact.note == nil {
                     exact.value
                 } else { nil }
                 let formatSource = if captured == nil { source }
                     else if other == .base, let title = exact.baseTitle { "0 to " + title.lowercased() }
                     else { "" }
                 shown = await engine.evaluate(formatSource, form: other, bindings: captured == nil ? bindings : [:],
-                                              captureValue: other == .factors, diagnosticInput: typed, resuming: resuming,
+                                              captureValue: other == .factors || other.isPolynomial, diagnosticInput: typed, resuming: resuming,
                                               formatting: captured, math: other == .decimal ? math : options)
                 guard !Task.isCancelled, input == typed else { return }
                 if shown.stopped { return halt(shown, source: expression) }
@@ -1116,9 +1121,9 @@ final class BarModel {
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
         guard canCopy else { return nil }
-        if [.exact, .factors].contains(shownForm), !answer.hasPrefix("\"") {
+        if ([.exact, .factors].contains(shownForm) || shownForm.isPolynomial), !answer.hasPrefix("\"") {
             if shownForm == .factors, !math.caretIsXOR { return answer }
-            return tree?.exactCopy(exactCopy, caretIsXOR: math.caretIsXOR) ?? answer
+            return tree?.exactCopy(exactCopy, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact?.isPolynomial == true) ?? answer
         }
         guard shownForm == .decimal else { return answer }
         return answer.replacing(/¯([0-9]+)/) { "(\($0.1))" }
