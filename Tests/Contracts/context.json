@@ -1,0 +1,175 @@
+[
+  {
+    "id": "scope-det",
+    "source": "det([a,b;c,d])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "evaluate",
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "ad − bc",
+      "copy": "a*d - b*c",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "scope-solve-t",
+    "source": "solve 2t+3=7 for t",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "t = 2",
+      "copy": "t = 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": null,
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "scope-explicit-kpa",
+    "source": "1 kPa to Pa",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "evaluate",
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1000 Pa",
+      "copy": "1000 Pa",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "scope-solve-y",
+    "source": "solve y=m*x+b for x",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = (y − b) ∕ m",
+      "copy": "x = (y - b)/m",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": null,
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "compare-decimal",
+    "source": "0.1+0.2=0.3",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "compare",
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "true",
+      "copy": "true",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "cli-assign-preview",
+    "source": "x=2",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "assign",
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "2",
+      "copy": "2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  }
+]

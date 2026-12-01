@@ -846,8 +846,12 @@ struct BarView: View {
 
     @ViewBuilder private func formNote(_ note: String?) -> some View {
         if let note {
+            let spoken = if note.hasPrefix("↩ ") { "Return " + note.dropFirst(2) }
+                else if note.hasPrefix("≈ ") { "approximately " + note.dropFirst(2) }
+                else { note }
             Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
-                .accessibilityLabel(note.hasPrefix("≈ ") ? "approximately " + note.dropFirst(2) : note)
+                .lineLimit(note.hasPrefix("↩ ") ? 1 : nil)
+                .accessibilityLabel(spoken)
                 .e2eGlyph(note).e2eGlyphs("note")
                 .e2eView("note")
         }

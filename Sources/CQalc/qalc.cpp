@@ -81,6 +81,7 @@ struct QalcValue {
     std::shared_ptr<const PolynomialWork> polynomial;
     std::vector<std::string> restrictions;
     std::string solutionVariable;
+    bool boolean = false;
 };
 
 struct EvaluationEvidence {
@@ -250,6 +251,18 @@ static bool incompatibleUnits(const MathStructure &a, const MathStructure &b, Ev
     ratio.divide(b);
     ratio.eval(eo);
     return ratio.containsType(STRUCT_UNIT);
+}
+
+static bool incompatibleUnitSum(const MathStructure &m, const EvaluationOptions &eo) {
+    if (m.isAddition() && m.containsType(STRUCT_UNIT)) {
+        for (size_t i = 1; i < m.size(); ++i) {
+            if (incompatibleUnits(m[0], m[i], eo)) return true;
+        }
+    }
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (incompatibleUnitSum(m[i], eo)) return true;
+    }
+    return false;
 }
 
 static const char *simpleDimension(Calculator *c, const MathStructure &quantity) {
@@ -1080,6 +1093,8 @@ static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo, b
     for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo, checkZeroDenominator)) return true;
     if (checkZeroDenominator && m.isDivision() && m.size() == 2 && evaluated(m[1], eo).isZero())
         return true;
+    if (checkZeroDenominator && (isCall(m, FUNCTION_ID_MOD) || isCall(m, FUNCTION_ID_REM))
+        && m.size() == 2 && evaluated(m[1], eo).isZero()) return true;
     if (m.isPower() && m.size() == 2) {
         const auto exponent = evaluated(m[1], eo);
         if (!exponent.isZero() && !exponent.isInfinity() &&
@@ -1819,6 +1834,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
     const bool validate_xor = form & 8192;
     const bool check_xor = form & 16384;
+    const bool compare = form & 32768;
     form &= 15;
 
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
@@ -2038,6 +2054,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (formatOnly) {
         result = request.formatted->exact;
         solve_variable = request.formatted->solutionVariable;
+        boolean = request.formatted->boolean;
         c->endTemporaryStopMessages(false);
     } else {
     // Source evaluation. Retained values enter directly at the display stage below.
@@ -2053,8 +2070,9 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         c->setPrecision(12);
         c->beginTemporaryEnableIntervalArithmetic();
     }
-    const bool checkComparison = evidence && (parsed.isComparison() || isCall(parsed, FUNCTION_ID_SOLVE));
-    const bool undefined = indeterminate(parsed, eo, checkComparison);
+    const bool checkComparison = compare || (evidence && (parsed.isComparison() || isCall(parsed, FUNCTION_ID_SOLVE)));
+    const bool undefined = indeterminate(parsed, eo, checkComparison)
+        || (compare && hasUnit(parsed) && incompatibleUnitSum(parsed, eo));
     const auto temperature_issue = hasUnit(parsed) ? temperatureError(c, parsed) : std::string{};
     changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo));
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
@@ -2173,9 +2191,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 && parsed[0].isComparison()
         && parsed[0].comparisonType() == COMPARISON_EQUALS) {
         const auto &variable = parsed[1];
-        solve_variable = variable.print(po);
-        if (polynomialZeros >= 0)
-            solve_variable.erase(std::remove(solve_variable.begin(), solve_variable.end(), '\''), solve_variable.end());
+        solve_variable = variable.isSymbolic() ? variable.symbol() : variable.print(po);
         c->beginTemporaryStopMessages();
         const auto comparison = evaluated(parsed[0], eo);
         c->endTemporaryStopMessages(false);
@@ -2476,6 +2492,11 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
             || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
     }
+    }
+    if (compare) {
+        if (!result.isZero() && !result.isOne())
+            return fail("Can't decide this comparison", QALC_STATUS_UNSUPPORTED);
+        boolean = true;
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
@@ -2855,7 +2876,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
     if (value && !formatOnly && error.empty() && !answer.empty())
-        *value = new QalcValue{exact, nullptr, nullptr, {}, solve_variable};
+        *value = new QalcValue{exact, nullptr, nullptr, {}, solve_variable, boolean};
     if (evidence) {
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
@@ -2972,6 +2993,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
     if (options.mode & QALC_MODE_FACTOR_FIELD) form |= 2048;
     if (options.degrees) form |= 4096;
     if (options.mode & QALC_MODE_VALIDATE_XOR) form |= 8192;
+    if (options.mode & QALC_MODE_COMPARE) form |= 32768;
     return form;
 }
 

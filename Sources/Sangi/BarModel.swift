@@ -676,6 +676,7 @@ final class BarModel {
 
     /// The one quiet fact on the right of the forms line.
     var note: String? {
+        if case let .assign(name, _)? = exact?.intent, presentedInput == input { return "↩ sets \(name)" }
         if answerTooLarge != nil { return nil }
         if exact?.isPolynomial == true { return exact?.note }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
@@ -742,9 +743,7 @@ final class BarModel {
         let typed = input
         let options = math
         let expression = pendingConversionSource ?? typed
-        let assignment = Reading.assignment(in: expression)
-        let source = assignment?.source ?? expression
-        let end = source.last { !$0.isWhitespace }
+        let end = expression.last { !$0.isWhitespace }
         let newExpression = expression != presentedInput
         if newExpression { clear() }
         guard let end else {
@@ -798,10 +797,8 @@ final class BarModel {
             let exact: Answer
             let bindings = scope.bindings
             if expression == presentedInput, let existing = self.exact { exact = existing }
-            else if assignment?.name == "ans" {
-                exact = Answer(text: "", isError: true, message: "ans is reserved for the last result")
-            } else {
-                exact = await engine.evaluate(source, bindings: bindings, captureValue: true, defining: assignment?.name,
+            else {
+                exact = await engine.evaluate(expression, bindings: bindings, captureValue: true, previewAssignment: true,
                                               diagnosticInput: typed, canonical: true, resuming: resuming, math: options)
             }
             await waitForQuiet()
@@ -820,17 +817,21 @@ final class BarModel {
                 progress.cancel()
                 return await say(next, diagnostic)
             }
-            if let assignment, expression == typed, expression != presentedInput {
-                let updated = await scope.updating(assignment.name, source: assignment.source, answer: exact, using: engine, math: options)
-                guard !Task.isCancelled, input == typed else { return }
-                guard let updated else {
-                    submitWhenEvaluated = false
-                    restoreLastGood()
-                    progress.cancel()
-                    return await say(.error(AttributedString("This definition cannot update its dependents")))
+            let source: String
+            if case let .assign(name, rhs) = exact.intent {
+                source = String(rhs)
+                if expression == typed, expression != presentedInput {
+                    let updated = await scope.updating(name, source: source, answer: exact, using: engine, math: options)
+                    guard !Task.isCancelled, input == typed else { return }
+                    guard let updated else {
+                        submitWhenEvaluated = false
+                        restoreLastGood()
+                        progress.cancel()
+                        return await say(.error(AttributedString("This definition cannot update its dependents")))
+                    }
+                    pendingDefinitions = updated
                 }
-                pendingDefinitions = updated
-            }
+            } else { source = expression }
             if exact.typed != typedForm || (newExpression && exact.typed?.isPolynomial == true) {
                 if let typed = exact.typed { requestedForm = typed }
                 else if typedForm == requestedForm { requestedForm = .exact }

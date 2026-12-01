@@ -33,6 +33,7 @@ struct Answer: Sendable {
     var writtenForm: FormID?
     var formConflict: [FormID] = []
     var checkpoint: EngineValue?
+    var intent: LineIntent = .evaluate
 
     @MainActor var spoken: String {
         if case .solutions = tree { return tree?.spoken ?? text }
@@ -47,7 +48,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let coverage: Coverage.Kind?
     let searchLower: String?
     let searchUpper: String?
-    let conditions: [Condition]
+    var conditions: [Condition]
     struct Offers: Decodable, Sendable {
         let integer, hasUnits, isReal, canFactor, hasDistinctDecimal, isAlgebra: Bool
         let algebraForms: [FormID]
@@ -79,7 +80,11 @@ private struct LegacyFlags {
 /// Retains the calculator's exact result independently of the displayed form.
 final class EngineValue: @unchecked Sendable {
     let handle: OpaquePointer
-    init(_ handle: OpaquePointer) { self.handle = handle }
+    let symbols: [String: String]
+    init(_ handle: OpaquePointer, symbols: [String: String] = [:]) {
+        self.handle = handle
+        self.symbols = symbols
+    }
     deinit {
         let address = UInt(bitPattern: handle)
         Engine.queue.async { qalc_value_destroy(OpaquePointer(bitPattern: address)) }
@@ -100,11 +105,11 @@ final class Engine: Sendable {
 
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
-                  bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
+                  bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                   formatting: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
         await run(expression, form: form, unitPreview: unitPreview, bindings: bindings, captureValue: captureValue,
-                  defining: defining, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
+                  previewAssignment: previewAssignment, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
                   formatting: formatting, math: math)
     }
 
@@ -121,7 +126,7 @@ final class Engine: Sendable {
     }
 
     private func run(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
-                     bindings: [String: EngineValue] = [:], captureValue: Bool = false, defining: String? = nil,
+                     bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                      diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                      formatting: EngineValue? = nil, math: MathOptions, typed: EvaluationInput? = nil,
                      formatRequest: FormRequest? = nil) async -> Answer {
@@ -143,17 +148,28 @@ final class Engine: Sendable {
                         continuation.resume(returning: Answer(text: "", isError: true, message: message))
                         return
                     }
-                    if let name = defining {
-                        let message: String? = if ["e", "i", "π", "pi"].contains(name.lowercased()) {
+                    let assignment = (previewAssignment || typed != nil) ? Reading.assignmentIntent(in: expression) : nil
+                    var source = expression
+                    var offset = 0
+                    if case let .assign(name, rhs)? = assignment {
+                        let message: String? = if name == "ans" {
+                            "ans is reserved for the last result"
+                        } else if Reading.constants.contains(name.lowercased()) {
                             "\(name) is a math constant"
                         } else if LibraryEntry.byName[name.lowercased()]?.arguments.isEmpty == false {
                             "`\(name)` is a function"
                         } else { nil }
                         if let message {
                             continuation.resume(returning: Answer(text: "", isError: true, message: message,
-                                diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression)))
+                                diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression), intent: assignment ?? .evaluate))
                             return
                         }
+                        if rhs.allSatisfy(\.isWhitespace) {
+                            continuation.resume(returning: Answer(text: "", unfinished: true, intent: assignment ?? .evaluate))
+                            return
+                        }
+                        source = String(rhs)
+                        offset = rhs.startIndex.utf16Offset(in: expression)
                     }
                     var flags: Int32 = 0
                     var digits: Int32 = 0
@@ -170,18 +186,19 @@ final class Engine: Sendable {
                                 }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
                                 trackForms: typed != nil, externalForm: typed?.request?.form)
                     }
-                    let reading = formatting == nil ? read(expression) : Reading("")
-                    let offset: Int
-                    if defining != nil, let diagnosticInput, let equals = diagnosticInput.firstIndex(where: { $0 == "=" || $0 == "＝" }) {
-                        offset = diagnosticInput[...equals].utf16.count
-                    } else { offset = 0 }
+                    let reading = formatting == nil ? read(source) : Reading("")
+                    let intent = assignment ?? reading.intent
+                    guard qalc_request_cancelled(request.handle) == 0 else {
+                        continuation.resume(returning: Answer(text: "", stopped: true, intent: intent))
+                        return
+                    }
                     if let issue = reading.diagnostic, issue.isError {
                         continuation.resume(returning: Answer(text: "", isError: true, message: issue.message,
-                                                              diagnostic: issue.offset(by: offset), writtenForm: reading.writtenForm))
+                                                              diagnostic: issue.offset(by: offset), writtenForm: reading.writtenForm, intent: intent))
                         return
                     }
                     if reading.unfinished {
-                        continuation.resume(returning: Answer(text: "", unfinished: true))
+                        continuation.resume(returning: Answer(text: "", unfinished: true, intent: intent))
                         return
                     }
                     if reading.missingModulus {
@@ -190,10 +207,23 @@ final class Engine: Sendable {
                                                               diagnostic: InputDiagnostic.from(message, in: diagnosticInput ?? expression)))
                         return
                     }
-                    var values = bindings
-                    if let variable = reading.solveVariable ?? reading.calculusVariable { values.removeValue(forKey: variable) }
-                    let (boundSource, aliases) = Self.bind(formatting == nil ? reading.expression : expression,
-                                                           values: values, request: request)
+                    let bound = Self.bind(formatting == nil ? reading.expression : source, scopes: reading.scopes,
+                                          values: bindings, request: request, collectReferences: assignment != nil)
+                    let boundSource = bound.source
+                    var symbols = bound.symbols
+                    symbols.merge(formatting?.symbols ?? [:]) { current, _ in current }
+                    symbols.merge(resuming?.symbols ?? [:]) { current, _ in current }
+                    let localSymbols = symbols.filter { $0.key != $0.value }
+                    func restoreSymbols(_ text: String) -> String {
+                        guard !symbols.isEmpty else { return text }
+                        let unquoted = text.replacing(/['"]([\p{L}_][\p{L}\p{Nd}_]*)['"]/) {
+                            symbols[String($0.1)] ?? String($0.0)
+                        }
+                        guard !localSymbols.isEmpty else { return unquoted }
+                        return unquoted.replacing(/\bSangiScope_+Local_[\p{L}\p{Nd}_]+\b/) {
+                            localSymbols[String($0.0)] ?? String($0.0)
+                        }
+                    }
                     let nativeForm = if form == .exact, let typed = reading.form, typed.isPolynomial { typed } else { form }
                     let options = nativeForm.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
@@ -201,11 +231,12 @@ final class Engine: Sendable {
                         | (!reading.plotLabels.isEmpty ? 1024 : 0)
                         | (reading.factorField ? 2048 : 0)
                         | (math.degrees ? 4096 : 0) | (reading.validateXOR ? 8192 : 0)
+                        | (reading.intent == .compare ? 32768 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
-                        let (denominator, _) = Self.bind(start, values: values, request: nil, aliases: aliases)
-                        qalc_request_percent_start(request.handle, denominator)
+                        let denominator = Self.bind(start, scopes: [], values: bindings, request: nil, aliases: bound.aliases)
+                        qalc_request_percent_start(request.handle, denominator.source)
                     }
                     var metadata: NativeResultMetadata?
                     var nativeStatus: QalcStatusCode?
@@ -231,7 +262,7 @@ final class Engine: Sendable {
                             }
                             digits = Int32(clamping: metadata?.decimalDigits ?? 0)
                             nativeStatus = result.status_code
-                            checkpoint = result.checkpoint.map(EngineValue.init)
+                            checkpoint = result.checkpoint.map { EngineValue($0, symbols: symbols) }
                             result.checkpoint = nil
                             value = result.value
                             result.value = nil
@@ -255,10 +286,10 @@ final class Engine: Sendable {
                             if message.hasPrefix("isn’t a unit at target") { return "Percent change needs compatible units" }
                             if message == "Division by zero" { return "Percent change needs a nonzero starting value" }
                         }
-                        let namesByAlias = Dictionary(uniqueKeysWithValues: aliases.map { ($0.value, $0.key) })
-                        return message.replacing(/\bSangiScope_+\d+\b/) { token -> String in
-                            let alias = String(token.0)
-                            return namesByAlias[alias] ?? alias
+                        let namesByAlias = Dictionary(uniqueKeysWithValues: bound.aliases.map { ($0.value, $0.key) })
+                        let restored = restoreSymbols(message)
+                        return restored.replacing(/\bSangiScope_+\d+\b/) {
+                            namesByAlias[String($0.0)] ?? String($0.0)
                         }
                     }
                     let flagsDecoded: LegacyFlags
@@ -277,35 +308,46 @@ final class Engine: Sendable {
                     let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR
                     var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
                     if engineMessage == "XOR needs whole numbers", math.caretIsXOR {
-                        let cuts = Reading.conversions(in: expression)
-                        let body = expression[..<(cuts.first?.lowerBound ?? expression.endIndex)]
+                        let cuts = Reading.conversions(in: source)
+                        let body = source[..<(cuts.first?.lowerBound ?? source.endIndex)]
                         let carets = body.matches(of: Reading.token).filter { $0.0 == "^" }
                         if carets.count <= 12 {
                             var fixes: [Range<String.Index>] = []
                             for caret in carets where qalc_request_cancelled(request.handle) == 0 {
-                                var candidate = expression
+                                var candidate = source
                                 candidate.replaceSubrange(caret.range, with: "**")
                                 let replacement = read(candidate)
                                 guard replacement.diagnostic?.isError != true else { continue }
-                                let (source, _) = Self.bind(replacement.expression, values: values, request: nil, aliases: aliases)
+                                let source = Self.bind(replacement.expression, scopes: replacement.scopes,
+                                                       values: bindings, request: nil, aliases: bound.aliases).source
                                 var check: Int32 = 8
                                 free(qalc_eval(request.handle, source, Int32(options) | 16384, 0, &check, nil, nil, nil, nil, nil))
                                 if check == 0 { fixes.append(caret.range) }
                             }
-                            let targetCarets = expression[body.endIndex...].matches(of: Reading.token).filter { $0.0 == "^" }
+                            let targetCarets = source[body.endIndex...].matches(of: Reading.token).filter { $0.0 == "^" }
                             if carets.isEmpty, targetCarets.count == 1, let target = targetCarets.first {
                                 var check: Int32 = 8
                                 free(qalc_eval(request.handle, boundSource, Int32(options) | 16384, 0, &check, nil, nil, nil, nil, nil))
                                 if check == 0 { fixes.append(target.range) }
                             }
                             if fixes.count == 1, let range = fixes.first {
-                                issue = InputDiagnostic.issue("XOR needs whole numbers", in: expression, on: range,
+                                issue = InputDiagnostic.issue("XOR needs whole numbers", in: source, on: range,
                                                               replacing: range, with: "**").offset(by: offset)
                             }
                         }
                     }
                     let diagnostic = issue?.message ?? engineMessage
-                    var node = tree.flatMap { MathNode(json: String(cString: $0)) }
+                    if !symbols.isEmpty, let conditions = metadata?.conditions, !conditions.isEmpty {
+                        metadata?.conditions = conditions.map {
+                            Condition(text: restoreSymbols($0.text), vanished: $0.vanished)
+                        }
+                    }
+                    var node = tree.flatMap {
+                        let json = String(cString: $0)
+                        return MathNode(json: localSymbols.isEmpty ? json : json.replacing(/"([\p{L}_][\p{L}\p{Nd}_]*)"/) {
+                            localSymbols[String($0.1)].map { "\"\($0)\"" } ?? String($0.0)
+                        })
+                    }
                     if case .plot(var curves) = node {
                         for i in curves.indices {
                             if let index = Int(curves[i].label), reading.plotLabels.indices.contains(index) {
@@ -314,10 +356,7 @@ final class Engine: Sendable {
                         }
                         node = .plot(curves)
                     }
-                    var answerText = text.map { String(cString: $0) } ?? ""
-                    if let variable = reading.calculusVariable {
-                        answerText = answerText.replacingOccurrences(of: "'\(variable)'", with: variable)
-                    }
+                    let answerText = text.map { restoreSymbols(String(cString: $0)) } ?? ""
                     let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.simplify || reading.form?.isPolynomial == true {
                         flagsDecoded.algebraForm
                     } else {
@@ -329,15 +368,17 @@ final class Engine: Sendable {
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
-                                                          value: value.map(EngineValue.init), logReading: reading.logReading, references: Set(aliases.keys),
+                                                          value: value.map { EngineValue($0, symbols: symbols) },
+                                                          logReading: reading.logReading, references: bound.references,
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
                                                           isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
-                                                          isSolve: reading.solving, note: metadata?.note ?? note.map { String(cString: $0) },
+                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) }).map(restoreSymbols),
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm, native: metadata, nativeStatus: nativeStatus,
-                                                          writtenForm: reading.writtenForm, formConflict: reading.formConflict, checkpoint: checkpoint))
+                                                          writtenForm: reading.writtenForm, formConflict: reading.formConflict,
+                                                          checkpoint: checkpoint, intent: intent))
                 }
             }
         } onCancel: {
@@ -362,58 +403,117 @@ final class Engine: Sendable {
         if !reading.plotLabels.isEmpty { options.mode |= QALC_MODE_PLOT.rawValue }
         if reading.factorField { options.mode |= QALC_MODE_FACTOR_FIELD.rawValue }
         if reading.validateXOR { options.mode |= QALC_MODE_VALIDATE_XOR.rawValue }
+        if reading.intent == .compare { options.mode |= QALC_MODE_COMPARE.rawValue }
         return options
     }
 
-    private static func bind(_ expression: String, values: [String: EngineValue], request: Request?, aliases existingAliases: [String: String] = [:]) -> (String, [String: String]) {
-        guard !values.isEmpty else { return (expression, [:]) }
+    private struct BoundSource {
+        var source: String
+        var aliases: [String: String]
+        var symbols: [String: String] = [:]
+        var references: Set<String> = []
+    }
+
+    private static func bind(_ expression: String, scopes: [ScopeRegion], values: [String: EngineValue],
+                             request: Request?, aliases: [String: String] = [:], collectReferences: Bool = false) -> BoundSource {
+        guard !scopes.isEmpty || !values.isEmpty || collectReferences else {
+            return BoundSource(source: expression, aliases: aliases)
+        }
+        var bound = BoundSource(source: "", aliases: aliases)
         var prefix = "SangiScope_"
         while expression.contains(prefix) { prefix += "_" }
-        var aliases = existingAliases
-        let conversion = Reading.conversions(in: expression).first
+        let conversion = Reading.conversions(in: expression).first?.lowerBound
         let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
-        var unitContext = false
-        var units = Set<String.Index>()
-        for (i, token) in tokens.enumerated() where i > 0 {
-            let previous = tokens[i - 1]
-            let name = String(token.0)
-            let afterNumber = previous.0.first?.isNumber == true && previous.range.upperBound < token.range.lowerBound
-            let unitProduct = unitContext && ["/", "*", "·", "⋅", "×"].contains(previous.0)
-            if afterNumber || unitProduct, token.0.wholeMatch(of: Reading.name) != nil,
-               qalc_value_kind(name) == 1 {
-                units.insert(token.range.lowerBound)
-                unitContext = true
-            } else if !["/", "*", "·", "⋅", "×", "^", "-", "−"].contains(token.0),
-                      token.0.first?.isNumber != true {
-                unitContext = false
-            }
+        var scope = ScopeRegion.Cursor(scopes)
+        var unitContext = Reading.UnitContext()
+        var locals: [String.Index: String] = [:]
+        var cursor = expression.startIndex
+        bound.source.reserveCapacity(expression.utf8.count)
+        var kinds: [String: Int32] = [:]
+
+        func kind(_ name: String) -> Int32 {
+            if let found = kinds[name] { return found }
+            let found = qalc_value_kind(name)
+            kinds[name] = found
+            return found
         }
-        func bindName(_ name: String) -> String {
-            guard let value = values[name] else { return name }
-            if let alias = aliases[name] { return alias }
-            let alias = prefix + String(aliases.count)
-            aliases[name] = alias
-            if let request { qalc_request_bind(request.handle, alias, value.handle) }
-            return alias
-        }
-        let rewritten = expression.replacing(Reading.token) { match in
-            let name = String(match.0)
-            if let conversion, match.range.lowerBound >= conversion.lowerBound { return name }
-            if Reading.isCall(expression, after: match.range.upperBound), qalc_is_function(name) != 0 { return name }
-            if values[name] != nil {
-                if units.contains(match.range.lowerBound) { return name }
-                return bindName(name)
+        func nameInScope(_ name: String) -> String {
+            let binders = scope.binders[name] ?? []
+            if binders.isEmpty {
+                if collectReferences || values[name] != nil { bound.references.insert(name) }
+                if let value = values[name] {
+                    if let alias = bound.aliases[name] { return alias }
+                    let alias = prefix + String(bound.aliases.count)
+                    bound.aliases[name] = alias
+                    bound.symbols.merge(value.symbols) { current, _ in current }
+                    if let request { qalc_request_bind(request.handle, alias, value.handle) }
+                    return alias
+                }
             }
-            let letters = name.map(String.init)
-            if letters.count > 1,
-               letters.contains(where: { values[$0] != nil }),
-               letters.allSatisfy({ values[$0] != nil || ["π", "e", "i", "x", "y", "z"].contains($0) }),
-               qalc_is_function(name) == 0, qalc_value_kind(name) == 0 {
-                return "(" + letters.map(bindName).joined(separator: "*") + ")"
+            // Qalc substitutes an outer index throughout its operand. Give an inner
+            // declaration of the same name a distinct symbol before native substitution.
+            if binders.count > 1, let inner = binders.last, inner.eliminatesBinder, let binding = inner.binding {
+                let local = locals[binding] ?? (prefix + "Local_" + name + "_" + String(locals.count))
+                locals[binding] = local
+                bound.symbols[local] = name
+                return "\"\(local)\""
+            }
+            if binders.last?.quotedBinder == true
+                || (!binders.isEmpty || scope.contextual > 0) && !Reading.nativeSymbols.contains(name)
+                && !Reading.constants.contains(name.lowercased()) {
+                bound.symbols[name] = name
+                return "\"\(name)\""
             }
             return name
         }
-        return (rewritten, aliases)
+
+        for (i, token) in tokens.enumerated() {
+            let index = token.range.lowerBound
+            scope.advance(to: index)
+            bound.source += expression[cursor..<index]
+            cursor = token.range.upperBound
+            let name = String(token.0)
+            guard conversion.map({ index < $0 }) ?? true else {
+                bound.source += expression[index...]
+                return bound
+            }
+            let contextual = scope.contextual > 0
+            let explicitUnit = unitContext.consume(tokens, at: i, contextual: contextual, valueKind: kind)
+            let isName = token.0.wholeMatch(of: Reading.name) != nil
+            if !isName, let symbol = Reading.bareSymbol(token.0), let binders = scope.binders[symbol],
+               let binder = binders.last, binder.quotedBinder || binders.count > 1 && binder.eliminatesBinder {
+                bound.source += nameInScope(symbol)
+                continue
+            }
+            guard isName, !explicitUnit, !Reading.infixWords.contains(name.lowercased()),
+                  !Reading.constants.contains(name.lowercased()) else {
+                bound.source += name
+                continue
+            }
+            let shadowed = scope.binders[name]?.isEmpty == false
+            let call = Reading.functionApplication(tokens, at: i,
+                                                    contextual: contextual && !shadowed && values[name] == nil,
+                                                    isFunction: { qalc_is_function($0) != 0 })
+            if call {
+                bound.source += name
+                continue
+            }
+            let letters = name.map(String.init)
+            let contextualProduct = contextual && letters.count == 2 && name.utf8.allSatisfy {
+                (65...90).contains($0) || (97...122).contains($0)
+            } && letters.contains { scope.binders[$0]?.isEmpty == false }
+            if !shadowed, values[name] == nil, letters.count > 1,
+               contextualProduct || (letters.contains { values[$0] != nil || scope.binders[$0]?.isEmpty == false }
+                   && letters.allSatisfy { values[$0] != nil || scope.binders[$0]?.isEmpty == false
+                       || Reading.nativeSymbols.contains($0) || Reading.constants.contains($0) }
+                   && qalc_is_function(name) == 0 && kind(name) == 0) {
+                bound.source += "(" + letters.map(nameInScope).joined(separator: "*") + ")"
+            } else {
+                bound.source += nameInScope(name)
+            }
+        }
+        bound.source += expression[cursor...]
+        return bound
     }
 
     /// Native request creation and destruction are independent of the calculator, and cancellation is synchronized in CQalc.

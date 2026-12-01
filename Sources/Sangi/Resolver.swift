@@ -183,6 +183,7 @@ enum SelectionRule: String, Codable, Sendable {
 }
 
 struct Resolution: Sendable {
+    var intent: LineIntent { sourceAnswer.intent }
     var value: EngineValue?
     var checkpoint: EngineValue?
     var metadata: ResultMetadata

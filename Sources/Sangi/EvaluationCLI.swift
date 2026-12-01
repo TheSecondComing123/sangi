@@ -145,6 +145,7 @@ enum EvaluationCLI {
         }
         return [
             "schemaVersion": 1, "input": nullable(input), "kind": (metadata?.kind ?? .other).rawValue,
+            "intent": nullable(resolution?.intent.id),
             "requestedForm": nullable((resolution?.requested ?? request)?.form.rawValue),
             "selectedForm": nullable(resolution?.selected?.rawValue),
             "selectedBy": (resolution?.selectedBy ?? .canonical).rawValue,

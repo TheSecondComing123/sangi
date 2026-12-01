@@ -150,6 +150,8 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     #expect(success.exit == 0 && success.output == "4\n1 ∕ 3\n" && success.error.isEmpty)
     let unary = try cli(["--pi", "--sqrt(4)", "--x", "--xy"])
     #expect(unary.exit == 0 && unary.output == "π\n2\nx\nxy\n")
+    let assignment = try cli(["x=2", "0.1+0.2=0.3", "0.1+0.2=0.4"])
+    #expect(assignment.exit == 0 && assignment.output == "x = 2\ntrue\nfalse\n" && assignment.error.isEmpty)
     let usage = try cli([])
     #expect(usage.exit == 2 && usage.output.isEmpty && usage.error.hasPrefix("usage:") && usage.error.split(separator: "\n").count == 1)
     let failed = try cli(["2+2", "5 kg+3 m", "2"])
@@ -231,6 +233,11 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     #expect(rows.map { $0["answer"] as? String } == ["0xFF", "0x4", "−0x2"])
     let empty = try cli(["--json", "-"])
     #expect(empty.exit == 0 && empty.output.isEmpty && empty.error.isEmpty)
+    let assignment = try cli(["--json", "-"], stdin: Data("x=2\nx\n".utf8))
+    let isolated = try assignment.records()
+    #expect(assignment.exit == 0 && assignment.error.isEmpty)
+    #expect(isolated.map { $0["intent"] as? String } == ["assign", "evaluate"])
+    #expect(isolated.map { $0["answer"] as? String } == ["2", "x"])
 }
 
 @Test func cliStdinStreamRecoversAfterBadLine() throws {

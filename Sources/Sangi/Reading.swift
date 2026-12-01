@@ -1,5 +1,69 @@
 import Foundation
 
+enum SolveDomain: Equatable, Sendable { case real, complex }
+
+enum LineIntent: Equatable, Sendable {
+    case evaluate, assign(name: String, rhs: Substring), solve(target: String?, domain: SolveDomain), compare
+
+    var id: String {
+        switch self {
+        case .evaluate: "evaluate"
+        case .assign: "assign"
+        case .solve: "solve"
+        case .compare: "compare"
+        }
+    }
+}
+
+struct ScopeRegion: Equatable {
+    enum Kind { case solveTarget, calculusVariable, sumIndex, freeParameter }
+    let range: Range<String.Index>
+    let binder: String?
+    let kind: Kind
+    var binding: String.Index?
+    var eliminatesBinder = false
+    var quotedBinder = false
+
+    /// Walk the lexical scopes in source order, including nested declarations of the same name.
+    struct Cursor {
+        private struct Boundary {
+            let position: String.Index
+            let enters: Bool
+            let region: ScopeRegion
+        }
+
+        private let boundaries: [Boundary]
+        private var next = 0
+        private(set) var binders: [String: [ScopeRegion]] = [:]
+        private(set) var contextual = 0
+
+        init(_ scopes: [ScopeRegion]) {
+            boundaries = scopes.flatMap {
+                [Boundary(position: $0.range.lowerBound, enters: true, region: $0),
+                 Boundary(position: $0.range.upperBound, enters: false, region: $0)]
+            }.sorted {
+                if $0.position != $1.position { return $0.position < $1.position }
+                if $0.enters != $1.enters { return !$0.enters }
+                return $0.enters ? $0.region.range.upperBound > $1.region.range.upperBound
+                    : $0.region.range.lowerBound > $1.region.range.lowerBound
+            }
+        }
+
+        mutating func advance(to index: String.Index) {
+            while next < boundaries.count, boundaries[next].position <= index {
+                let boundary = boundaries[next]
+                if let name = boundary.region.binder {
+                    if boundary.enters { binders[name, default: []].append(boundary.region) }
+                    else { binders[name]?.removeLast() }
+                } else {
+                    contextual += boundary.enters ? 1 : -1
+                }
+                next += 1
+            }
+        }
+    }
+}
+
 /// What was typed, put the way libqalculate reads it: the one place every spelling of a command is handled.
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
@@ -24,23 +88,63 @@ struct Reading: Equatable {
         return (source[..<end.range.lowerBound], end.1)
     }
 
-    private static func calculus(_ source: Substring, variable: Substring) -> String {
-        guard !["x", "y", "z"].contains(variable) else { return String(source) }
-        return String(source).replacing(Self.token) { $0.0 == variable ? "\"\(variable)\"" : String($0.0) }
-    }
-
     static func plotVariable(in source: Substring) -> String {
         let letters = names(in: String(source)).filter { $0.count == 1 && !["e", "i", "π"].contains($0) }
         return letters.count == 1 ? letters.first ?? "x" : "x"
     }
 
-    static func assignment(in input: String) -> (name: String, source: String)? {
+    static func assignmentIntent(in input: String) -> LineIntent? {
         guard let equals = input.firstIndex(where: { $0 == "=" || $0 == "＝" }) else { return nil }
-        let source = input[input.index(after: equals)...]
-        guard source.first != "=", source.first != "＝",
-              let match = normalizedCharacters(String(input[..<equals])).wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*/) else { return nil }
+        let lhs = normalizedCharacters(String(input[..<equals]))
+        guard let match = lhs.wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*/) else { return nil }
+        let normalized = normalizedCharacters(input)
+        let end = conversions(in: normalized).first?.lowerBound ?? normalized.endIndex
+        let syntax = Relations(String(normalized[..<end]))
+        guard syntax.equalities.count == 1, !syntax.compares, syntax.target == nil else { return nil }
         // Keep the right-hand side's original offsets for Engine's diagnostics.
-        return (String(match.1), String(source))
+        return .assign(name: String(match.1), rhs: input[input.index(after: equals)...])
+    }
+
+    static func assignment(in input: String) -> (name: String, source: String)? {
+        guard case let .assign(name, rhs)? = assignmentIntent(in: input) else { return nil }
+        return (name, String(rhs))
+    }
+
+    private struct Relations {
+        var equalities: [Range<String.Index>] = []
+        var compares = false
+        var target: (name: String, range: Range<String.Index>)?
+
+        init(_ source: String) {
+            guard source.contains(where: { "=<>≤≥≠".contains($0) }) || source.range(of: " for ", options: .caseInsensitive) != nil else { return }
+            var depth = 0
+            for match in source.matches(of: Reading.token) {
+                switch match.0 {
+                case "(", "[", "{": depth += 1
+                case ")", "]", "}": depth -= 1
+                case "=" where depth == 0:
+                    let start = match.range.lowerBound
+                    let before = start == source.startIndex ? nil : source[source.index(before: start)]
+                    let after = source[match.range.upperBound...].first
+                    if before.map({ "=<>!".contains($0) }) == true || after == "=" {
+                        compares = true
+                    } else { equalities.append(match.range) }
+                case "<", ">", "≤", "≥", "≠":
+                    guard depth == 0 else { continue }
+                    if match.0 == "<" || match.0 == ">" {
+                        let previous = match.range.lowerBound == source.startIndex ? nil : source[source.index(before: match.range.lowerBound)]
+                        if previous == match.0.first || source[match.range.upperBound...].first == match.0.first { continue }
+                    }
+                    compares = true
+                default:
+                    if depth == 0, match.0.lowercased() == "for", match.range.lowerBound != source.startIndex,
+                       source[source.index(before: match.range.lowerBound)].isWhitespace,
+                       let tail = source[match.range.upperBound...].wholeMatch(of: /\s+([\p{L}_][\p{L}\p{Nd}_]*)\s*(?:\s+over\s+\S+)?\s*/.ignoresCase()) {
+                        target = (String(tail.1), match.range.lowerBound..<tail.1.endIndex)
+                    }
+                }
+            }
+        }
     }
 
     static func isCall(_ input: String, after index: String.Index) -> Bool {
@@ -76,9 +180,9 @@ struct Reading: Equatable {
     var diagnostic: InputDiagnostic?
     var unfinished = false
     var baseTitle: String?
-    var solving = false
-    var solveVariable: String?
-    var calculusVariable: String?
+    var intent: LineIntent = .evaluate
+    var solving: Bool { if case .solve = intent { true } else { false } }
+    var scopes: [ScopeRegion] = []
     var complex = false
     var factorField = false
     var plotLabels: [String] = []
@@ -487,7 +591,7 @@ struct Reading: Equatable {
     }
 
     private static var expressionVerb: Regex<Substring> {
-        /factor(?:s|ize|ise)?|expand|solve|simplify|together|cancel|apart|partial\s+fractions|zeros|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
+        /factor(?:s|ize|ise)?|expand|solve|simplify|together|cancel|apart|partial\s+fractions|zeros|roots|eval(?:uate)?|calc(?:ulate)?|compute/.ignoresCase()
     }
 
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
@@ -523,6 +627,11 @@ struct Reading: Equatable {
             return
         }
         if Self.openMatrix(s) || Self.isBareDerivative(s) { unfinished = true; return }
+        let authoredRelations = Relations(typed)
+        if authoredRelations.equalities.count > 1 {
+            diagnostic = .issue("Use == to compare", in: typed, on: authoredRelations.equalities[1])
+            return
+        }
         if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
            s.firstMatch(of: /->|→|\bas\b/) != nil {
             diagnostic = .issue("Write limit(f, x, a)", in: typed)
@@ -640,6 +749,9 @@ struct Reading: Equatable {
             record(target.id)
         }
 
+        var explicitSolve = false
+        var rootCommand = false
+        var rootTarget: String?
         if let suffix = s.firstMatch(of: /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()) {
             complex = ["ℂ", "c", "complex"].contains(suffix.1.lowercased())
             factorField = complex || ["ℝ", "r", "reals"].contains(suffix.1.lowercased())
@@ -655,7 +767,6 @@ struct Reading: Equatable {
                 return
             }
             plotLabels = curves.map(String.init)
-            calculusVariable = "x"
             s = curves.map { curve in
                 let variable = Self.plotVariable(in: curve)
                 return curve.replacing(Self.token) { $0.0 == variable ? "x" : String($0.0) }
@@ -667,11 +778,15 @@ struct Reading: Equatable {
             s = rest
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
-            else if name == "solve" { solving = true }
+            else if name == "solve" { explicitSolve = true }
             else if name == "simplify" { simplify = true }
-            else if ["together", "cancel", "apart", "zeros"].contains(name) || name.hasPrefix("partial") {
-                algebraVerb = name.hasPrefix("partial") ? "apart" : name
-                solving = name == "zeros"
+            else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
+                rootCommand = ["zeros", "roots"].contains(name)
+                algebraVerb = rootCommand ? "zeros" : name.hasPrefix("partial") ? "apart" : name
+                if rootCommand {
+                    rootTarget = Self.solveCandidate(in: s, variables: variables, contextual: true,
+                                                     isFunction: isFunction, valueKind: valueKind)
+                }
                 if name == "together" || name == "cancel" {
                     form = form ?? (expand ? .expanded : .combined)
                     viewVerb = .combined
@@ -685,12 +800,10 @@ struct Reading: Equatable {
             let variable = derivative.2 ?? derivative.3 ?? "x"
             let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
                 .map(String.init).joined() ?? ""
-            s = "diff(\(Self.calculus(operand, variable: variable)), \(Self.calculus(variable, variable: variable)), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
-            calculusVariable = String(variable)
+            s = "diff(\(operand), \(variable), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
         } else if let bounds = s.wholeMatch(of: Self.integralBounds) {
             let (integrand, variable) = Self.differential(bounds.3)
-            s = "integrate(\(Self.calculus(integrand, variable: variable)), \(bounds.1), \(bounds.2), \(Self.calculus(variable, variable: variable)))"
-            calculusVariable = String(variable)
+            s = "integrate(\(integrand), \(bounds.1), \(bounds.2), \(variable))"
         } else if let rest = s.hasPrefix("∫") ? s.dropFirst().trimmingCharacters(in: .whitespaces)
             : Self.verb(/integrate|integral/, in: s) ?? Self.verb(/int/, in: s, parens: false) {
             if s.prefixMatch(of: /int\s/.ignoresCase()) != nil,
@@ -718,28 +831,41 @@ struct Reading: Equatable {
         }
         if let algebraVerb, viewVerb == nil || formConflict.isEmpty { s = algebraVerb + "(" + s + ")" }
         factor = form == .factors || (factor && form == nil && !expand)
-        if solving, let suffix = s.firstMatch(of: /\s+for\s+([\p{L}_][\p{L}\p{Nd}_]*)$/) {
-            solveVariable = String(suffix.1)
-            s.removeSubrange(suffix.range)
-        }
-        if let m = s.wholeMatch(of: /solve\s*\((.+),\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*\)/.ignoresCase()) {
-            solving = true
-            solveVariable = String(m.2)
-        } else if let equation = s.firstMatch(of: /(?:^|[^<>=!])(=)(?!=)/) {
-            let lhs = Self.trimmed(s[..<equation.1.startIndex])
-            let candidates = Self.names(in: s)
-            let variable = ["x", "y", "z"].first(where: candidates.contains)
-            if solving || variable != nil {
-                let name = solveVariable ?? lhs.wholeMatch(of: Self.name).map { String($0.0) } ?? variable ?? "x"
-                solveVariable = name
-                solving = true
-                let left: String
-                let operand = String(lhs)
-                if let mod = InputDiagnostic.modulus(in: operand) {
-                    left = "mod(\(Self.trimmed(operand[..<mod.keyword.lowerBound])), \(Self.trimmed(operand[mod.operand])))"
-                } else { left = String(lhs) }
-                s = "solve(\(left)\(s[equation.1.startIndex...]), \(name))"
+        let domain: SolveDomain = complex ? .complex : .real
+        if let call = s.wholeMatch(of: /solve\s*(\(.*\))/.ignoresCase()),
+           Self.closing(call.1) == s.index(before: s.endIndex) {
+            let arguments = Self.split(call.1.dropFirst().dropLast(), on: ",")
+            if let body = arguments.first, Relations(String(body)).equalities.count > 1 {
+                diagnostic = .issue("Use == to compare", in: typed)
+                return
             }
+            intent = .solve(target: arguments.dropFirst().first.flatMap(Self.bareSymbol), domain: domain)
+        } else if rootCommand {
+            intent = .solve(target: rootTarget, domain: domain)
+        } else if explicitSolve || !authoredRelations.equalities.isEmpty || authoredRelations.compares || authoredRelations.target != nil {
+            let suffix = Relations(s).target
+            if let suffix { s.removeSubrange(suffix.range) }
+            let relations = Relations(s)
+            if let equation = relations.equalities.first, explicitSolve || suffix != nil || !relations.compares {
+                let lhs = Self.trimmed(s[..<equation.lowerBound])
+                let operand = String(lhs)
+                let bare = Self.bareSymbol(lhs)
+                let name = suffix?.name ?? (bare.flatMap { Self.constants.contains($0) ? nil : $0 })
+                    ?? Self.solveCandidate(in: s, variables: variables, contextual: explicitSolve,
+                                           isFunction: isFunction, valueKind: valueKind)
+                if let name = name ?? (explicitSolve ? "x" : nil) {
+                    intent = .solve(target: name, domain: domain)
+                    let left: String
+                    if let mod = InputDiagnostic.modulus(in: operand) {
+                        left = "mod(\(Self.trimmed(operand[..<mod.keyword.lowerBound])), \(Self.trimmed(operand[mod.operand])))"
+                    } else { left = operand }
+                    s = "solve(\(left)\(s[equation.lowerBound...]), \(name))"
+                } else { intent = .compare }
+            } else if explicitSolve || suffix != nil {
+                let target = suffix?.name ?? "x"
+                intent = .solve(target: target, domain: domain)
+                s = relations.compares ? "solve(\(s), \(target))" : "solve((\(s))=0, \(target))"
+            } else if relations.compares { intent = .compare }
         }
         if let issue = InputDiagnostic.emptySlot(in: s) {
             s = issue.expression
@@ -774,8 +900,7 @@ struct Reading: Equatable {
             return "log10"
         }
         if let m = expression.wholeMatch(of: /lim(?:it)?\s*\((.+),\s*(\p{L})\s*,\s*([^,]+)\)/.ignoresCase()) {
-            expression = "limit(\(Self.calculus(m.1, variable: m.2)), \(m.3), \(Self.calculus(m.2, variable: m.2)))"
-            calculusVariable = String(m.2)
+            expression = "limit(\(m.1), \(m.3), \(m.2))"
         }
         if usesCommonLog { logReading = "log₁₀" }
         if !math.implicitMultiplication,
@@ -796,10 +921,159 @@ struct Reading: Equatable {
                 return String($0.0)
             }
         }
+        scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget)
     }
 
     static let infixWords: Set<String> = ["mod", "rem", "xor", "and", "or", "nand", "nor",
                                           "times", "div", "choose", "plus", "minus"]
+
+    static let constants: Set<String> = ["π", "pi", "e", "i", "∞", "inf", "true", "false"]
+    static let nativeSymbols: Set<String> = ["x", "y", "z"]
+
+    static func bareSymbol(_ word: Substring) -> String? {
+        if word.wholeMatch(of: name) != nil { return String(word) }
+        guard let first = word.first, first == "'" || first == "\"", word.last == first else { return nil }
+        let symbol = word.dropFirst().dropLast()
+        return symbol.wholeMatch(of: name) == nil ? nil : String(symbol)
+    }
+
+    private static func solveCandidate(in source: String, variables: Set<String>, contextual: Bool,
+                                       isFunction: (String) -> Bool, valueKind: (String) -> Int32) -> String? {
+        var scopes = ScopeRegion.Cursor(scopeRegions(in: source))
+        var unitContext = UnitContext()
+        var candidate: String?
+        var rank = Int.max
+        let tokens = source.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        for (i, match) in tokens.enumerated() {
+            let word = String(match.0)
+            let index = match.range.lowerBound
+            scopes.advance(to: index)
+            let inContext = contextual || scopes.contextual > 0
+            if unitContext.consume(tokens, at: i, contextual: inContext, valueKind: valueKind) { continue }
+            guard let symbol = bareSymbol(match.0), !constants.contains(symbol.lowercased()),
+                  !infixWords.contains(symbol.lowercased()), (contextual || !variables.contains(symbol)),
+                  scopes.binders[symbol]?.isEmpty != false,
+                  !functionApplication(tokens, at: i, contextual: inContext, isFunction: isFunction)
+            else { continue }
+            guard inContext && (scopes.contextual > 0 || symbol.count == 1)
+                || valueKind(symbol) == 0 || word != symbol else { continue }
+            let priority = ["x", "y", "z"].firstIndex(of: symbol) ?? 3
+            if priority < rank {
+                candidate = symbol
+                rank = priority
+                if rank == 0 { break }
+            }
+        }
+        return candidate
+    }
+
+    static func functionApplication(_ tokens: [Regex<Substring>.Match], at i: Int, contextual: Bool,
+                                    isFunction: (String) -> Bool) -> Bool {
+        guard i + 1 < tokens.count else { return false }
+        let token = tokens[i]
+        let next = tokens[i + 1]
+        let hasOperand = next.0 == "(" || contextual && token.range.upperBound < next.range.lowerBound
+            && (next.0.first?.isNumber == true || next.0.wholeMatch(of: name) != nil)
+        return hasOperand && isFunction(String(token.0))
+    }
+
+    struct UnitContext {
+        private var active = false
+
+        mutating func consume(_ tokens: [Regex<Substring>.Match], at i: Int, contextual: Bool,
+                              valueKind: (String) -> Int32) -> Bool {
+            let token = tokens[i]
+            let word = token.0
+            let previous = i > 0 ? tokens[i - 1] : nil
+            let numberBefore = previous?.0.first?.isNumber == true
+            let spaced = previous.map { $0.range.upperBound < token.range.lowerBound } == true
+            let unitLink = previous.map { ["/", "∕", "*", "·", "⋅", "×"].contains($0.0) } == true
+            if previous?.0 == "°", word == "C" || word == "F" {
+                active = true
+                return true
+            }
+            if ((numberBefore && (spaced || contextual && word.count > 1))
+                || active && unitLink || unitLink && ["rad", "deg"].contains(word)),
+               word.wholeMatch(of: name) != nil, valueKind(String(word)) == 1 {
+                active = true
+                return true
+            }
+            if !["/", "∕", "*", "·", "⋅", "×", "^", "-", "−"].contains(word),
+               word.first?.isNumber != true { active = false }
+            return false
+        }
+    }
+
+    /// The calculator's current call signatures. A binder covers the first operand and its own
+    /// declaration. Bounds, derivative order and evaluation point stay in the enclosing scope.
+    private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil) -> [ScopeRegion] {
+        let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
+            "solve": (1, .solveTarget), "det": (-1, .freeParameter),
+            "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
+            "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
+            "sum": (3, .sumIndex), "product": (3, .sumIndex),
+            "zeros": (1, .solveTarget), "roots": (1, .solveTarget),
+        ]
+        guard !plot else { return [ScopeRegion(range: source.startIndex..<source.endIndex, binder: "x", kind: .calculusVariable)] }
+        guard source.firstMatch(of: /\b(?:solve|det|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots)\s*\(/.ignoresCase()) != nil
+        else { return [] }
+        struct Frame {
+            let call: String
+            var start: String.Index
+            var arguments: [Range<String.Index>] = []
+
+            mutating func addArgument(ending end: String.Index, in source: String) {
+                if !call.isEmpty, arguments.count < 4 {
+                    arguments.append(Reading.trimmed(source[start..<end]).indicesRange)
+                }
+            }
+        }
+        var stack: [Frame] = []
+        var scopes: [ScopeRegion] = []
+        func close(_ frame: inout Frame, at end: String.Index) {
+            guard let signature = calls[frame.call] else { return }
+            frame.addArgument(ending: end, in: source)
+            let operand = frame.arguments[0]
+            let declaration = frame.arguments.indices.contains(signature.index) ? frame.arguments[signature.index] : nil
+            let binder = declaration.flatMap { bareSymbol(source[$0]) }
+                ?? (frame.call == "zeros" ? rootTarget : nil)
+                ?? (declaration == nil && signature.kind != .sumIndex && signature.kind != .freeParameter ? "x" : nil)
+            if !operand.isEmpty { scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter)) }
+            if let binder {
+                let eliminates = signature.kind == .sumIndex || signature.kind == .solveTarget
+                    || ["lim", "limit"].contains(frame.call)
+                    || ["integrate", "integral"].contains(frame.call) && frame.arguments.count >= 3
+                        && !frame.arguments[1].isEmpty && !frame.arguments[2].isEmpty
+                    || frame.call == "diff" && frame.arguments.count == 4 && !frame.arguments[3].isEmpty
+                let quoted = declaration.map { source[$0].first == "\"" || source[$0].first == "'" } ?? false
+                for range in [operand, declaration].compactMap({ $0 }) where !range.isEmpty {
+                    scopes.append(ScopeRegion(range: range, binder: binder, kind: signature.kind,
+                                              binding: declaration?.lowerBound ?? operand.lowerBound,
+                                              eliminatesBinder: eliminates, quotedBinder: quoted))
+                }
+            }
+        }
+        var previous: Substring = ""
+        for match in source.matches(of: token) where !match.0.allSatisfy(\.isWhitespace) {
+            switch match.0 {
+            case "(", "[", "{":
+                let name = previous.lowercased()
+                stack.append(Frame(call: match.0 == "(" && calls[name] != nil ? name : "", start: match.range.upperBound))
+            case ",":
+                if let i = stack.indices.last {
+                    stack[i].addArgument(ending: match.range.lowerBound, in: source)
+                    stack[i].start = match.range.upperBound
+                }
+            case ")", "]", "}":
+                if var frame = stack.popLast() { close(&frame, at: match.range.lowerBound) }
+            default: break
+            }
+            previous = match.0
+        }
+        // The native reader also closes an omitted trailing parenthesis.
+        while var frame = stack.popLast() { close(&frame, at: source.endIndex) }
+        return scopes
+    }
 
     /// Spaces between operands are cells only in bracket rows without top-level commas.
     static func matrixSpaces(in source: String) -> Set<String.Index> {
