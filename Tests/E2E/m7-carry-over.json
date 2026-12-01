@@ -2,7 +2,7 @@
   {"paste":"1,5"},
   {"expect":{"input":"1,5","status":"Use a decimal point","wave":",","fix":"1.5"}},
   {"key":"cmd-return"},
-  {"expect":{"input":"1.5","answer":"3 ∕ 2","status":null}},
+  {"expect":{"input":"1.5","answer":"1.5","form":"Decimal","status":null}},
   {"snap":"decimal-comma-fixed"},
   {"key":"esc"},
   {"type":"floor(x) = 2"},

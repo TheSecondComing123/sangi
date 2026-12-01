@@ -98,9 +98,9 @@
     "expected": {
       "kind": "rational",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "fraction",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"
@@ -131,7 +131,7 @@
       "requestedForm": "decimal",
       "selectedForm": "decimal",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"

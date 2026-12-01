@@ -3,7 +3,7 @@
   {"expect":{"wave":",","fix":"1.5"}},
   {"snap":"pending-conversion-fix"},
   {"key":"cmd-return"},
-  {"expect":{"input":"   1.5 to ","answer":"3 ∕ 2"}},
+  {"expect":{"input":"   1.5 to ","answer":"1.5"}},
   {"key":"esc"},
   {"paste":"12\n345 + 1"},
   {"expect":{"input":"12 345 + 1","status":"Missing operator","fix":" × "}},

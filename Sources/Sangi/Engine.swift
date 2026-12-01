@@ -41,6 +41,7 @@ struct Answer: Sendable {
     var equivalentAlgebra: Int = 0
     var deferredAlgebra: Int = 0
     var supportsRoman = false
+    var scalarNotation: Reading.ScalarNotation = .none
 
     var authoredForm: AnswerForm? {
         guard typed == .base else { return typed }
@@ -129,6 +130,10 @@ struct NativeResultMetadata: Decodable, Sendable {
     }
     let offers: Offers
     let decimalDigits: Int
+    let measurementDecimal: Bool
+    let conversion: Bool
+    let authoredConstant: Bool
+    let authoredUncertainty: Bool
     let note: String?
 }
 
@@ -156,6 +161,8 @@ private struct LegacyFlags {
 
 /// Retains the calculator's exact result independently of the displayed form.
 final class EngineValue: @unchecked Sendable {
+    private static let liveValues = DispatchGroup()
+
     let handle: OpaquePointer
     let symbols: [String: String]
     let snapshot: String?
@@ -163,13 +170,24 @@ final class EngineValue: @unchecked Sendable {
         self.handle = handle
         self.symbols = symbols
         self.snapshot = snapshot
+        Self.liveValues.enter()
     }
     deinit {
         let address = UInt(bitPattern: handle)
         Engine.queue.async {
             qalc_calculator_enter(1)
-            defer { qalc_calculator_leave() }
             qalc_value_destroy(OpaquePointer(bitPattern: address))
+            qalc_calculator_leave()
+            Self.liveValues.leave()
+        }
+    }
+
+    /// Once the CLI has released its results, drain value destruction and native work.
+    static func waitForCleanup() async {
+        await withCheckedContinuation { continuation in
+            liveValues.notify(queue: Engine.queue) {
+                Engine.queue.async(flags: .barrier) { continuation.resume() }
+            }
         }
     }
 }
@@ -205,6 +223,18 @@ final class Engine: Sendable {
 
     func evaluateRetaining(_ input: EvaluationInput) async -> Answer {
         await run(input.source, captureValue: true, canonical: true, math: input.math, typed: input)
+    }
+
+    func evaluateLegacyCLI(_ source: String) async -> Answer {
+        let math = MathOptions()
+        let answer = await run(source, math: math, legacyDefaults: true)
+        guard !answer.isError, !answer.stopped, let value = answer.value,
+              let request = Resolver.defaultSelection(for: answer).formatRequest else { return answer }
+        let shown = await formatAutomatic(request, value: value, math: math)
+        guard !shown.isError, !shown.stopped, !shown.text.isEmpty else { return answer }
+        var result = shown
+        result.text = Resolver.displayText(shown)
+        return result
     }
 
     func restore(_ payload: ResultClipboard.Payload, preview: Bool = false) async -> EngineValue? {
@@ -252,11 +282,22 @@ final class Engine: Sendable {
         await run("", resuming: resuming, formatting: value, math: math, formatRequest: form, hold: hold)
     }
 
+    func formatAutomatic(_ request: FormRequest, value: EngineValue, math: MathOptions) async -> Answer {
+        var answer = await format(request, value: value, math: math)
+        if request.form == .decimal, request.parameter == nil,
+           case .number(let number) = answer.tree, let scientific = Resolver.scientificOutsideDecimalRange(number) {
+            answer.tree = .number(scientific)
+            answer.text = scientific
+        }
+        return answer
+    }
+
     private func run(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                      bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                      diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                      formatting: EngineValue? = nil, math: MathOptions, typed: EvaluationInput? = nil,
-                     formatRequest: FormRequest? = nil, preview: Bool = false, hold: FlintHold? = nil) async -> Answer {
+                     formatRequest: FormRequest? = nil, preview: Bool = false, hold: FlintHold? = nil,
+                     legacyDefaults: Bool = false) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         guard expression.utf8.count <= EvaluationInput.maxBytes else {
             return Answer(text: "", isError: true, message: "Input is too large", nativeStatus: QALC_STATUS_SIZE_LIMIT)
@@ -371,7 +412,9 @@ final class Engine: Sendable {
                             localSymbols[String($0.0)] ?? String($0.0)
                         }
                     }
-                    let nativeForm = if form == .exact, let typed = reading.form, typed.isPolynomial { typed } else { form }
+                    let nativeForm: AnswerForm = if form == .exact, let typed = reading.form, typed.isPolynomial { typed }
+                        else if form == .fraction { .exact }
+                        else { form }
                     let options = nativeForm.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
                         | (reading.complex ? 512 : 0)
@@ -395,12 +438,16 @@ final class Engine: Sendable {
                     var nativeStatus: QalcStatusCode?
                     var checkpoint: EngineValue?
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
-                        if typed != nil || formatRequest != nil {
+                        let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
+                            !reading.factor && !reading.expand && !reading.simplify
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy {
                             let requested = reading.formConflict.isEmpty ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let authoredBase = reading.form == .base && reading.formConflict.isEmpty
-                            var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(preferred ?? .exact),
-                                                                   reading: reading, canonical: canonical && !authoredBase, math: math)
+                            let baseForm = preferred ?? nativeForm.id
+                            var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(baseForm),
+                                                                   reading: reading, canonical: canonical && !(typed != nil && authoredBase),
+                                                                   math: math)
                             var result = QalcEvalResult()
                             defer { qalc_eval_result_clear(&result) }
                             if let formatting {
@@ -574,7 +621,8 @@ final class Engine: Sendable {
                                                           writtenForm: reading.writtenForm, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews,
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
-                                                          deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman))
+                                                          deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman,
+                                                          scalarNotation: reading.scalarNotation))
                 }
             }
         } onCancel: {
@@ -595,6 +643,8 @@ final class Engine: Sendable {
         options.max_decimals = Int32(clamping: math.decimalPlaces)
         if case .places(let count) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count))
+        } else if case .significantFigures(let count) = form.parameter {
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_SIGNIFICANT_FIGURES, value: Int32(clamping: count))
         } else if case .base(let base) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base))
         }

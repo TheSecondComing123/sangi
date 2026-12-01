@@ -66,7 +66,7 @@ func equationsAreNotAssignments(_ input: String) {
     #expect(model.variables.last?.answer.text == "5")
     model.input = "5 km/h to m/s"
     await model.waitForEvaluation()
-    #expect(model.answer == "(25 ∕ 18) m ∕ s")
+    #expect(model.answer == "1.38889 m/s")
     model.input = "5 m to cm"
     await model.waitForEvaluation()
     #expect(model.answer == "500 cm")

@@ -306,7 +306,7 @@ func decimalPlacesKeepNonzeroValues(_ source: String, _ places: Int, _ expected:
     let model = BarModel()
     for (source, plain, unicode) in [
         ("30deg", "30°", "30°"), ("3 kg", "3 kg", "3 kg"), ("infinity", "inf", "+∞"),
-        ("-1/3", "-1/3", "−⅓"), ("5 km/h to m/s", "25/18 m/s", "25⁄18 m/s"),
+        ("-1/3", "-1/3", "−⅓"), ("5 km/h to m/s as exact", "25/18 m/s", "25⁄18 m/s"),
     ] {
         model.exactCopy = .plain
         model.input = source

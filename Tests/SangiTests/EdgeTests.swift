@@ -389,7 +389,7 @@ func evaluateInProcess(_ source: String, environment: [String: String] = Process
     #expect(model.diagnostic?.range == NSRange(location: 4, length: 1))
     #expect(model.applyFix())
     await model.waitForEvaluation()
-    #expect(model.input == "   1.5 to " && model.answer == "3 ∕ 2")
+    #expect(model.input == "   1.5 to " && model.answer == "1.5")
 
     for source in ["𝟐 + 1,5", "a = 𝟐 + 1,5", "e\u{0301} + 1,5", "\u{200B}1,5"] {
         model.input = source

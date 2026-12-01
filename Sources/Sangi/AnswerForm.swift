@@ -5,14 +5,14 @@ import Foundation
 enum AnswerForm: Int, CaseIterable {
     case exact, decimal, hex, binary, factors, scientific, latex, code, base
     case combined, factored, expanded, partialFractions, division
-    case octal, roman
+    case octal, roman, fraction
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
-         .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman][rawValue]
+         .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction][rawValue]
     }
 
     var title: String { id.label }

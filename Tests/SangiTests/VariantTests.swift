@@ -57,7 +57,7 @@ func sameAnswer(_ input: String, _ expected: String) async {
 @Test(arguments: [
     ("255 to hex", AnswerForm.hex), ("255 in hex", .hex), ("255 → hex", .hex), ("255 -> hex", .hex), ("255 as hexadecimal", .hex),
     ("hex 255", .hex), ("255 to bin", .binary), ("255 to binary", .binary), ("binary 255", .binary),
-    ("1/3 to decimal", .decimal), ("1/3 in dec", .decimal), ("decimal 1/3", .decimal), ("0.75 to fraction", .exact),
+    ("1/3 to decimal", .decimal), ("1/3 in dec", .decimal), ("decimal 1/3", .decimal), ("0.75 to fraction", .fraction),
     ("2^200 to sci", .scientific), ("2^200 in scientific", .scientific), ("sqrt(8) to latex", .latex), ("sqrt(8) as python", .code),
     ("bin 255", .binary), ("hex −255", .hex), ("hex 2×3", .hex), ("scientific 1e16", .scientific),
     ("hex 255 to binary", .binary),

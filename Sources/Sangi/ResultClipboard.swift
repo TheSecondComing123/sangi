@@ -20,6 +20,7 @@ struct ResultClipboard: Sendable {
         let fidelity: Fidelity
         let interpretation: Interpretation
         let form: FormID
+        var automaticRule: SelectionRule? = nil
     }
 
     private struct Envelope: Codable {
@@ -133,6 +134,10 @@ private extension ResultClipboard.Payload {
               conditions.count <= 32 else { return false }
         if let searchRange = interpretation.searchRange,
            searchRange.wholeMatch(of: /−?[0-9]{1,12}…−?[0-9]{1,12}/) == nil { return false }
+        if let automaticRule {
+            guard let choice = AnswerForm(idOrLegacyAlias: form.rawValue),
+                  DefaultSelection(form: choice, rule: automaticRule).formatRequest?.form == form else { return false }
+        }
         return conditions.allSatisfy { condition in
             let predicate = condition.predicate
             switch predicate.kind {

@@ -147,11 +147,15 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
 
 @Test func legacyEvalCLICompatibility() throws {
     let success = try cli(["2+2", "1/3"])
-    #expect(success.exit == 0 && success.output == "4\n1 ∕ 3\n" && success.error.isEmpty)
+    #expect(success.exit == 0 && success.output == "4\n1 ∕ 3\n")
+    #expect(success.error.isEmpty, "Unexpected stderr: \(success.error)")
     let unary = try cli(["--pi", "--sqrt(4)", "--x", "--xy"])
     #expect(unary.exit == 0 && unary.output == "π\n2\nx\nxy\n")
     let assignment = try cli(["x=2", "0.1+0.2=0.3", "0.1+0.2=0.4"])
     #expect(assignment.exit == 0 && assignment.output == "x = 2\ntrue\nfalse\n" && assignment.error.isEmpty)
+    let defaults = try cli(["0.375", "6.02e23*2", "100 km/h to m/s"])
+    #expect(defaults.exit == 0 && defaults.output == "0.375\n1.204 × 10²⁴\n≈ 27.7778 m/s\n")
+    #expect(defaults.error.isEmpty, "Unexpected stderr: \(defaults.error)")
     let usage = try cli([])
     #expect(usage.exit == 2 && usage.output.isEmpty && usage.error.hasPrefix("usage:") && usage.error.split(separator: "\n").count == 1)
     let failed = try cli(["2+2", "5 kg+3 m", "2"])

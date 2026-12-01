@@ -12,26 +12,35 @@ enum EvaluationCLI {
             exit(2)
         }
         Task {
-            let resolver = Resolver()
-            if let input = invocation.expression {
-                let resolution = await resolver.evaluate(EvaluationInput(input, request: invocation.form))
-                if invocation.json {
-                    emit(input: input, resolution: resolution)
-                } else {
-                    if let text = resolution.view?.text {
-                        print(text)
-                    } else if resolution.status.successful, let info = resolution.status.info {
-                        print(info.message)
-                    }
-                    if !resolution.status.successful {
-                        error("\(input): \(resolution.status.info?.message ?? "no answer")")
-                    }
-                }
-                exit(resolution.status.successful ? 0 : 1)
-            }
-            exit(await stream(resolver: resolver, form: invocation.form) ? 0 : 1)
+            await finish(evaluate(invocation))
         }
         dispatchMain()
+    }
+
+    static func finish(_ status: Int32) async -> Never {
+        await EngineValue.waitForCleanup()
+        exit(status)
+    }
+
+    private static func evaluate(_ invocation: Invocation) async -> Int32 {
+        let resolver = Resolver()
+        guard let input = invocation.expression else {
+            return await stream(resolver: resolver, form: invocation.form) ? 0 : 1
+        }
+        let resolution = await resolver.evaluate(EvaluationInput(input, request: invocation.form))
+        if invocation.json {
+            emit(input: input, resolution: resolution)
+        } else {
+            if let text = resolution.view?.text {
+                print(text)
+            } else if resolution.status.successful, let info = resolution.status.info {
+                print(info.message)
+            }
+            if !resolution.status.successful {
+                error("\(input): \(resolution.status.info?.message ?? "no answer")")
+            }
+        }
+        return resolution.status.successful ? 0 : 1
     }
 
     private struct Invocation {

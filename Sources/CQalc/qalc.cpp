@@ -121,6 +121,11 @@ struct EvaluationEvidence {
     const char *kind = nullptr;
     const char *coverage = nullptr;
     bool estimate = false;
+    bool measurementDecimal = false;
+    bool conversion = false;
+    bool authoredConstant = false;
+    bool authoredUncertainty = false;
+    int significantFigures = 0;
 };
 
 struct FlintBarrier {
@@ -2697,6 +2702,123 @@ static PrintOptions decimalOptions(const Number &part, PrintOptions options) {
     return options;
 }
 
+static bool shortRational(const Number &number) {
+    if (number.isApproximate() || !number.isRational()) return false;
+    const auto rational = number.internalRational();
+    return number.isInteger() || (mpz_cmpabs_ui(mpq_numref(rational), 999) <= 0 &&
+                                  mpz_cmp_ui(mpq_denref(rational), 999) <= 0);
+}
+
+static bool terminatingDecimal(const Number &number) {
+    if (number.isApproximate() || !number.isRational()) return false;
+    mpz_class denominator(mpq_denref(number.internalRational()));
+    mpz_remove(denominator.get_mpz_t(), denominator.get_mpz_t(), mpz_class(2).get_mpz_t());
+    mpz_remove(denominator.get_mpz_t(), denominator.get_mpz_t(), mpz_class(5).get_mpz_t());
+    return denominator == 1;
+}
+
+static MathStructure *numericMagnitude(MathStructure &value) {
+    if (value.isNumber() && value.number().isReal()) return &value;
+    if (!value.isMultiplication()) return nullptr;
+    MathStructure *part = nullptr;
+    for (size_t i = 0; i < value.size(); ++i) {
+        auto &child = value[i];
+        if (child.isNumber() && child.number().isReal() && !part) part = &child;
+        else if (!hasUnit(child)) return nullptr;
+    }
+    return part;
+}
+
+static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathStructure &value, bool conversion) {
+    if (conversion && hasUnit(value)) {
+        if (const auto *part = numericMagnitude(value)) return !terminatingDecimal(part->number());
+        if (!value.isMultiplication()) return false;
+        bool pi = false, angle = false;
+        for (size_t i = 0; i < value.size(); ++i) {
+            const auto &part = value[i];
+            if (part.isNumber()) continue;
+            if (part.isUnit() && part.unit()->baseUnit() == c->getRadUnit()->baseUnit()) angle = true;
+            else if (hasUnit(part)) continue;
+            else if (part.isVariable() && part.variable()->id() == VARIABLE_ID_PI) pi = true;
+            else return true;
+        }
+        // Exact rational multiples of pi in angle units are useful identities.
+        if (pi && !angle) return true;
+        return false;
+    }
+    if (!parsed.isFunction() || hasUnit(value) || !value.representsReal() ||
+        value.containsUnknowns() || value.isInfinity()) return false;
+    const auto &name = parsed.function()->referenceName();
+    for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "covar",
+                                  "corr", "percentile", "normcdf", "normdist", "norminv", "binomdist",
+                                  "poissondist", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
+        if (name == statistic) return !value.isNumber() || !shortRational(value.number());
+    }
+    return false;
+}
+
+// Round directly from the retained number. Read the exponent after rounding so a
+// carry across a display threshold selects the correct notation.
+static std::string roundForDisplay(Calculator *c, Number &number, int figures, bool scientific,
+                                   PrintOptions &options, bool &changed) {
+    PrintOptions rounding;
+    rounding.number_fraction_format = FRACTION_DECIMAL;
+    rounding.min_exp = EXP_PURE;
+    rounding.max_decimals = figures - 1;
+    rounding.decimalpoint_sign = ".";
+    rounding.interval_display = INTERVAL_DISPLAY_MIDPOINT;
+    const int precision = c->getPrecision();
+    c->setPrecision(figures);
+    const auto text = number.print(rounding);
+    c->setPrecision(precision);
+    if (c->aborted()) return {};
+    const auto marker = text.find_first_of("Ee");
+    const int exponent = marker == std::string::npos ? 0 : std::atoi(text.c_str() + marker + 1);
+    Number rounded(text);
+    changed = number.isApproximate() || !number.equals(rounded);
+    number = rounded;
+    options.number_fraction_format = FRACTION_DECIMAL_EXACT;
+    options.use_max_decimals = false;
+    const bool exponential = scientific || exponent < -3 || exponent >= 6;
+    options.min_exp = exponential ? EXP_PURE : EXP_NONE;
+    std::string mantissa = text.substr(0, marker);
+    const bool negative = !mantissa.empty() && mantissa.front() == '-';
+    if (negative) mantissa.erase(0, 1);
+    if (mantissa.find('.') != std::string::npos) {
+        while (mantissa.back() == '0') mantissa.pop_back();
+        if (mantissa.back() == '.') mantissa.pop_back();
+    }
+    if (exponential) {
+        mantissa += "E" + std::to_string(exponent);
+    } else if (exponent != 0) {
+        if (const auto point = mantissa.find('.'); point != std::string::npos) mantissa.erase(point, 1);
+        const int point = exponent + 1;
+        if (point <= 0) mantissa = "0." + std::string(-point, '0') + mantissa;
+        else if (size_t(point) >= mantissa.size()) mantissa.resize(point, '0');
+        else mantissa.insert(point, 1, '.');
+    }
+    if (negative) mantissa.insert(0, "−");
+    if (auto sign = mantissa.find("E-"); sign != std::string::npos) mantissa.replace(sign + 1, 1, "−");
+    return mantissa;
+}
+
+static bool authoredConstant(const MathStructure &parsed) {
+    if (parsed.isVariable()) return parsed.variable()->isKnown();
+    if (parsed.isFunction() || parsed.isVector()) return false;
+    if (parsed.isPower()) return authoredConstant(parsed[0]);
+    for (size_t i = 0; i < parsed.size(); ++i)
+        if (authoredConstant(parsed[i])) return true;
+    return false;
+}
+
+static bool authoredUncertainty(const MathStructure &parsed) {
+    if (parsed.isNumber()) return parsed.number().isInterval();
+    if (isCall(parsed, FUNCTION_ID_INTERVAL) || isCall(parsed, FUNCTION_ID_UNCERTAINTY)) return true;
+    for (size_t i = 0; i < parsed.size(); ++i)
+        if (authoredUncertainty(parsed[i])) return true;
+    return false;
+}
+
 static std::string decimalVector(const MathStructure &m, const PrintOptions &po, std::string &json) {
     if (m.isVector()) {
         std::string text = "[";
@@ -3037,8 +3159,10 @@ class ValueSnapshot {
             const auto *unit = opaque ? static_cast<const AngleUnitToken *>(m.function())->unit : m.unit();
             const auto &name = unit->referenceName();
             const auto *prefix = opaque ? nullptr : m.prefix();
-            if (!atom(name) || (prefix && !atom(prefix->referenceName()))) return false;
-            out << (opaque ? "a " : "u ") << name << ' ' << (prefix ? prefix->referenceName() : "-") << ' ';
+            const std::string prefixName = !prefix ? "-" : prefix == shared()->getDecimalNullPrefix() ? "~d"
+                : prefix == shared()->getBinaryNullPrefix() ? "~b" : prefix->referenceName();
+            if (!atom(name) || !atom(prefixName)) return false;
+            out << (opaque ? "a " : "u ") << name << ' ' << prefixName << ' ';
             return true;
         }
         if (m.isFunction()) {
@@ -3093,7 +3217,8 @@ class ValueSnapshot {
             std::string prefixName;
             if (!(in >> prefixName) || !atom(prefixName)) return false;
             auto *unit = c->getActiveUnit(name);
-            auto *prefix = prefixName == "-" ? nullptr : c->getPrefix(prefixName);
+            auto *prefix = prefixName == "-" ? nullptr : prefixName == "~d" ? c->getDecimalNullPrefix()
+                : prefixName == "~b" ? c->getBinaryNullPrefix() : c->getPrefix(prefixName);
             if (!unit || (prefixName != "-" && !prefix)) return false;
             m.set(unit, prefix);
             return tag == 'u' || substituteAngleUnits(c, m, false);
@@ -3482,6 +3607,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     // unit targets ("to cm") stay in the expression for calculate(). Sangi's forms (hex, decimal…) arrive as `form`.
     std::string to, units, from = input;
     if (c->separateToExpression(input, to, eo, true)) {
+        if (evidence) evidence->conversion = true;
         from = input;
         Number base;
         bool to_factors = false;
@@ -4469,10 +4595,32 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return fail(sanity_warning.empty() ? "This base needs a whole number" : sanity_warning, QALC_STATUS_UNSUPPORTED);
     if (form == 8 && po.base == BASE_DECIMAL) form = 0;
     if (form == 0 && hasUnit(result)) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
+    if (evidence && !formatOnly && !preview && !boolean && solve_variable.empty()) {
+        evidence->authoredUncertainty = from.find("±") != std::string::npos ||
+            from.find("+/-") != std::string::npos || authoredUncertainty(parsed);
+        evidence->measurementDecimal = !evidence->authoredUncertainty && measurementDecimal(c, parsed, result, !units.empty());
+        if (!evidence->conversion && real && !hasUnit(result) && !result.isNumber())
+            evidence->authoredConstant = authoredConstant(parsed);
+    }
     if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
     bool negative_scientific = false;
     const bool exactSymbolicCalls = result.containsUnknowns() && containsPreservedCall(result);
-    if (form == 1 && !exactSymbolicCalls) {
+    bool automaticRounded = false;
+    std::string automaticNumber;
+    if (evidence && evidence->significantFigures && (form == 1 || form == 5) && !exactSymbolicCalls) {
+        if (!numericMagnitude(result)) {
+            eo.approximation = APPROXIMATION_APPROXIMATE;
+            eo.keep_prefixes = true;
+            result.eval(eo);
+        }
+        if (auto *part = numericMagnitude(result); part && !part->number().isInfinite()) {
+            Number number(part->number());
+            auto numberText = roundForDisplay(c, number, evidence->significantFigures, form == 5, po, automaticRounded);
+            part->set(number);
+            if (part == &result) automaticNumber = std::move(numberText);
+            else result.setApproximate(false, true);
+        }
+    } else if (form == 1 && !exactSymbolicCalls) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
         if (!result.isNumber()) {
             eo.approximation = APPROXIMATION_APPROXIMATE;
@@ -4553,12 +4701,16 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string componentTree;
     const bool decimalComponents = form == 1 && solve_variable.empty() &&
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
-    std::string answer = decimalComponents ? decimalVector(result, po, componentTree)
+    std::string answer = !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : display.print(text_options);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()
         && answer.find('E') == std::string::npos) answer += "E0";
     if (negative_scientific) answer = "−" + answer;
+    if (evidence && evidence->significantFigures && hasUnit(result)) {
+        for (size_t pos = 0; (pos = answer.find(" ∕ ", pos)) != std::string::npos; ++pos)
+            answer.replace(pos, strlen(" ∕ "), "/");
+    }
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
     if (canonical && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
@@ -4604,7 +4756,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             }
         }
     }
-    if (approx || result.isApproximate()) result_flags |= 1;
+    if (automaticRounded || (automaticNumber.empty() && (approx || result.isApproximate()))) result_flags |= 1;
     std::string json;
     if (tree) {
         if (isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && display.isMultiplication() && display.size() == 2 &&
@@ -4628,7 +4780,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             json += ']';
         } else if (decimalComponents) {
             json = std::move(componentTree);
-        } else if (boolean || base_mark || form == 5 && result.isNumber()) {
+        } else if (boolean || base_mark || !automaticNumber.empty() || form == 5 && result.isNumber()) {
             json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
             json += ']';
@@ -4864,6 +5016,8 @@ char *qalc_request_conditions(const QalcRequest *request) {
 
 static void evaluateTyped(QalcRequest *request, const char *expression, const QalcEvalOptions &options, QalcEvalResult *result) {
     EvaluationEvidence evidence;
+    if (options.parameter.kind == QALC_PARAMETER_SIGNIFICANT_FIGURES)
+        evidence.significantFigures = std::clamp(options.parameter.value, 1, 30);
     const int form = legacyOptions(options, request->formatted && !request->formatted->algebra, evidence);
     const int places = std::clamp(options.parameter.kind == QALC_PARAMETER_PLACES
         ? options.parameter.value : options.max_decimals, 0, 30);
@@ -4899,6 +5053,10 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         json += ",\"searchLower\":\"" + std::to_string(-rootRange) + "\",\"searchUpper\":\"" + std::to_string(rootRange) + "\"";
     json += ",\"conditions\":" + conditionsJSON(request->conditions);
     json += ",\"decimalDigits\":" + std::to_string(digits);
+    json += evidence.measurementDecimal ? ",\"measurementDecimal\":true" : ",\"measurementDecimal\":false";
+    json += evidence.conversion ? ",\"conversion\":true" : ",\"conversion\":false";
+    json += evidence.authoredConstant ? ",\"authoredConstant\":true" : ",\"authoredConstant\":false";
+    json += evidence.authoredUncertainty ? ",\"authoredUncertainty\":true" : ",\"authoredUncertainty\":false";
     json += ",\"offers\":{";
     auto offer = [&](const char *name, bool available) {
         quote(json, name);

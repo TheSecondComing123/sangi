@@ -733,6 +733,9 @@ final class E2E {
             if key == "minBarHeight", let minimum = expected[key] as? Double {
                 return panel.frame.height >= minimum ? nil : "bar height expected at least \(minimum), got \(panel.frame.height)"
             }
+            if key == "maxBarHeight", let maximum = expected[key] as? Double {
+                return panel.frame.height <= maximum ? nil : "bar height expected at most \(maximum), got \(panel.frame.height)"
+            }
             guard let actual = state[key]?() else { return "unknown expectation \(key)" }
             let wanted = Self.json(expected[key]!)
             let got = Self.json(actual)

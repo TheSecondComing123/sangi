@@ -74,7 +74,7 @@
   {"expect":{"suggestion":"mph","example":"(78125 ∕ 25146) mph","suggestionAnnouncement":"mile per hour, fraction 78125 over 25146, end fraction miles per hour"}},
   {"key":"up"},
   {"key":"tab"},
-  {"expect":{"input":"5 km/h to m/s","answer":"(25 ∕ 18) m ∕ s","suggestions":[]}},
+  {"expect":{"input":"5 km/h to m/s","answer":"1.38889 m/s","form":"Decimal","approximate":true,"suggestions":[]}},
   {"key":"esc"},
   {"type":"5 kg in "},
   {"expect":{"suggestion":"g","example":"5000 g"}},

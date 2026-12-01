@@ -6,15 +6,14 @@
     "expected": {
       "kind": "exact-real",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "decimal",
       "rowForms": [
-        "exact",
         "decimal",
         "latex",
         "code"
       ],
       "answer": "−0.98803162",
-      "copy": "-0.98803162",
+      "copy": "−0.98803162",
       "retainedFidelity": "rounded",
       "displayFidelity": "rounded",
       "conditions": [],
@@ -36,9 +35,9 @@
     "expected": {
       "kind": "rational",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "fraction",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"
@@ -65,9 +64,9 @@
     "expected": {
       "kind": "rational",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "fraction",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"
@@ -95,9 +94,9 @@
     "expected": {
       "kind": "rational",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "fraction",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"
@@ -126,9 +125,9 @@
     "expected": {
       "kind": "rational",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "fraction",
       "rowForms": [
-        "exact",
+        "fraction",
         "decimal",
         "latex",
         "code"

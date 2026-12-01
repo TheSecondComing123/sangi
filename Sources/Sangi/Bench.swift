@@ -133,7 +133,11 @@ enum Bench {
         }
         if let hold, await !hold.reached() { throw Failure(description: "two FLINT slots were not admitted") }
         var scores: [Sample] = []
-        for (name, source, expected) in [("numeric", "2+3", "5"), ("rational", "1/3+1/4", "7 ∕ 12")] {
+        for (name, source, expected) in [
+            ("numeric", "2+3", "5"),
+            ("rational", "1/3+1/4", "7 ∕ 12"),
+            ("conversion", "100 km/h to m/s", "27.7778 m/s"),
+        ] {
             var samples: [Double] = []
             for _ in 0..<50 {
                 editor.insertText("", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))

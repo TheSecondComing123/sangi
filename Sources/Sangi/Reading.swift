@@ -68,6 +68,10 @@ struct ScopeRegion: Equatable {
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
+    enum ScalarNotation: Equatable, Sendable {
+        case none, exact, scientific, decimal
+    }
+
     static let previewLimit = 512
     static var token: Regex<Substring> { #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
@@ -189,6 +193,7 @@ struct Reading: Equatable {
     var authoredAngles: [Range<String.Index>: String] = [:]
     var implicitDegrees = false
     var percentStart: String?
+    var scalarNotation: ScalarNotation = .none
 
     static let unitAliases = ["lbs": "lb", "kgs": "kg", "mins": "min", "yrs": "yr",
                               "sec": "s", "secs": "s", "mo": "month", "sqft": "ft^2", "degc": "°C", "degf": "°F"]
@@ -913,6 +918,7 @@ struct Reading: Equatable {
             return
         }
         let operators = expression.matches(of: Self.token)
+        scalarNotation = Self.scalarNotation(in: operators, isFunction: isFunction, caretIsXOR: math.caretIsXOR)
         validateXOR = operators.contains {
             $0.0 == "⊕" || $0.0.lowercased() == "xor" || math.caretIsXOR && $0.0 == "^"
         }
@@ -926,6 +932,61 @@ struct Reading: Equatable {
         }
         authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
         scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget)
+    }
+
+    private static func scalarNotation(in tokens: [Regex<Substring>.Match], isFunction: (String) -> Bool,
+                                       caretIsXOR: Bool) -> ScalarNotation {
+        var notation = ScalarNotation.none
+        var depth = 0
+        var ignoredDepth: Int?
+        var startsArguments = false
+        var exponent = false
+        var exponentOperand = false
+        for token in tokens {
+            let word = token.0
+            if word.first?.isWhitespace == true { continue }
+            let power = word == "**" || word == "^" && !caretIsXOR
+            if word == "(" || word == "[" {
+                depth += 1
+                if ignoredDepth == nil, word == "[" || startsArguments || exponent && !exponentOperand {
+                    ignoredDepth = depth
+                    exponentOperand = exponent
+                }
+                startsArguments = false
+                continue
+            }
+            if word == ")" || word == "]" {
+                if ignoredDepth == depth { ignoredDepth = nil }
+                depth -= 1
+                continue
+            }
+            if ignoredDepth != nil { continue }
+            if power {
+                exponent = true
+                exponentOperand = false
+                continue
+            }
+            if exponent {
+                if !exponentOperand {
+                    if ["+", "-", "−", "√", "∛", "∜"].contains(word) { continue }
+                    exponentOperand = true
+                    startsArguments = word.first?.isLetter == true && isFunction(String(word))
+                    continue
+                }
+                if word == "!" { continue }
+                exponent = false
+            }
+            if ["/", "∕", "÷", "√", "∛", "∜", "π", "pi", "e", "sqrt", "cbrt", "root"].contains(word.lowercased()) {
+                return .exact
+            }
+            startsArguments = word.first?.isLetter == true && isFunction(String(word))
+            if word.first?.isNumber == true || word.first == "." {
+                if word.prefixMatch(of: /0[xXbBoO]/) != nil { continue }
+                if word.firstMatch(of: /[eE][+−-]?[0-9]+$/) != nil { notation = .scientific }
+                else if notation == .none, word.count > 1, word.contains(".") { notation = .decimal }
+            }
+        }
+        return notation
     }
 
     private static func angleTokens(_ tokens: [Regex<Substring>.Match]) -> [Range<String.Index>: String] {
@@ -1219,7 +1280,7 @@ struct Reading: Equatable {
         "hex": .hex, "hexadecimal": .hex, "bin": .binary, "binary": .binary,
         "dec": .decimal, "decimal": .decimal, "decimals": .decimal, "sci": .scientific, "scientific": .scientific,
         "latex": .latex, "tex": .latex, "code": .code, "python": .code,
-        "exact": .exact, "fraction": .exact, "fractions": .exact, "frac": .exact,
+        "exact": .exact, "fraction": .fraction, "fractions": .fraction, "frac": .fraction,
         "combined": .combined, "factored": .factored, "partial fractions": .partialFractions, "division": .division,
         "factors": nil, "factor": nil, "factorization": nil, "factorisation": nil, "primes": nil,
     ]

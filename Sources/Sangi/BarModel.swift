@@ -1223,11 +1223,17 @@ final class BarModel {
                 }
             } else { source = evaluationSource }
             let authored = exact.authoredForm
+            let defaultSelection = Resolver.defaultSelection(for: exact)
+            let exactChoice = Resolver.exactChoice(for: exact)
             if newExpression, !continuing, !preservingSelection {
-                requestedForm = authored ?? exact.polynomialForm ?? .exact
+                if let authored, Resolver.requestedForm(authored.id, for: exact) != authored.id {
+                    requestedForm = exactChoice
+                } else { requestedForm = authored ?? defaultSelection.form }
             }
             if restoredFullLine, let pasted, let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue) {
-                requestedForm = exact.isInteger && form == .factored ? .factors : form
+                requestedForm = if exact.isInteger && form == .factored { .factors }
+                    else if form == .exact { exactChoice }
+                    else { form }
             }
             let language = exact.codeLanguage ?? codeLanguage
             let code = Resolver.availableCode(for: exact, language: language)
@@ -1242,19 +1248,22 @@ final class BarModel {
             }
             #if DEBUG
             if let launchForm {
-                let launchOffers = Resolver.offers(for: exact, code: code, requested: launchForm)
-                if let form = (launchOffers.row + launchOffers.named + launchOffers.equivalent).first(where: { $0.id == launchForm }) {
+                let id = Resolver.requestedForm(launchForm, for: exact)
+                let launchOffers = Resolver.offers(for: exact, code: code, requested: id)
+                if let form = (launchOffers.row + launchOffers.named + launchOffers.equivalent).first(where: { $0.id == id }) {
                     requestedForm = form
                     available = launchOffers
                 }
                 self.launchForm = nil
             }
             #endif
-            let selected = available.contains(requestedForm) ? requestedForm : exact.polynomialForm ?? available.row.first ?? .exact
+            var selected = available.contains(requestedForm) ? requestedForm : defaultSelection.form
             if !available.contains(requestedForm), authored == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
                 case .scientific: "Scientific needs a real number"
+                case .fraction: "Fraction needs an exact rational number"
+                case .exact: "Exact needs an exact value"
                 case .code: "This answer has no \(language.rawValue) form"
                 case .latex: "This answer has no LaTeX form"
                 case .roman: "Roman needs a whole number from 1 to 9999"
@@ -1267,11 +1276,34 @@ final class BarModel {
             }
 
             let key = WorkKey(input: typed, form: requestedForm, math: selected == .decimal ? math : options, bindings: bindings)
+            let automaticRule: SelectionRule? = if let payload = pasted?.payload,
+                restoredFullLine || expression == presentedInput, payload.form == selected.id {
+                payload.automaticRule
+            } else if selected == defaultSelection.form && authored != selected {
+                defaultSelection.rule
+            } else { nil }
+            let automatic = automaticRule.flatMap { DefaultSelection(form: selected, rule: $0).formatRequest }
             var shown = exact
             switch selected {
-            case .exact: break
+            case .exact, .fraction: break
             case let form where form == exact.polynomialForm: break
+            case _ where automatic != nil && exact.value != nil:
+                if let automatic, let value = exact.value {
+                    let formatted = await engine.formatAutomatic(automatic, value: value, math: math)
+                    guard !Task.isCancelled, revision == generation else { return }
+                    if formatted.stopped { return halt(formatted, source: expression, key: key, preserve: false) }
+                    if formatted.isBusy { return busy(preserve: false) }
+                    if formatted.isError || formatted.text.isEmpty {
+                        selected = available.row.first ?? exactChoice
+                        if let message = formatted.message { next = .warning(AttributedString(message)) }
+                    } else {
+                        shown = formatted
+                    }
+                }
             case .decimal where !exact.hasDecimal && !exact.approximate && pasted?.payload.form != .decimal: break
+            case .decimal where defaultSelection.rule == .canonical && defaultSelection.form == .decimal &&
+                authored != .decimal && exact.note == nil && pasted?.payload.form != .decimal:
+                break
             case .latex:
                 let latex = exact.tree?.latex ?? exact.text
                 shown = Answer(text: exact.visibleConditions.isEmpty ? latex : AnswerForm.conditionedLatex(latex),
@@ -1339,7 +1371,9 @@ final class BarModel {
             resolution = Resolver.presentation(source: exact, shown: shown, form: selected,
                                                offers: available.selecting(explicitEquivalent),
                                                input: EvaluationInput(expression, request: authored.map { FormRequest($0.id) },
-                                                                      math: options))
+                                                                      math: options),
+                                               rule: automatic?.form == selected.id ? automaticRule ?? .canonical
+                                                   : authored != nil ? .explicit : .canonical)
             answer = shown.text
             approximate = shown.approximate
             tree = shown.tree
@@ -1612,7 +1646,10 @@ final class BarModel {
         let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,
                                                                      caretIsXOR: math.caretIsXOR, searchRange: exact.searchRange)
         return .init(v: 1, value: snapshot, conditions: exact.conditions, fidelity: exact.isEstimate ? .estimate : exact.retainedFidelity,
-                     interpretation: interpretation, form: shownForm.id)
+                     interpretation: interpretation, form: shownForm.id,
+                     automaticRule: resolution.map(\.selectedBy).flatMap { rule in
+                         DefaultSelection(form: shownForm, rule: rule).formatRequest == nil ? nil : rule
+                     })
     }
 
     var canCopyResult: Bool { !isUnfinished && !answerStale && input == presentedInput && !answer.isEmpty }

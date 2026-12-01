@@ -42,20 +42,22 @@ enum SangiEntry {
             FileHandle.standardError.write(Data("usage: Sangi --eval expression [expression ...]\n".utf8))
             exit(2)
         }
-        Task {
-            let engine = Engine()
-            for expression in expressions {
-                let answer = await engine.evaluate(expression)
-                guard !answer.isError, !answer.stopped, !answer.text.isEmpty else {
-                    let message = answer.message ?? "no answer"
-                    FileHandle.standardError.write(Data("\(expression): \(message)\n".utf8))
-                    exit(EXIT_FAILURE)
-                }
-                print(answer.text)
-            }
-            exit(EXIT_SUCCESS)
-        }
+        Task { await EvaluationCLI.finish(evaluateExpressions(expressions)) }
         dispatchMain()
+    }
+
+    private static func evaluateExpressions(_ expressions: ArraySlice<String>) async -> Int32 {
+        let engine = Engine()
+        for expression in expressions {
+            let answer = await engine.evaluateLegacyCLI(expression)
+            guard !answer.isError, !answer.stopped, !answer.text.isEmpty else {
+                let message = answer.message ?? "no answer"
+                FileHandle.standardError.write(Data("\(expression): \(message)\n".utf8))
+                return EXIT_FAILURE
+            }
+            print(answer.text)
+        }
+        return EXIT_SUCCESS
     }
 }
 
