@@ -30,10 +30,10 @@ struct LibraryEntry: Sendable {
     }
 
     static let entries: [Self] = [
-        .init("factor n", "factor an integer or polynomial", "factor(360)"),
+        .init("factor n", "factor a number or polynomial", "factor(360)"),
         .init("factorial n", "product of 1 to n", "factorial(5)"),
         .init("fib n", "Fibonacci number", "fib(12)"),
-        .init("inv a m", "modular or matrix inverse", "inv(3, 7)", note: "is the modulus", id: "inverse-modular", operand: .integer),
+        modularInverse,
         .init("integral f a b", "definite integral", "integral(x^2, 0, 1)"),
         .init("i", "imaginary unit", "i^2"),
         .init("sqrt x", "square root", "sqrt(8)"),
@@ -120,11 +120,14 @@ struct LibraryEntry: Sendable {
         .init("fpart x", "fractional part", "fpart(-8/3)", aliases: ["frac"]),
     ]
 
+    private static let modularInverse = Self("inv a m", "modular or matrix inverse", "inv(3, 7)",
+                                             note: "is the modulus", id: "inverse-modular", operand: .integer)
     static let inverseOverloads: [Self] = [
         .init("inv matrix", "matrix inverse", "inv([1 2; 3 4])", id: "inverse-matrix", operand: .matrix),
         .init("inv matrix m", "matrix inverse modulo m", "inv([1 2; 3 4],5)", note: "is the modulus",
               id: "inverse-matrix-modular", operand: .matrix),
     ]
+    static let inverseCompletions = [inverseOverloads[0], modularInverse, inverseOverloads[1]]
     private static let deferredEntries: [Self] = [
         .init("distance a b", "euclidean distance", "distance([0,0],[3,4])", aliases: ["dist"], shipped: false),
     ]

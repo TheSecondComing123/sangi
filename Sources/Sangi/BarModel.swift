@@ -55,12 +55,15 @@ final class BarModel {
         didSet {
             guard input != oldValue else { return }
             updatePastedValues(from: oldValue)
+            if let completedCall, !input.hasPrefix(completedCall.head) { self.completedCall = nil }
             selectionForInput = inputSelection
             dismissRecentSelection()
             completionChoice = .automatic
             submitWhenEvaluated = false
             if pendingForm != nil || (recovery != nil && exact != nil) { requestedForm = shownForm }
-            evaluate()
+            let continuesSuffix = input.utf16.count <= Reading.previewLimit &&
+                input.hasPrefix(oldValue) && input.count == oldValue.count + 1
+            evaluate(typingAlias: continuesSuffix)
             refreshTargets()
         }
     }
@@ -120,9 +123,10 @@ final class BarModel {
             input[$0.operand].trimmingCharacters(in: .whitespaces)
         } : nil
         let footer = footer
-        let missingTargetShowsBase = pendingConversionSource != nil && !footer.showsSuggestions
+        let missingTargetShowsBase = pendingConversionSource != nil
+        let showForms = !missingTargetShowsBase
         return Shown(answer: summary ?? answer, approximate: approximate, tree: summary == nil ? tree : nil,
-                     form: shownForm, forms: forms, moreForms: moreForms,
+                     form: shownForm, forms: showForms ? forms : [], moreForms: showForms ? moreForms : [],
                      deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
                      summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle, plotNote: plotNote,
                      status: message, fix: fix,
@@ -215,6 +219,8 @@ final class BarModel {
             guard math != oldValue else { return }
             math.save(to: defaults)
             let recovering = recoveryAction != nil
+            let refresh = targetQuery != nil
+            invalidateTargets()
             var previous = oldValue
             previous.decimalPlaces = math.decimalPlaces
             if previous != math {
@@ -228,12 +234,9 @@ final class BarModel {
                 examples = []
                 libraryExamples = [:]
                 helpExamples = [:]
-                targetRequest?.cancel()
-                targetPreview = nil
-                requestedTargetQuery = nil
-                refreshTargets()
-            } else if recovering || (shownForm != .decimal && requestedForm != .decimal) { return }
+            } else if recovering || (shownForm != .decimal && requestedForm != .decimal && !refresh) { return }
             if !recovering { evaluate() }
+            if refresh { refreshTargets() }
         }
     }
 
@@ -244,8 +247,10 @@ final class BarModel {
         didSet {
             guard codeLanguage != oldValue else { return }
             defaults?.set(codeLanguage.rawValue, forKey: "codeLanguage")
+            invalidateTargets()
             if recoveryAction == nil, let exact, !exact.isQuantity, !exact.isSolve,
-               !exact.isInteger || exact.typed == .code { evaluate() }
+               !exact.isInteger || exact.typed == .code || targetQuery != nil { evaluate() }
+            refreshTargets()
         }
     }
     var textSize: BarTextSize {
@@ -271,7 +276,7 @@ final class BarModel {
 
     func nextKeyboardFocus(from focus: BarFocus, by direction: Int) -> BarFocus {
         var loop: [BarFocus] = [.input]
-        if held == nil, !forms.isEmpty || !moreForms.isEmpty { loop.append(.forms) }
+        if held == nil, pendingConversionSource == nil, !forms.isEmpty || !moreForms.isEmpty { loop.append(.forms) }
         if held == nil, !suggestions.isEmpty { loop.append(.suggestions) }
         if held == nil, canCopyResult { loop.append(.copy) }
         let index = loop.firstIndex(of: focus) ?? 0
@@ -284,7 +289,7 @@ final class BarModel {
     }
 
     func beginMoreForms() -> [AnswerForm] {
-        guard held == nil, !helpIsOpen, menuInitiator == nil, !moreForms.isEmpty else { return [] }
+        guard held == nil, !helpIsOpen, menuInitiator == nil, pendingConversionSource == nil, !moreForms.isEmpty else { return [] }
         menuInitiator = keyboardFocus
         return moreForms
     }
@@ -304,6 +309,15 @@ final class BarModel {
                 examples[source] = answer
             }
             guard !Task.isCancelled, examples[source]?.isBusy != true else { return }
+        }
+        let resolver = Resolver(engine: engine)
+        for example in HelpView.forms {
+            let typed = HelpView.spelling(example.source, caretIsXOR: options.caretIsXOR)
+            let resolution = await resolver.evaluate(EvaluationInput(typed, math: options), preview: true)
+            guard !Task.isCancelled, resolution.status.request != .busy else { return }
+            if let view = resolution.view, resolution.selected == example.form, resolution.status.successful {
+                examples[example.source] = Answer(text: view.text, approximate: view.displayFidelity != .exact, tree: view.tree)
+            }
         }
         if options == math { helpExamples = examples }
     }
@@ -353,7 +367,9 @@ final class BarModel {
     @ObservationIgnored var hideCaret: ((Bool) -> Void)?
     @ObservationIgnored var fieldMatchesInput: (() -> Bool)?
     private var selectionForInput: TextSelection?
-    var isComposing = false
+    var isComposing = false {
+        didSet { if isComposing != oldValue { refreshTargets() } }
+    }
     var variables: [SessionScope.Definition] { scope.definitions }
     var inputSelection: TextSelection? {
         didSet {
@@ -371,12 +387,24 @@ final class BarModel {
     private var completionChoice: CompletionChoice = .automatic
     private var targetRequest: Task<Void, Never>?
     private var requestedTargetQuery: Completion?
-    private var targetPreview: (source: String, rows: [Suggestion])?
+    private var requestedTargetInput: String?
+    private struct TargetPreview {
+        let source: String
+        let query: Completion
+        let value: EngineValue?
+        let values: [String: Answer]
+        let rows: [Suggestion]
+    }
+    private var targetPreview: TargetPreview?
+    private var draftTarget: (input: String, source: String)?
     private var libraryExamples: [String: Answer] = [:]
+    private var completedCall: (entry: LibraryEntry, head: String)?
 
     #if DEBUG
     var e2eClipboard: E2E.Clipboard?
     var e2eTargetPreviewDelay: Duration = .zero
+    var beforeTargetPreviewPublishes: ((Completion) async -> Void)?
+    var targetPreviewTask: Task<Void, Never>? { targetRequest }
 
     func waitForTargetPreview() async { await targetRequest?.value }
     func waitForProgress() async { await progress?.value }
@@ -392,7 +420,11 @@ final class BarModel {
     #endif
 
     func waitForEvaluation() async {
-        await evaluation?.value
+        while true {
+            let generation = revision
+            await evaluation?.value
+            if revision == generation { return }
+        }
     }
 
     static let recentLimit = 500
@@ -515,11 +547,11 @@ final class BarModel {
 
     var argumentHint: ArgumentHint? {
         guard input.utf16.count <= Reading.previewLimit, completionChoice != .dismissed else { return nil }
-        return Completion.hint(in: input[..<selection.lowerBound])
+        return Completion.hint(in: input[..<selection.lowerBound], preferred: completedCall)
     }
 
     private var completion: Completion? {
-        guard input.utf16.count <= Reading.previewLimit, completionChoice != .dismissed,
+        guard input.utf16.count <= Reading.previewLimit, completionChoice != .dismissed, !isComposing,
               selection.lowerBound == input.endIndex, argumentHint == nil else { return nil }
         return Completion.atEnd(of: input)
     }
@@ -564,9 +596,12 @@ final class BarModel {
             if prefix.count > 1, prefix.allSatisfy({ names.contains(String($0)) }) { return [] }
             return Completion.word(prefix).words(in: input, recent: recent, variables: variables)
         case .unit(let prefix)?: return Completion.unit(prefix).unitMatches.prefix(5).map { .unit($0, nil) }
-        case .target(let source, let prefix)?:
-            guard let targetPreview, source == targetPreview.source else { return [] }
-            let matches = targetPreview.rows.filter { $0.insertion.hasPrefix(prefix) }
+        case let query?:
+            guard case .target(let source, let prefix) = query, let targetPreview,
+                  source == targetPreview.source, targetPreview.value === resolution?.value else { return [] }
+            if query == targetPreview.query { return targetPreview.rows }
+            if query.canonicalTarget { return [] }
+            let matches = targetPreview.rows.filter { $0.matchesTarget(prefix) }
             return matches.contains { $0.insertion == prefix } ? [] : matches
         case nil: return []
         }
@@ -629,8 +664,7 @@ final class BarModel {
     var exampleAnswer: Answer? {
         switch highlightedSuggestion {
         case .library(let entry)?: return libraryExamples[entry.example]
-        case .unit(_, let answer)?: return answer
-        default: return nil
+        default: return highlightedSuggestion?.preview
         }
     }
 
@@ -644,20 +678,39 @@ final class BarModel {
             default: self.targetPreview = nil
             }
         }
-        guard query != requestedTargetQuery else { return }
+        guard query != requestedTargetQuery || input != requestedTargetInput else { return }
         requestedTargetQuery = query
+        requestedTargetInput = input
         targetRequest?.cancel()
-        guard let query, case .target(let source, _) = query else { return }
+        guard let query, case .target(let source, _) = query, !query.canonicalTarget else { return }
+        let options = math
+        let language = codeLanguage
+        let typed = input
+        let settled = evaluation
         targetRequest = Task {
             // Coalesce rapid edits before a preview enters the Calculator lane.
             try? await Task.sleep(for: .milliseconds(20))
-            guard !Task.isCancelled else { return }
-            let rows = await query.targets(using: engine, math: math)
+            await settled?.value
+            guard !Task.isCancelled, input == typed, targetQuery == query, math == options,
+                  presentedInput == source, let retained = resolution, !retained.hasWrittenSuffix,
+                  recoveryAction == nil, status?.kind != "stopped" else { return }
+            let cached = targetPreview.flatMap { $0.value === retained.value ? $0.values : nil } ?? [:]
+            let result = await query.targets(of: retained, using: engine, cached: cached)
             #if DEBUG
+            await beforeTargetPreviewPublishes?(query)
             if e2eTargetPreviewDelay > .zero { try? await Task.sleep(for: e2eTargetPreviewDelay) }
             #endif
-            if !Task.isCancelled { targetPreview = (source, rows) }
+            if !Task.isCancelled, input == typed, targetQuery == query, math == options, codeLanguage == language {
+                targetPreview = TargetPreview(source: source, query: query, value: retained.value, values: result.values, rows: result.rows)
+            }
         }
+    }
+
+    private func invalidateTargets() {
+        targetRequest?.cancel()
+        targetPreview = nil
+        requestedTargetQuery = nil
+        requestedTargetInput = nil
     }
 
     func loadExample(_ expression: String) async {
@@ -683,6 +736,8 @@ final class BarModel {
 
     private func tabSuggestion(in rows: [Suggestion]) -> Suggestion? {
         if let explicit = selected(in: rows) { return explicit }
+        if case .target(_, let prefix)? = completion, let first = rows.first, case .form = first,
+           rows.count == 1 || !first.ghost(after: prefix).isEmpty { return first }
         guard rows.count == 1, let only = rows.first, let completion, isUnfinished,
               !only.ghost(after: completion.prefix).isEmpty else { return nil }
         return only
@@ -700,10 +755,19 @@ final class BarModel {
         let rows = suggestions
         guard suggestion != nil || isUnfinished || selected(in: rows) != nil else { return false }
         let row = if let suggestion { rows.first { $0.id == suggestion.id } } else { highlighted(in: rows) }
-        guard let row, let updated = suggestionEdit(row) else { return false }
-        guard replaceInput(input.startIndex..<input.endIndex, with: updated) else { return false }
-        if case .recent = row { dismissSuggestions() }
-        return true
+        guard let row, let completion, suggestionEdit(row) != nil else { return false }
+        if case .recent = row {
+            guard replaceInput(input.startIndex..<input.endIndex, with: row.insertion) else { return false }
+            dismissSuggestions()
+            return true
+        }
+        let start = input.index(input.endIndex, offsetBy: -completion.prefix.count)
+        return replaceInput(start..<input.endIndex, with: row.replacement) {
+            if case .library(let entry) = row, entry.name == "inv" {
+                completedCall = (entry, String(input[..<start]) + row.replacement)
+            }
+            return true
+        }
     }
 
     var keepRecent: Bool {
@@ -722,7 +786,8 @@ final class BarModel {
         let options = math
         let power = options.caretIsXOR ? "**" : "^"
         let long = "2" + power + "200"
-        for expression in ["sqrt(8) + 1/3", long, "factor(360)", "5 km/h to m/s", "isprime(10" + power + "9 + 7)"] {
+        for expression in ["sqrt(8) + 1/3", long, "factor(360)", "5 km/h to m/s", "isprime(10" + power + "9 + 7)",
+                           "0.375 as a fraction"] {
             let answer = await engine.evaluate(expression, form: expression == long ? .scientific : .exact, math: options, preview: true)
             guard !Task.isCancelled, options == math else { return }
             rows.append(RecentEntry(expression, answer))
@@ -923,6 +988,9 @@ final class BarModel {
     func submit() {
         if let row = selected(in: suggestions) {
             if case .recent(let entry) = row { reuse(entry) } else { acceptSuggestion(row) }
+        } else if let query = targetQuery, !query.prefix.isEmpty, let row = tabSuggestion(in: suggestions),
+                  case .form = row, acceptSuggestion(row) {
+            return
         } else if let chosenRecent {
             reuse(chosenRecent)
         } else if pendingConversionSource != nil || presentedInput == input && exact?.draftTarget == true {
@@ -1074,14 +1142,51 @@ final class BarModel {
         Task { _ = await engine.evaluate("0") }   // loads libqalculate's definitions before the first keystroke
     }
 
-    private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
+    private var pendingConversionSource: String? {
+        if draftTarget?.input == input { return draftTarget?.source }
+        return Reading.pendingConversionSource(in: input)
+    }
+
+    private func needsFullTarget(_ query: Completion, after answer: Answer) async -> Bool {
+        guard case .target(let source, let prefix) = query, !prefix.isEmpty,
+              !answer.isError, !answer.stopped, !answer.isBusy else { return false }
+        if answer.wordSpans.contains(where: { $0.kind == .formWord }) { return true }
+        let target = Reading.trimmed(prefix[...])
+        if Reading.isTemperatureTarget(target, after: source[...]) { return true }
+        if query.formAlias {
+            return !query.formMatches(kind: answer.native?.kind ?? .other)
+        }
+        guard answer.isQuantity, let value = answer.value else {
+            return !query.partialForm || (!query.formMatches(kind: answer.native?.kind ?? .other) &&
+                UnitChoice.choices.contains { $0.symbol == target })
+        }
+        switch await engine.targetWord(String(target)) {
+        case .unknown: return false
+        case .other:
+            let offers = Resolver.offers(for: answer, code: Resolver.availableCode(for: answer, language: codeLanguage))
+            return !query.formMatches((offers.row + offers.named + offers.equivalent).map(\.id),
+                                      kind: answer.native?.kind ?? .other)
+        case .unit: break
+        }
+        let extensions = query.unitMatches.filter { $0.symbol != target }
+        guard !extensions.isEmpty else { return true }
+        let written = await engine.previewUnit(String(target), of: value, math: math)
+        if !written.isError, !written.text.isEmpty { return true }
+        for unit in extensions where !Task.isCancelled {
+            let answer = await engine.previewUnit(unit.symbol, of: value, math: math)
+            if !answer.isError, !answer.text.isEmpty { return false }
+        }
+        return !Task.isCancelled
+    }
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
-    func evaluate(continuing: Bool = false, preservingSelection: Bool = false, committingTarget: Bool = false) {
+    func evaluate(continuing: Bool = false, preservingSelection: Bool = false, committingTarget: Bool = false,
+                  typingAlias: Bool = false) {
         revision &+= 1
         let generation = revision
         evaluation?.cancel()
         progress?.cancel()
+        if committingTarget { invalidateTargets() }
         pendingStatus = nil
         pendingForm = nil
         let resume = continuing && canKeepGoing ? recovery : nil
@@ -1089,6 +1194,17 @@ final class BarModel {
         let typed = input
         let options = math
         let bindings = scope.bindings
+        let query = !committingTarget && !isComposing ? Completion.atEnd(of: typed) : nil
+        let candidate: Completion?
+        if case .target(let source, let prefix)? = query, let query, !query.canonicalTarget,
+           prefix.isEmpty || query.partialForm || query.unitMatches.contains(where: { $0.symbol != prefix }) ||
+            (typingAlias || draftTarget?.input == typed) && query.formAlias {
+            draftTarget = (typed, source)
+            candidate = query
+        } else {
+            draftTarget = nil
+            candidate = nil
+        }
         let expression = committingTarget ? typed : pendingConversionSource ?? typed
         if expression != presentedInput { settledWords = nil }
         let sourceLength = expression.utf16.count
@@ -1195,6 +1311,12 @@ final class BarModel {
                 exact = await engine.evaluate(evaluationSource, bindings: evaluationBindings, captureValue: true, previewAssignment: true,
                                               diagnosticInput: typed, canonical: true, resuming: resume?.checkpoint, math: options,
                                               allowPartialTargets: !committingTarget)
+            }
+            if let candidate, await needsFullTarget(candidate, after: exact) {
+                guard !Task.isCancelled, revision == generation else { return }
+                evaluate(committingTarget: true)
+                refreshTargets()
+                return
             }
             await waitForQuiet()
             guard !Task.isCancelled, revision == generation else { return }
@@ -1379,7 +1501,7 @@ final class BarModel {
             resolution = Resolver.presentation(source: exact, shown: shown, form: selected,
                                                offers: available.selecting(explicitEquivalent),
                                                input: EvaluationInput(expression, request: authored.map { FormRequest($0.id) },
-                                                                      math: options),
+                                                                      math: options, codeLanguage: language),
                                                rule: automatic?.form == selected.id ? automaticRule ?? .canonical
                                                    : authored != nil ? .explicit : .canonical)
             answer = shown.text
@@ -1404,6 +1526,7 @@ final class BarModel {
         revision &+= 1
         evaluation?.cancel()
         progress?.cancel()
+        invalidateTargets()
         submitWhenEvaluated = false
         pendingForm = nil
         recovery = nil

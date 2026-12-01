@@ -1,7 +1,7 @@
 [
   {"expect":{"help":false}},
   {"key":"cmd-?"},
-  {"expect":{"help":true,"helpExamples":8,"input":"","visible":true}},
+  {"expect":{"help":true,"helpExamples":11,"input":"","visible":true}},
   {"snap":"help"},
   {"key":"esc"},
   {"expect":{"help":false,"visible":true}},

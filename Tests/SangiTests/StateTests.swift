@@ -237,7 +237,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 @Test @MainActor func recentSelectionAndEscape() async throws {
     let model = barWithTestEditor()
     await model.loadExamples()
-    #expect(model.recent.isEmpty && model.recentRows.count == 5)
+    #expect(model.recent.isEmpty && model.recentRows.count == 6)
     #expect(model.recentRows.allSatisfy { !$0.text.isEmpty && $0.tree != nil })
     #expect(model.recentRows[1].approximate)
     #expect(model.chosenRecent == nil)
@@ -246,10 +246,10 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     var closed = false
     #expect(model.moveRecent(by: -1))
-    #expect(model.chosenRecent?.input == "isprime(10^9 + 7)")
+    #expect(model.chosenRecent?.input == "0.375 as a fraction")
     #expect(!model.removeChosenRecent())
     #expect(model.moveRecent(by: 1))
-    #expect(model.recentSelection == 4)
+    #expect(model.recentSelection == 5)
     model.escape { closed = true }
     #expect(model.chosenRecent == nil && !closed)
     #expect(model.moveRecent(by: 1))
@@ -276,7 +276,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     #expect(model.recent.map(\.input) == ["4+4", "2+2"])
     model.clearRecent()
     #expect(model.recent.isEmpty && model.chosenRecent == nil)
-    #expect(model.recentRows.count == 5)
+    #expect(model.recentRows.count == 6)
 }
 
 @Test @MainActor func sanityFormsAndScope() async throws {

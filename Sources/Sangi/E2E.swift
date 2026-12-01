@@ -135,6 +135,8 @@ final class E2E {
                 case ("wait", let value as String) where value == "idle":
                     try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
                     await model.waitForEvaluation()
+                case ("wait", let value as String) where value == "targets":
+                    await model.waitForTargetPreview()
                 case ("expect", let expected as [String: Any]) where !expected.isEmpty:
                     try await eventually {
                         self.mismatches(expected).isEmpty
@@ -707,6 +709,10 @@ final class E2E {
             "copied": { model.copied },
             "help": { model.helpIsOpen },
             "helpExamples": { model.helpExamples.values.filter { $0.tree != nil }.count },
+            "helpForms": {
+                model.helpIsOpen ? HelpView.forms.map { HelpView.spelling($0.source, caretIsXOR: model.math.caretIsXOR) } : []
+            },
+            "helpKeys": { model.helpIsOpen ? HelpView.keysFooter as Any : NSNull() },
             "helpScrolled": { panel.helpScrollView.map { $0.documentVisibleRect.minY > 0 } ?? false },
             "textSize": { model.textSize.rawValue },
             "barWidth": { panel.contentView?.bounds.width ?? 0 },
@@ -719,6 +725,13 @@ final class E2E {
             "approximate": { model.approximate },
             "digits": { model.answer.count },
             "suggestions": { model.suggestions.map(\.insertion) },
+            "suggestionDetails": { model.suggestions.map { row in
+                [row.preview?.text, row.description].compactMap { $0 }.joined(separator: " · ")
+            } },
+            "suggestionUnits": { model.suggestions.compactMap { row in
+                if case .unit(let unit, _) = row { return unit.symbol }
+                return nil
+            } as [String] },
             "suggestion": { model.highlightedSuggestion?.insertion as Any? ?? NSNull() },
             "ghost": { model.ghost },
             "example": { model.exampleAnswer?.text as Any? ?? NSNull() },

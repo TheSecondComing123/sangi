@@ -9,7 +9,7 @@ struct HelpView: View {
     private static func x(_ text: String) -> MathNode { .variable(text) }
     private static func power(_ base: MathNode, _ exponent: String) -> MathNode { .power(base, n(exponent)) }
 
-    private let syntax: [(String, MathNode)] = [
+    static let syntax: [(String, MathNode)] = [
         ("2^10", power(n("2"), "10")),
         ("a = 3", .multiply([x("a"), .text(" = "), n("3")])),
         ("sqrt(8)", .function("sqrt", [n("8")])),
@@ -22,31 +22,32 @@ struct HelpView: View {
 
     static let actions = [
         "d/dx x^2", "int 0..1 x^2", "solve x^2 = 4", "plot sin x",
-        "2^10 mod 1000", "factor(360)", "255 to " + Words.byID[.hex]!.canonical, "1 in to cm",
+        "2^10 mod 1000", "factor(360)", "52 choose 5", "1 in to cm",
     ]
+
+    struct FormExample: Sendable {
+        let source: String
+        let form: FormID
+    }
+
+    static let forms: [FormExample] = [
+        .init(source: "255 in hex", form: .hex),
+        .init(source: "x^2-1 factored", form: .factored),
+        .init(source: "1/(x^2-1) in partial fractions", form: .partialFractions),
+    ].filter { Words.byID[$0.form]?.shipped == true }
 
     static func spelling(_ source: String, caretIsXOR: Bool) -> String {
         caretIsXOR ? source.replacingOccurrences(of: "^", with: "**") : source
     }
 
-    private let keys: [([String], String, String)] = [
-        (["⌘", "C"], "copy answer", "Command C"),
-        (["↩"], "keep, or use a row", "Return"),
-        (["⇥"], "accept, next form", "Tab"),
-        (["⇧", "⇥"], "previous form", "Shift Tab"),
-        (["↑", "↓"], "choose", "Up or down arrow"),
-        (["⌘", "⌫"], "remove a row", "Command Delete"),
-        (["⌘", "↩"], "status action", "Command Return"),
-        (["⌘", "."], "stop", "Command period"),
-        (["esc"], "dismiss, clear, close", "Escape"),
-    ]
+    static let keysFooter = "⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"
 
     var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.line).frame(height: Theme.hairline).accessibilityHidden(true)
-            if scale == 1 { columns }
+            if scale == 1 { reference }
             else {
-                ScrollView { columns }
+                ScrollView { reference }
                     .scrollIndicators(.visible)
                     .frame(maxHeight: max(240, (NSScreen.main?.visibleFrame.height ?? 800) * 0.8 - Theme.inputSize * scale - 48))
                     .fixedSize(horizontal: false, vertical: true)
@@ -56,64 +57,46 @@ struct HelpView: View {
         .accessibilityLabel("Sangi Help")
     }
 
-    private var columns: some View {
-        let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-        return layout {
-            column("Syntax", width: 182) {
-                ForEach(syntax, id: \.0) { source, node in
-                    row(source) { math(node, inputLayout: true) }
-                }
-            }
+    private var reference: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            columns
             Divider()
-            column("Do", width: 212) {
-                ForEach(Self.actions, id: \.self) { source in
-                    row(source) {
-                        if let node = examples[source]?.tree {
-                            switch node {
-                            case .plot(let curves): plot(curves)
-                            case .solutions: math(node)
-                            default:
-                                HStack(spacing: 4) {
-                                    Text(examples[source]?.approximate == true ? "≈" : "=")
-                                        .foregroundStyle(Theme.fnc).accessibilityHidden(true)
-                                    math(node, spoken: examples[source]?.spoken)
-                                }
-                                .font(Theme.math(Theme.formSize * scale))
-                            }
-                        }
-                    }
-                }
-            }
-            Divider()
-            column("Keys", width: 212) {
-                ForEach(keys, id: \.2) { caps, action, shortcut in
-                    HStack(spacing: 8) {
-                        HStack(spacing: 4) {
-                            ForEach(caps, id: \.self) { cap in
-                                Text(cap)
-                                    .font(.system(size: Theme.formSize * scale))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 3)
-                                    .background(Theme.seg, in: .rect(cornerRadius: 5))
-                                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line, lineWidth: Theme.hairline))
-                            }
-                        }
-                        .frame(minWidth: 62, alignment: .leading)
-                        Text(action).font(.system(size: Theme.buttonSize * scale))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(minHeight: Theme.hit, alignment: .leading)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(shortcut), \(action)")
-                }
-            }
+            Text(Self.keysFooter)
+                .font(.system(size: Theme.hintSize * scale))
+                .foregroundStyle(Theme.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Command C, copy. Return, keep. Tab, next form. Shift Tab, previous form. Up and down arrows, choose. Command Delete, remove. Command Return, fix. Command period, stop. Escape, close.")
+                .e2eView("help-keys")
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, 20)
         .padding(.vertical, 12)
         .foregroundStyle(Theme.ink)
+    }
+
+    private var columns: some View {
+        let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+        return layout {
+            column("Type", width: 170) {
+                ForEach(Self.syntax, id: \.0) { source, node in
+                    row(source) { math(node, inputLayout: true) }
+                }
+            }
+            Divider()
+            column("Do", width: 200) {
+                ForEach(Self.actions, id: \.self) { source in
+                    example(source)
+                }
+            }
+            Divider()
+            column("Forms: add as, in or to", width: 236) {
+                ForEach(Self.forms, id: \.form) { row in
+                    example(row.source, inlineFractions: row.form != .partialFractions)
+                }
+            }
+        }
     }
 
     private func column<Content: View>(_ title: String, width: CGFloat, @ViewBuilder content: () -> Content) -> some View {
@@ -125,9 +108,27 @@ struct HelpView: View {
                 .padding(.bottom, 5)
             content()
         }
-        .padding(.leading, scale > 1.5 || title == "Syntax" ? 0 : Theme.barInset)
-        .padding(.trailing, scale > 1.5 || title == "Keys" ? 0 : Theme.barInset)
+        .padding(.leading, scale > 1.5 || title == "Type" ? 0 : Theme.barInset)
+        .padding(.trailing, scale > 1.5 ? 0 : Theme.barInset)
         .frame(width: scale > 1.5 ? nil : width, alignment: .leading)
+    }
+
+    private func example(_ source: String, inlineFractions: Bool = true) -> some View {
+        row(source) {
+            if let answer = examples[source], let node = answer.tree {
+                switch node {
+                case .plot(let curves): plot(curves)
+                case .solutions: math(node)
+                default:
+                    HStack(spacing: 4) {
+                        Text(answer.approximate ? "≈" : "=")
+                            .foregroundStyle(Theme.fnc).accessibilityHidden(true)
+                        math(node, spoken: answer.spoken, inlineFractions: inlineFractions)
+                    }
+                    .font(Theme.math(Theme.formSize * scale))
+                }
+            }
+        }
     }
 
     private func row<Content: View>(_ source: String, @ViewBuilder result: () -> Content) -> some View {
@@ -169,8 +170,9 @@ struct HelpView: View {
         .accessibilityLabel(MathView.Plot(curves: curves).accessibilitySummary)
     }
 
-    private func math(_ node: MathNode, inputLayout: Bool = false, spoken: String? = nil) -> some View {
-        MathView(node: node, size: Theme.bodySize * scale, inlineFractions: true, inputLayout: inputLayout)
+    private func math(_ node: MathNode, inputLayout: Bool = false, spoken: String? = nil,
+                      inlineFractions: Bool = true) -> some View {
+        MathView(node: node, size: Theme.bodySize * scale, inlineFractions: inlineFractions, inputLayout: inputLayout)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken ?? node.spoken)
     }

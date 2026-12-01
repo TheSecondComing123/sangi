@@ -1,8 +1,11 @@
 import Foundation
+import CQalc
+import SwiftUI
+import Synchronization
 import Testing
 @testable import Sangi
 
-@Test(arguments: LibraryEntry.entries)
+@Test(arguments: LibraryEntry.entries + LibraryEntry.inverseOverloads)
 func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     let answer = await Engine().evaluate(entry.example)
     #expect(!answer.isError && !answer.stopped && answer.tree != nil, "\(entry.example): \(answer)")
@@ -31,8 +34,9 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
 
 @Test func dimensionalTargetsIncludeValues() async {
     let engine = Engine()
-    let speeds = await Completion.target(source: "5 km/h", prefix: "").targets(using: engine)
-    #expect(speeds.map(\.insertion) == ["m/s", "mph", "kn", "ft/s"])
+    let speed = await Resolver(engine: engine).evaluate(EvaluationInput("5 km/h"))
+    let speeds = await Completion.target(source: "5 km/h", prefix: "m").targets(of: speed, using: engine).rows
+    #expect(speeds.map(\.insertion) == ["m/s", "mph"])
     if case .unit(_, let answer)? = speeds.first {
         #expect(answer?.text == "(25 ∕ 18) m ∕ s")
     } else {
@@ -112,7 +116,8 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     let preview = await engine.evaluate("1000 J to kWh", unitPreview: true)
     #expect(!ordinary.isError && !ordinary.text.isEmpty)
     #expect(!preview.isError && preview.text == ordinary.text)
-    let targets = await Completion.target(source: "1000 J", prefix: "").targets(using: engine)
+    let energy = await Resolver(engine: engine).evaluate(EvaluationInput("1000 J"))
+    let targets = await Completion.target(source: "1000 J", prefix: "k").targets(of: energy, using: engine).rows
     #expect(targets.first?.insertion == "kWh")
 }
 
@@ -161,4 +166,182 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     #expect(Reading.pendingConversionSource(in: "2 ft + 3 in") == nil)
     #expect(Reading.pendingConversionSource(in: "5 m^2 in") == "5 m^2")
     #expect(Reading.pendingConversionSource(in: "5 in to ") == "5 in")
+}
+
+@Test func connectorSuggestionsOrderFormsBeforeUnits() async {
+    let engine = Engine()
+    let resolver = Resolver(engine: engine)
+    let speed = await resolver.evaluate(EvaluationInput("5 km/h"))
+    let rows = await Completion.target(source: "5 km/h", prefix: "").targets(of: speed, using: engine).rows
+    let forms = rows.prefix { if case .form = $0 { true } else { false } }
+    let units = rows.dropFirst(forms.count)
+    #expect(!forms.isEmpty && !units.isEmpty && rows.count <= 5)
+    #expect(forms.map(\.insertion).starts(with: speed.rowForms.compactMap { Words.byID[$0]?.canonical }))
+    #expect(units.allSatisfy { if case .unit = $0 { true } else { false } })
+    #expect(!units.contains { ["km", "kg", "h"].contains($0.insertion) })
+
+    let integer = await resolver.evaluate(EvaluationInput("255"))
+    let hex = await Completion.target(source: "255", prefix: "h").targets(of: integer, using: engine).rows
+    #expect(hex.map(\.insertion) == ["hex"])
+    #expect(hex.first?.preview?.text == "0xFF")
+}
+
+@Test @MainActor func aliasPrefixInsertsCanonicalName() async {
+    let model = barWithTestEditor()
+    model.input = "1/(x^2-1) as pf"
+    await model.waitForTargetPreview()
+    let flint = qalc_flint_started()
+    model.input += "d"
+    await model.waitForTargetPreview()
+    #expect(model.highlightedSuggestion?.insertion == "partial fractions")
+    #expect(model.highlightedSuggestion?.description == "computed when chosen")
+    #expect(model.ghost.isEmpty)
+    #expect(qalc_flint_started() == flint)
+    #expect(model.acceptTabSuggestion())
+    await model.waitForEvaluation()
+    #expect(model.input == "1/(x^2-1) as partial fractions" && model.shownForm == .partialFractions)
+
+    model.input = "x^2-1 as pri"
+    await model.waitForTargetPreview()
+    #expect(!model.suggestions.contains { $0.insertion == "factored" })
+    model.input = "36 as pri"
+    await model.waitForTargetPreview()
+    #expect(model.highlightedSuggestion?.insertion == "factored" && model.ghost.isEmpty)
+    model.input = "36 as p"
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.map(\.insertion) == ["factored", "code"] && !model.acceptTabSuggestion())
+}
+
+@Test func connectorPreviewUsesSettledValueWithoutHeavyWork() async {
+    let calls = Mutex(0)
+    let engine = Engine(observeNative: { _ in calls.withLock { $0 += 1 } })
+    let resolver = Resolver(engine: engine)
+    let source = "1/(x^2-1)"
+    let retained = await resolver.evaluate(EvaluationInput(source))
+    let count = calls.withLock { $0 }
+    let flint = qalc_flint_started()
+    let rows = await Completion.target(source: source, prefix: "partial f").targets(of: retained, using: engine).rows
+    #expect(rows.map(\.insertion) == ["partial fractions"])
+    #expect(rows.first?.description.contains("computed when chosen") == true)
+    #expect(rows.first?.preview == nil)
+    #expect(calls.withLock { $0 } == count && qalc_flint_started() == flint)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func targetPreviewNeverClobbersNewerInput() async throws {
+    let model = BarModel()
+    let ready = AsyncStream.makeStream(of: Void.self)
+    var release: CheckedContinuation<Void, Never>?
+    model.beforeTargetPreviewPublishes = { query in
+        guard query == .target(source: "255", prefix: "h") else { return }
+        await withCheckedContinuation {
+            release = $0
+            ready.continuation.yield(())
+        }
+    }
+    model.input = "255 in h"
+    let older = try #require(model.targetPreviewTask)
+    for await _ in ready.stream { break }
+    model.input = "16 in b"
+    await model.waitForTargetPreview()
+    #expect(model.highlightedSuggestion?.insertion == "binary")
+    #expect(model.exampleAnswer?.text == "1 0000")
+    release?.resume()
+    await older.value
+    #expect(model.input == "16 in b" && model.highlightedSuggestion?.insertion == "binary")
+}
+
+@Test @MainActor func rankAndInverseSuggestionsHaveCanonicalSignatures() {
+    let inverses = Completion.word("inv").words(in: "inv", recent: [])
+    #expect(inverses.map(\.insertion) == ["inv(matrix)", "inv(a, m)", "inv(matrix, m)"])
+    #expect(Set(inverses.map(\.id)).count == 3)
+    #expect(Completion.word("ran").words(in: "ran", recent: []).first?.insertion == "rank(matrix)")
+    #expect(Completion.word("rk").words(in: "rk", recent: []).isEmpty)
+    #expect(!Completion.word("N").words(in: "N", recent: []).contains { $0.insertion.hasPrefix("N(") })
+    #expect(LibraryEntry.byName["factor"]?.description == "factor a number or polynomial")
+    let model = barWithTestEditor()
+    model.input = "inv"
+    #expect(model.acceptSuggestion(model.suggestions.first))
+    #expect(model.input == "inv(" && model.argumentHint?.argument == "matrix")
+}
+
+@Test @MainActor func completionKeysPreserveEditorSelection() async throws {
+    let model = barWithTestEditor()
+    let source = "255 in h"
+    model.input = source
+    await model.waitForTargetPreview()
+    model.inputSelection = TextSelection(range: source.startIndex..<source.index(source.startIndex, offsetBy: 3))
+    #expect(!model.acceptTabSuggestion())
+    #expect(model.inputSelection?.indices == .selection(source.startIndex..<source.index(source.startIndex, offsetBy: 3)))
+    model.inputSelection = TextSelection(insertionPoint: source.endIndex)
+    await model.waitForTargetPreview()
+    #expect(model.nextKeyboardFocus(from: .input, by: 1) == .suggestions)
+    model.isComposing = true
+    #expect(!model.acceptTabSuggestion() && model.suggestions.isEmpty)
+    model.isComposing = false
+    await model.waitForTargetPreview()
+    model.submit()
+    await model.waitForEvaluation()
+    #expect(model.input == "255 in hex" && model.recent.isEmpty)
+    #expect(model.inputSelection?.indices == .selection(model.input.endIndex..<model.input.endIndex))
+    #expect(model.shownForm == .hex)
+}
+
+@Test @MainActor func connectorFormsReuseRetainedPrefixAndRankAboveUnits() async {
+    let calls = Mutex<[Engine.NativeOperation]>([])
+    let model = BarModel(engine: Engine(observeNative: { operation in calls.withLock { $0.append(operation) } }))
+    model.input = "5 km/h to "
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.first?.insertion == "exact")
+    #expect(model.suggestions.contains { if case .unit = $0 { true } else { false } })
+    model.input = "5 km/h to la"
+    await model.waitForTargetPreview()
+    #expect(model.highlightedSuggestion?.insertion == "latex")
+    #expect(calls.withLock { $0.filter { $0 == .evaluate }.count } == 1)
+}
+
+@Test @MainActor func helpExamplesResolveToAdvertisedViews() async {
+    let model = BarModel()
+    let resolver = Resolver()
+    for (source, _) in HelpView.syntax {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.successful && result.view?.tree != nil, Comment(rawValue: source))
+    }
+    for source in HelpView.actions {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.successful && result.view?.tree != nil, Comment(rawValue: source))
+    }
+    for example in HelpView.forms {
+        let result = await resolver.evaluate(EvaluationInput(example.source))
+        #expect(result.status.successful && result.selected == example.form, Comment(rawValue: example.source))
+    }
+    await model.loadHelpExamples()
+    #expect(model.helpExamples.values.filter { $0.tree != nil }.count == 11)
+}
+
+@Test @MainActor func connectorDraftsRetainBaseAndCommittedUnitsStillWork() async {
+    let model = barWithTestEditor()
+    model.input = "5 in to"
+    model.input += " "
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.first?.insertion == "exact" && model.answer == "5 in")
+    model.input = "5 J to k"
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.map(\.insertion) == ["kWh"] && model.answer == "5 J" && model.status == nil)
+    model.input = "5 km/h to m"
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.map(\.insertion) == ["m/s", "mph"] && model.answer == "5 km ∕ h")
+    model.submit()
+    await model.waitForEvaluation()
+    #expect(model.answer == "5000 m ∕ h" && model.suggestions.isEmpty)
+    model.input = "100 °C to f"
+    await model.waitForTargetPreview()
+    await model.waitForEvaluation()
+    #expect(model.answer == "212 °F" && model.suggestions.isEmpty)
+    model.input = "0.375 as a "
+    await model.waitForTargetPreview()
+    #expect(model.answer == "0.375" && model.status == nil)
+    #expect(model.suggestions.contains { $0.insertion == "fraction" })
+    model.input = "255 as hex to b"
+    await model.waitForTargetPreview()
+    #expect(model.suggestions.isEmpty)
 }

@@ -620,6 +620,11 @@ struct Reading: Equatable {
         return String(head[...end])
     }
 
+    static func isTemperatureTarget(_ word: Substring, after source: Substring) -> Bool {
+        ["c", "f", "k"].contains(word.lowercased()) &&
+            source.firstMatch(of: /(?:[0-9]\s*°?\s*|°)\s*[CFKcfk]\)*$/) != nil
+    }
+
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
          variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
@@ -783,8 +788,7 @@ struct Reading: Equatable {
                 diagnostic = .issue("Choose a unit or form after \(typed[cut].lowercased())", in: typed, on: cut)
                 return
             }
-            let temperatureTarget = ["c", "f", "k"].contains(word.lowercased()) &&
-                before.firstMatch(of: /(?:[0-9]\s*°?\s*|°)\s*[CFKcfk]\)*$/) != nil
+            let temperatureTarget = Self.isTemperatureTarget(word, after: before)
             let target = Words.target(word)
             if let target, !target.nativeUnit {
                 apply(target, clause: before.endIndex..<word.endIndex)

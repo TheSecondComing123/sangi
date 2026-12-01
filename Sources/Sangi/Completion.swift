@@ -36,7 +36,7 @@ struct ArgumentHint: Equatable {
     var label: String { note.map { "\(argument) \($0)" } ?? "Argument \(index + 1): \(argument)" }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.entry.name == rhs.entry.name && lhs.index == rhs.index
+        lhs.entry.id == rhs.entry.id && lhs.index == rhs.index
     }
 }
 
@@ -53,9 +53,16 @@ enum Completion: Equatable {
 
     static func atEnd(of input: String) -> Self? {
         guard input.utf16.count <= Reading.previewLimit else { return nil }
-        if let match = input.wholeMatch(of: /(.*\S)(\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)([\p{L}°µ0-9²³\/^]*)/.ignoresCase()),
-           let connector = Reading.conversions(in: input).last, match.2.indicesRange.overlaps(connector) {
-            return .target(source: String(match.1), prefix: String(match.3))
+        if let match = input.firstMatch(of: /(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)[\p{L}°µ0-9²³\/^\s]{0,64}$/.ignoresCase()),
+           let connector = Reading.conversions(in: input).last, match.range.overlaps(connector),
+           Reading.percentChange(in: input) == nil {
+            guard Words.arrows.contains(String(input[connector])) ||
+                    connector.upperBound < input.endIndex && input[connector.upperBound].isWhitespace else { return nil }
+            let head = input[..<connector.lowerBound]
+            guard let end = head.lastIndex(where: { !$0.isWhitespace }) else { return nil }
+            var prefix = input[connector.upperBound...].drop(while: \.isWhitespace)
+            if let article = prefix.prefixMatch(of: Words.article) { prefix = prefix[article.range.upperBound...] }
+            return .target(source: String(head[...end]), prefix: String(prefix))
         }
         if input.wholeMatch(of: /.*\s(?:to|in|as|into)/.ignoresCase()) != nil { return nil }
         if let match = input.wholeMatch(of: /.*[0-9]\s+([\p{L}°µ0-9²³\/^]*)/) {
@@ -65,21 +72,37 @@ enum Completion: Equatable {
         return .word(String(word.1))
     }
 
+    /// Complete form words are already requests. Partial words can share spelling with a unit.
+    var partialForm: Bool {
+        guard case .target(_, let prefix) = self else { return false }
+        return Words.target(Reading.trimmed(prefix[...])) == nil && Words.isPartialForm(prefix[...])
+    }
+
+    var canonicalTarget: Bool {
+        let spelling = Words.spelling(prefix[...])
+        return Words.target(spelling[...])?.forms.contains { $0.canonical == spelling && $0.id != .base } == true
+    }
+
+    var formAlias: Bool {
+        let spelling = Words.spelling(prefix[...])
+        return Words.target(spelling[...])?.forms.contains { $0.aliases.contains(spelling) } == true
+    }
+
     private static let percentChange = LibraryEntry("change start end", "percent change", "% change 80→100", name: "percent change")
 
     /// Find the innermost recognized call at the caret. Nested calls, matrices and quotes own their commas.
-    static func hint(in prefix: Substring) -> ArgumentHint? {
+    static func hint(in prefix: Substring, preferred: (entry: LibraryEntry, head: String)? = nil) -> ArgumentHint? {
         guard prefix.utf16.count <= Reading.previewLimit else { return nil }
         if let (start, end) = Reading.percentChange(in: String(prefix)), start.isEmpty || end.isEmpty {
             return ArgumentHint(entry: percentChange, index: start.isEmpty ? 0 : 1)
         }
-        var stack: [(name: String, index: Int)] = []
+        var stack: [(name: String, index: Int, open: String.Index)] = []
         var name = ""
         for match in prefix.matches(of: #/"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[\p{L}_]\w*|[^\s]/#) {
             let token = match.0
             switch token {
-            case "(": stack.append((name, 0))
-            case "[": stack.append(("", 0))
+            case "(": stack.append((name, 0, match.range.upperBound))
+            case "[": stack.append(("", 0, match.range.upperBound))
             case ")", "]": if !stack.isEmpty { stack.removeLast() }
             case ",": if let last = stack.indices.last { stack[last].index += 1 }
             default: break
@@ -87,6 +110,9 @@ enum Completion: Equatable {
             name = token.first?.isLetter == true ? token.lowercased() : ""
         }
         for call in stack.reversed() {
+            if let preferred, call.name == preferred.entry.name, prefix[..<call.open] == preferred.head {
+                return ArgumentHint(entry: preferred.entry, index: call.index)
+            }
             if let entry = LibraryEntry.byName[call.name], entry.shipped, !entry.arguments.isEmpty {
                 return ArgumentHint(entry: entry, index: call.index)
             }
@@ -100,8 +126,10 @@ enum Completion: Equatable {
         if input != prefix, LibraryEntry.byName[wordPrefix] != nil { return [] }
         let recentMatches = recent.lazy.filter { $0.input != input && $0.input.lowercased().hasPrefix(wholePrefix) }.prefix(2)
         let variableMatches = variables.filter { $0.name != prefix && $0.name.hasPrefix(prefix) }.prefix(2)
-        let library = LibraryEntry.entries.lazy.filter {
-            ($0.name.lowercased().hasPrefix(wordPrefix) ||
+        // Keep short prefixes useful across functions. Expand the inverse signatures once the name is identified.
+        let entries = wordPrefix == "inv" ? LibraryEntry.inverseCompletions : LibraryEntry.entries
+        let library = entries.lazy.filter {
+            $0.shipped && ($0.name.lowercased().hasPrefix(wordPrefix) ||
              ["nCr", "nPr"].contains($0.name) && $0.aliases.contains { $0.hasPrefix(wordPrefix) })
                 && ($0.name != prefix || !$0.arguments.isEmpty)
         }
@@ -113,26 +141,83 @@ enum Completion: Equatable {
         UnitChoice.choices.filter { $0.symbol.hasPrefix(prefix) }
     }
 
-    func targets(using engine: Engine, math: MathOptions = MathOptions()) async -> [Suggestion] {
-        guard case .target(let source, _) = self else { return [] }
-        var matches: [Suggestion] = []
-        for unit in unitMatches {
-            if source.hasSuffix(" " + unit.symbol) { continue }
-            let answer = await engine.evaluate("\(source) to \(unit.symbol)", unitPreview: true, math: math)
-            if answer.stopped || Task.isCancelled { return [] }
-            if !answer.isError, !answer.text.isEmpty {
-                matches.append(.unit(unit, answer))
-                if matches.count == 5 { break }
+    func formMatches(for resolution: Resolution) -> [FormWord] {
+        let prefix = Words.spelling(prefix[...])
+        let order = resolution.completionForms
+        return order.compactMap { id in
+            guard let word = Words.byID[id], matches(word, prefix: prefix, kind: resolution.metadata.kind) else { return nil }
+            return word
+        }
+    }
+
+    func formMatches(kind: ResultKind) -> Bool {
+        let prefix = Words.spelling(prefix[...])
+        return Words.forms.contains {
+            ($0.kinds.isEmpty || $0.kinds.contains(kind)) && matches($0, prefix: prefix, kind: kind)
+        }
+    }
+
+    func formMatches(_ ids: [FormID], kind: ResultKind) -> Bool {
+        let prefix = Words.spelling(prefix[...])
+        return ids.contains { id in
+            Words.byID[id].map { matches($0, prefix: prefix, kind: kind) } ?? false
+        }
+    }
+
+    private func matches(_ word: FormWord, prefix: String, kind: ResultKind) -> Bool {
+        guard word.shipped, word.id != .base else { return false }
+        return word.canonical.hasPrefix(prefix) || word.aliases.contains {
+            $0.hasPrefix(prefix) && (!$0.hasPrefix("prime") || kind == .integer)
+        }
+    }
+
+    func targets(of resolution: Resolution, using engine: Engine,
+                 cached: [String: Answer] = [:]) async -> (rows: [Suggestion], values: [String: Answer]) {
+        guard case .target(let source, let prefix) = self, resolution.value != nil else { return ([], [:]) }
+        let forms = formMatches(for: resolution)
+        guard !canonicalTarget else { return ([], cached) }
+        var values = cached
+        var units: [Suggestion] = []
+        if resolution.sourceHasUnits, let value = resolution.value {
+            for unit in unitMatches where !source.hasSuffix(" " + unit.symbol) {
+                // Find a complete compatible target even when the display limit is already full.
+                if units.count >= max(1, 5 - forms.count), unit.symbol != prefix { continue }
+                let answer: Answer
+                if let previous = values["unit:\(unit.symbol)"] {
+                    answer = previous
+                } else {
+                    answer = await engine.previewUnit(unit.symbol, of: value, math: resolution.completionMath)
+                    guard !Task.isCancelled, !answer.stopped else { return ([], cached) }
+                    if !answer.isBusy { values["unit:\(unit.symbol)"] = answer }
+                }
+                if !answer.isError, !answer.text.isEmpty {
+                    if unit.symbol == prefix { return ([], values) }
+                    units.append(.unit(unit, answer))
+                }
             }
         }
-        // A finished target should leave the normal answer forms available.
-        return matches.contains { $0.insertion == prefix } ? [] : matches
+        let resolver = Resolver(engine: engine)
+        let count = units.isEmpty ? 5 : min(4, max(forms.count, 1))
+        var matches: [Suggestion] = []
+        for word in forms.prefix(count) {
+            let key = "form:\(word.id.rawValue)"
+            let expensive = resolution.selected != word.id && word.id.isAlgebra
+            var answer = values[key]
+            if answer == nil, !expensive {
+                answer = await resolver.completionPreview(word.id, of: resolution)
+                guard !Task.isCancelled else { return ([], cached) }
+                if let answer { values[key] = answer }
+            }
+            matches.append(.form(word, answer, expensive: expensive))
+        }
+        return (matches + units.prefix(5 - matches.count), values)
     }
 }
 
 enum Suggestion: Identifiable {
     case library(LibraryEntry)
     case unit(UnitChoice, Answer?)
+    case form(FormWord, Answer?, expensive: Bool)
     case variable(SessionScope.Definition)
     case recent(RecentEntry)
 
@@ -142,6 +227,8 @@ enum Suggestion: Identifiable {
         switch self {
         case .library(let entry): return entry.description
         case .unit(let unit, _): return unit.name
+        case .form(let word, _, let expensive):
+            return expensive ? "computed when chosen" : word.description
         case .variable(let definition):
             let typed = definition.source.trimmingCharacters(in: .whitespacesAndNewlines)
             let value = typed.wholeMatch(of: /[+−-]?(?:\d+\.\d+|\.\d+)/) != nil ? typed : definition.answer.text
@@ -154,13 +241,23 @@ enum Suggestion: Identifiable {
         if case .recent(let row) = self { return "\(InputSyntax(row.input, logReading: row.logReading).spoken), Recent, \(row.spoken)" }
         if case .variable(let definition) = self { return "\(definition.name), \(description)" }
         if case .unit(let unit, let answer?) = self { return "\(unit.name), \(answer.spoken)" }
+        if case .form(_, let answer, _) = self {
+            let text = answer.map { BarModel.largeAnswerSummary($0.text, digits: $0.decimalDigitCount) ?? $0.text }
+            return [insertion, description, text].compactMap { $0 }.joined(separator: ", ")
+        }
         return "\(insertion), \(description)"
+    }
+
+    var announcementKey: String {
+        if case .form(_, let answer?, _) = self { return id + ":" + answer.text.prefix(64) }
+        return id
     }
 
     var id: String {
         switch self {
-        case .library(let entry): "library:\(entry.name)"
+        case .library(let entry): "library:\(entry.id)"
         case .unit(let unit, _): "unit:\(unit.symbol)"
+        case .form(let word, _, _): "form:\(word.id.rawValue)"
         case .variable(let definition): "variable:\(definition.name)"
         case .recent(let row): row.id.uuidString
         }
@@ -170,16 +267,36 @@ enum Suggestion: Identifiable {
         switch self {
         case .library(let entry): entry.template
         case .unit(let unit, _): unit.symbol
+        case .form(let word, _, _): word.canonical
         case .variable(let definition): definition.name
         case .recent(let row): row.input
         }
     }
 
+    var preview: Answer? {
+        switch self {
+        case .unit(_, let answer), .form(_, let answer, _): answer
+        default: nil
+        }
+    }
+
+    func matchesTarget(_ prefix: String) -> Bool {
+        switch self {
+        case .unit(let unit, _): unit.symbol.hasPrefix(prefix)
+        case .form(let word, _, _):
+            word.canonical.hasPrefix(Words.spelling(prefix[...]))
+        default: false
+        }
+    }
+
     func edit(_ input: String, prefix: String) -> String {
         if case .recent = self { return insertion }
-        let head = input.dropLast(prefix.count)
-        if case .library(let entry) = self, !entry.arguments.isEmpty { return head + entry.name + "(" }
-        return head + insertion
+        return input.dropLast(prefix.count) + replacement
+    }
+
+    var replacement: String {
+        if case .library(let entry) = self, !entry.arguments.isEmpty { return entry.name + "(" }
+        return insertion
     }
 
     func ghost(after prefix: String) -> String {
@@ -187,6 +304,9 @@ enum Suggestion: Identifiable {
         case .library(let entry):
             return String(entry.name.dropFirst(prefix.count)) + (entry.arguments.isEmpty ? "" : "(")
         case .unit(let unit, _): return String(unit.symbol.dropFirst(prefix.count))
+        case .form(let word, _, _):
+            guard word.canonical.hasPrefix(prefix.lowercased()) else { return "" }
+            return String(word.canonical.dropFirst(prefix.count))
         case .variable(let definition): return String(definition.name.dropFirst(prefix.count))
         case .recent: return ""
         }

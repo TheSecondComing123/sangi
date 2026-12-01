@@ -1,0 +1,16 @@
+[
+  {"type":"2+3"},
+  {"expect":{"input":"2+3","answer":"5"}},
+  {"key":"cmd-?"},
+  {"expect":{"help":true,"focusedSurface":"help","helpExamples":11,"helpForms":["255 in hex","x^2-1 factored","1/(x^2-1) in partial fractions"],"helpKeys":"⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"}},
+  {"snap":"forms-help"},
+  {"key":"esc"},
+  {"expect":{"help":false,"focusedSurface":"input","input":"2+3"}},
+  {"key":"esc"},
+  {"expect":{"input":"","rows":["sqrt(8) + 1/3","2^200","factor(360)","5 km/h to m/s","isprime(10^9 + 7)","0.375 as a fraction"]}},
+  {"key":"up"},
+  {"key":"return"},
+  {"expect":{"input":"0.375 as a fraction","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"answer":"3 ∕ 8","recent":0}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"3/8"}}
+]

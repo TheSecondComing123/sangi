@@ -4368,6 +4368,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         c->endTemporaryStopMessages(false);
     }
+    }
     if (preview) {
         *flags = 4;
         if (units.empty() || !result.containsType(STRUCT_UNIT) || result.containsUnknowns()) return nullptr;
@@ -4384,7 +4385,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (c->aborted()) { *flags = 8; return nullptr; }
         if (!requested.containsType(STRUCT_UNIT) || !result.containsType(STRUCT_UNIT)
             || !ratio.representsNumber() || ratio.containsType(STRUCT_UNIT)) return nullptr;
-    }
     }
     if (compare) {
         if (!result.isZero() && !result.isOne())

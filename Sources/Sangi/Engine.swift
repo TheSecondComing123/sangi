@@ -223,8 +223,8 @@ final class Engine: Sendable {
         await Resolver(engine: self).evaluate(input)
     }
 
-    func evaluateRetaining(_ input: EvaluationInput) async -> Answer {
-        await run(input.source, captureValue: true, canonical: true, math: input.math, typed: input)
+    func evaluateRetaining(_ input: EvaluationInput, preview: Bool = false) async -> Answer {
+        await run(input.source, captureValue: true, canonical: true, math: input.math, typed: input, preview: preview)
     }
 
     func evaluateLegacyCLI(_ source: String) async -> Answer {
@@ -292,6 +292,34 @@ final class Engine: Sendable {
             answer.text = scientific
         }
         return answer
+    }
+
+    func previewUnit(_ target: String, of value: EngineValue, math: MathOptions) async -> Answer {
+        await run("0 to \(target)", unitPreview: true, formatting: value, math: math)
+    }
+
+    enum TargetWord { case unit, other, unknown }
+
+    func targetWord(_ name: String) async -> TargetWord {
+        let request = Request()
+        qalc_request_preview(request.handle, 1)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.queue.async {
+                    guard qalc_request_enter(request.handle) != 0 else {
+                        continuation.resume(returning: .unknown)
+                        return
+                    }
+                    defer { qalc_calculator_leave() }
+                    let kind = qalc_value_kind(name)
+                    if kind == 1 { continuation.resume(returning: .unit) }
+                    else if kind != 0 || qalc_is_function(name) != 0 { continuation.resume(returning: .other) }
+                    else { continuation.resume(returning: .unknown) }
+                }
+            }
+        } onCancel: {
+            qalc_cancel(request.handle)
+        }
     }
 
     private func run(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
@@ -448,7 +476,7 @@ final class Engine: Sendable {
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
-                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy {
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let authoredBase = reading.form == .base && !reading.formConflict
@@ -458,7 +486,11 @@ final class Engine: Sendable {
                                                                    math: math)
                             var result = QalcEvalResult()
                             defer { qalc_eval_result_clear(&result) }
-                            if let formatting {
+                            if unitPreview, formatting != nil {
+                                nativeOptions.unit_preview = 1
+                                self.observeNative?(.format)
+                                qalc_evaluate(request.handle, boundSource, &nativeOptions, &result)
+                            } else if let formatting {
                                 self.observeNative?(.format)
                                 qalc_format(request.handle, formatting.handle, &nativeOptions, &result)
                             } else {

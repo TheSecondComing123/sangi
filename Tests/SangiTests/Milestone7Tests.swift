@@ -109,7 +109,7 @@ import Testing
             #expect(!answer.isError && shown == expected, "\(input) [\(form.title)] → \(shown ?? "")")
         }
     }
-    #expect(Set(LibraryEntry.entries.map(\.example)).isSubset(of: exactInputs))
+    #expect(Set((LibraryEntry.entries + LibraryEntry.inverseOverloads).map(\.example)).isSubset(of: exactInputs))
 }
 
 @Test(arguments: [

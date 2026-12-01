@@ -390,3 +390,7 @@ x^2-1 factored	exact	(x − 1)(x + 1)
 5 ft to cm to mm	exact	1524 mm
 8 byte to bits	exact	64 bits
 fpart(-8/3)	exact	−2 ∕ 3
+255 in hex	hex	0xFF
+1/(x^2-1) in partial fractions	exact	−1 ∕ (2(x + 1)) + 1 ∕ (2(x − 1))
+52 choose 5	exact	2598960
+0.375 as a fraction	exact	3 ∕ 8

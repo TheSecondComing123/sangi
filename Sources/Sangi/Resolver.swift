@@ -230,6 +230,24 @@ struct Resolution: Sendable {
     fileprivate let defaultStatus: ResultStatus
 
     var presentationOffers: FormOffers { availableForms }
+    var completionMath: MathOptions { input.math }
+    var sourceHasUnits: Bool { sourceAnswer.isQuantity }
+    var hasWrittenSuffix: Bool { sourceAnswer.wordSpans.contains { $0.kind == .formWord } }
+
+    var completionForms: [FormID] {
+        var forms = rowForms
+        for id in namedForms + availableForms.equivalent.map(\.id) where !forms.contains(id) {
+            forms.append(id)
+        }
+        // Some explicitly requested views are absent from the default row.
+        for id: FormID in [.decimal, .scientific, .latex, .code] where !forms.contains(id) {
+            let language = sourceAnswer.codeLanguage ?? input.codeLanguage
+            let offers = Resolver.offers(for: sourceAnswer,
+                                         code: Resolver.availableCode(for: sourceAnswer, language: language), requested: id)
+            if offers.contains(id: id) { forms.append(id) }
+        }
+        return forms
+    }
 
     func copyText(style: ExactCopy) -> String? {
         guard let view else { return nil }
@@ -311,8 +329,8 @@ struct Resolver: Sendable {
         return id
     }
 
-    func evaluate(_ input: EvaluationInput) async -> Resolution {
-        let answer = await engine.evaluateRetaining(input)
+    func evaluate(_ input: EvaluationInput, preview: Bool = false) async -> Resolution {
+        let answer = await engine.evaluateRetaining(input, preview: preview)
         let language = answer.codeLanguage ?? input.codeLanguage
         let requested = input.request ?? answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
@@ -379,6 +397,14 @@ struct Resolver: Sendable {
         await select(request, of: resolution, rule: .explicit)
     }
 
+    func completionPreview(_ form: FormID, of resolution: Resolution) async -> Answer? {
+        if resolution.selected != form, form.isAlgebra { return nil }
+        let result = resolution.selected == form ? resolution : await view(FormRequest(form), of: resolution)
+        guard result.status.successful, result.selected == form, let view = result.view else { return nil }
+        let tree = form == .latex || form == .code ? nil : view.tree
+        return Answer(text: view.text, approximate: view.displayFidelity != .exact, tree: tree)
+    }
+
     /// Build the same presentation from the bar's already scheduled work.
     static func presentation(source: Answer, shown: Answer, form: AnswerForm, offers: FormOffers,
                              input: EvaluationInput, rule: SelectionRule = .canonical) -> Resolution {
@@ -392,7 +418,7 @@ struct Resolver: Sendable {
         return Resolution(value: source.value, checkpoint: shown.checkpoint, metadata: metadata,
                           requested: input.request, selected: form.id, selectedBy: rule,
                           rowForms: offers.row.map(\.id), namedForms: offers.named.map(\.id), view: view, status: status,
-                          sourceAnswer: source, input: input, defaultView: nil, availableForms: offers, defaultStatus: status)
+                          sourceAnswer: source, input: input, defaultView: view, availableForms: offers, defaultStatus: status)
     }
 
     private func select(_ request: FormRequest, of resolution: Resolution, rule: SelectionRule) async -> Resolution {

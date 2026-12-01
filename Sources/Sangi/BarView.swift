@@ -36,7 +36,14 @@ struct BarView: View {
                                 .allowsHitTesting(!hidden)
                                 .accessibilityHidden(hidden)
                         }
-                        if !shown.forms.isEmpty || !shown.moreForms.isEmpty { formsLine(shown).e2eView("forms") }
+                        if !shown.forms.isEmpty || !shown.moreForms.isEmpty {
+                            formsLine(shown).e2eView("forms")
+                        } else if shown.slotCondition != nil {
+                            formNote(shown.note, condition: shown.slotCondition, readWithAnswer: shown.spokenConditions != nil)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .padding(.horizontal, Theme.barInset)
+                                .padding(.bottom, Theme.rowInset)
+                        }
                     }
                     if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
                     if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
@@ -84,7 +91,7 @@ struct BarView: View {
         .onChange(of: hint) {
             if let hint { AccessibilityNotification.Announcement("\(hint.entry.name), \(hint.label)").post() }
         }
-        .onChange(of: model.highlightedSuggestion?.id) { model.announceSuggestion() }
+        .onChange(of: model.highlightedSuggestion?.announcementKey) { model.announceSuggestion() }
         .task(id: model.helpIsOpen ? model.math : nil) {
             if model.helpIsOpen { await model.loadHelpExamples() }
         }
@@ -403,7 +410,7 @@ struct BarView: View {
         let (rows, selected, source, answer, acceptsTab) = content
         let firstRecent = rows.first(where: \.isRecent)?.id
         let liveIDs = model.held == nil ? nil : Set(model.suggestions.map(\.id))
-        return VStack(alignment: .leading, spacing: 2) {
+        let options = VStack(alignment: .leading, spacing: 2) {
             if !rows.isEmpty {
                 Rectangle().fill(Theme.line).frame(height: Theme.hairline)
                     .padding(.bottom, 6)
@@ -432,6 +439,26 @@ struct BarView: View {
                 }
                 .allowsHitTesting(liveIDs?.contains(row.id) ?? true)
                 .accessibilityHidden(liveIDs?.contains(row.id) == false)
+            }
+        }
+        let targetRows = rows.first.map {
+            switch $0 {
+            case .form, .unit(_, .some): true
+            default: false
+            }
+        } ?? false
+        return VStack(alignment: .leading, spacing: 2) {
+            if scale > 1.5, targetRows {
+                ScrollViewReader { scroll in
+                    ScrollView { options }
+                        .frame(maxHeight: max(150, min(320, (NSScreen.main?.visibleFrame.height ?? 800) * 0.48)))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onChange(of: selected) {
+                            if let selected { scroll.scrollTo(selected) }
+                        }
+                }
+            } else {
+                options
             }
             if !rows.isEmpty {
                 Text(model.keyboardFocus == .suggestions ? "↩ accept · ↑↓ choose · esc dismiss"
@@ -464,7 +491,9 @@ struct BarView: View {
     }
 
     private func suggestionOption(_ row: Suggestion, selected: Bool, source: String?, answer: Answer?) -> some View {
-        Button {
+        let formRow = if case .form = row { true } else { false }
+        let formPreview = formRow ? row.preview : nil
+        return Button {
             model.acceptSuggestion(row)
             focus = .input
         } label: {
@@ -477,13 +506,24 @@ struct BarView: View {
                         signature(entry)
                     case .unit(let unit, _):
                         Text(unit.symbol).font(Theme.math(bodySize))
+                    case .form(let word, _, _):
+                        Text(word.canonical).font(.system(size: bodySize))
                     case .variable(let definition):
                         Text(MathView.mathItalic(definition.name)).font(Theme.math(bodySize))
                             .e2eGlyph(definition.name).e2eGlyphs("variable:\(definition.name)")
                     case .recent:
                         EmptyView()
                     }
-                    if let source {
+                    if let formPreview {
+                        HStack(spacing: buttonSize * Theme.relationSpace) {
+                            Text(formPreview.approximate ? "≈" : "=")
+                                .font(Theme.math(buttonSize))
+                                .foregroundStyle(Theme.fnc)
+                                .accessibilityHidden(true)
+                            previewValue(formPreview, size: buttonSize, inlineFractions: false,
+                                         literal: row.insertion == "latex" || row.insertion == "code")
+                        }
+                    } else if let source, !formRow {
                         HStack(spacing: buttonSize * Theme.relationSpace) {
                             if let answer, !answer.isError, !answer.text.isEmpty {
                                 ViewThatFits(in: .horizontal) {
@@ -503,14 +543,14 @@ struct BarView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(row.description)
                     .font(.system(size: formSize))
-                    .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
+                    .foregroundStyle(selected && !formRow ? Theme.ink2 : Theme.ink3)
             }
             .foregroundStyle(Theme.ink)
             .lineLimit(scale == 1 ? 1 : 3)
             .padding(.leading, Theme.textColumn - Theme.recentListInset)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
-            .frame(minHeight: source == nil ? recentHeight : recentHeight + 18)
+            .frame(minHeight: (formRow ? formPreview == nil : source == nil) ? recentHeight : recentHeight + 18)
             .background(Theme.pick.opacity(selected ? 1 : 0), in: .rect(cornerRadius: Theme.recentRowRadius))
             .contentShape(.rect)
         }
@@ -519,13 +559,13 @@ struct BarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func previewValue(_ answer: Answer, size: CGFloat) -> some View {
+    private func previewValue(_ answer: Answer, size: CGFloat, inlineFractions: Bool = true, literal: Bool = false) -> some View {
         let summary = BarModel.largeAnswerSummary(answer.text, digits: answer.decimalDigitCount)
         return ViewThatFits(in: .horizontal) {
             if let summary { Text(summary).font(.system(size: size)).e2eGlyph(summary) }
             else {
-                if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: true) }
-                Text(answer.text).font(Theme.math(size)).e2eGlyph(answer.text)
+                if let tree = answer.tree { MathView(node: tree, size: size, inlineFractions: inlineFractions) }
+                Text(answer.text).font(literal ? Theme.mono(size) : Theme.math(size)).e2eGlyph(answer.text)
             }
         }
         .accessibilityElement(children: .ignore)
