@@ -188,6 +188,15 @@ enum Bench {
             "(" + (0..<16).map { "\(variable)^\($0)" }.joined(separator: "+").replacingOccurrences(of: "\(variable)^0", with: "1") + ")"
         }
         let nested = (0..<23).reduce("x^2") { source, _ in "(x+\(source))^1" }
+        // Dense elimination at the matrix boundary, with two distinct wide
+        // denominators per row to exercise denominator clearing.
+        let denseMatrix = "[" + (0..<32).map { row in
+            (0..<32).map { column in
+                let value = (row * row * 149 + row * column * column * 71 + column * 1051) % 4093 + 1
+                let parity = (row + column) % 2
+                return "\(value)/(2^500+\(11 + 2 * row + parity))"
+            }.joined(separator: ",")
+        }.joined(separator: ";") + "]"
         let probes = [
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
@@ -201,6 +210,7 @@ enum Bench {
             ("prime-size", "isprime(2^1023+1)"),
             ("modular-binomial", "nCr(2000000,1000000) mod 1000000007"),
             ("matrix", "det(identity(32))"),
+            ("matrix-elimination", "rank(\(denseMatrix))"),
             ("dataset", "total([" + Array(repeating: "1", count: 4096).joined(separator: ",") + "])"),
             ("finite-sum", "sum(x,1,10000,x)"),
             ("quadrature", "integral(exp(-x^2),0,1)"),

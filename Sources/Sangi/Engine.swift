@@ -82,7 +82,21 @@ struct Answer: Sendable {
         }
     }
 
+    var matrixForm: AnswerForm? {
+        switch native?.matrixForm {
+        case "rref": .rref
+        case "basis": .basis
+        case "residues": .residues
+        case "rank": .exact
+        default: nil
+        }
+    }
+
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
+    var isUndefinedMatrixOperation: Bool {
+        nativeStatus == QALC_STATUS_UNDEFINED &&
+            (message == "Matrix is singular" || message?.hasPrefix("Matrix has no inverse mod ") == true)
+    }
     var isUndefinedComparison: Bool { intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED }
     var isUndecidable: Bool { nativeStatus == QALC_STATUS_UNDECIDABLE }
 
@@ -189,6 +203,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let roundDecimal: Bool
     let roundedToZero: Bool
     let note: String?
+    let matrixForm: String?
     let integerForm: FormID?
     let bezoutOperands: [String]?
 }
@@ -222,10 +237,12 @@ final class EngineValue: @unchecked Sendable {
     let handle: OpaquePointer
     let symbols: [String: String]
     let snapshot: String?
-    init(_ handle: OpaquePointer, symbols: [String: String] = [:], snapshot: String? = nil) {
+    let isMatrix: Bool
+    init(_ handle: OpaquePointer, symbols: [String: String] = [:], snapshot: String? = nil, isMatrix: Bool = false) {
         self.handle = handle
         self.symbols = symbols
         self.snapshot = snapshot
+        self.isMatrix = isMatrix
         Self.liveValues.enter()
     }
     deinit {
@@ -470,7 +487,10 @@ final class Engine: Sendable {
                                 arity: { name in
                                     let count = qalc_function_arity(name)
                                     return count < -1 ? nil : Int(count)
-                                }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
+                                }, math: math, variables: Set(bindings.keys),
+                                matrixBindings: source.contains("^T") || source.contains("ᵀ")
+                                    ? Set(bindings.compactMap { $0.value.isMatrix ? $0.key : nil }) : [],
+                                valueKind: { qalc_value_kind($0) },
                                 externalForm: typed?.request?.form, allowPartialTargets: allowPartialTargets)
                     }
                     let annotation = formatting == nil ? Reading.conditionAnnotation(in: source) : nil
@@ -772,7 +792,8 @@ final class Engine: Sendable {
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: authored, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
-                                                          value: value.map { EngineValue($0, symbols: symbols, snapshot: snapshot) },
+                                                          value: value.map { EngineValue($0, symbols: symbols, snapshot: snapshot,
+                                                                                           isMatrix: metadata?.kind == .matrix) },
                                                           logReading: reading.logReading, references: bound.references,
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,

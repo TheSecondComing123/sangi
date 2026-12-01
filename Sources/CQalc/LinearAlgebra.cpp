@@ -1,0 +1,177 @@
+#include "LinearAlgebra.hpp"
+#include <flint/fmpq.h>
+#include <flint/fmpq_mat.h>
+#include <flint/fmpq_poly.h>
+#include <flint/fmpz.h>
+#include <algorithm>
+
+namespace linear {
+namespace {
+
+struct RationalMatrix {
+    fmpq_mat_t value;
+    RationalMatrix(slong rows, slong columns) { fmpq_mat_init(value, rows, columns); }
+    RationalMatrix(const RationalMatrix &) = delete;
+    ~RationalMatrix() { fmpq_mat_clear(value); }
+
+    fmpq *at(slong row, slong column) { return fmpq_mat_entry(value, row, column); }
+};
+
+mpq_class rational(const fmpq *value) {
+    mpq_class result;
+    fmpq_get_mpq(result.get_mpq_t(), value);
+    return result;
+}
+
+bool readMatrix(RationalMatrix &native, Matrix &result) {
+    result.rows = native.value->r;
+    result.columns = native.value->c;
+    result.entries.reserve(result.rows * result.columns);
+    std::size_t bytes = 0;
+    for (slong row = 0; row < native.value->r; ++row) {
+        for (slong column = 0; column < native.value->c; ++column) {
+            auto entry = rational(native.at(row, column));
+            bytes += mpz_sizeinbase(mpq_numref(entry.get_mpq_t()), 10) + 3;
+            if (entry.get_den() != 1) bytes += mpz_sizeinbase(mpq_denref(entry.get_mpq_t()), 10) + 7;
+            if (bytes > 20'000) return false;
+            result.entries.push_back(std::move(entry));
+        }
+    }
+    return true;
+}
+
+Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const mpz_class &modulus, Matrix &output) {
+    const auto size = input.rows;
+    output = {size, size, {}};
+    output.entries.reserve(size * size);
+    const auto mod = modulus.get_mpz_t();
+    mpz_class numerator, denominator, residue;
+    std::size_t bytes = 0;
+    for (std::size_t row = 0; row < size; ++row) {
+        for (std::size_t column = 0; column < size; ++column) {
+            const auto *entry = inverse.at(row, column);
+            fmpz_get_mpz(numerator.get_mpz_t(), fmpq_numref(entry));
+            fmpz_get_mpz(denominator.get_mpz_t(), fmpq_denref(entry));
+            if (!mpz_invert(residue.get_mpz_t(), denominator.get_mpz_t(), mod))
+                return Result::Status::noInverse;
+            residue *= numerator;
+            mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), mod);
+            bytes += mpz_sizeinbase(residue.get_mpz_t(), 10) + 3;
+            if (bytes > 20'000) return Result::Status::tooLarge;
+            output.entries.emplace_back(residue);
+        }
+    }
+    // A right inverse of a square matrix over Z/mZ is also its left inverse.
+    for (std::size_t row = 0; row < size; ++row) {
+        for (std::size_t column = 0; column < size; ++column) {
+            mpz_class product = 0;
+            for (std::size_t k = 0; k < size; ++k) {
+                mpz_addmul(product.get_mpz_t(), mpq_numref(input.entries[row * size + k].get_mpq_t()),
+                           mpq_numref(output.entries[k * size + column].get_mpq_t()));
+            }
+            mpz_mod(product.get_mpz_t(), product.get_mpz_t(), mod);
+            if (product != (row == column && modulus != 1 ? 1 : 0)) return Result::Status::verificationFailed;
+        }
+    }
+    return Result::Status::ok;
+}
+
+} // namespace
+
+std::size_t liftedBits(const Matrix &matrix) {
+    std::size_t total = 0;
+    for (std::size_t row = 0; row < matrix.rows; ++row) {
+        mpz_class denominator = 1;
+        std::size_t numeratorBits = 0;
+        for (std::size_t column = 0; column < matrix.columns; ++column) {
+            const auto value = matrix.entries[row * matrix.columns + column].get_mpq_t();
+            mpz_lcm(denominator.get_mpz_t(), denominator.get_mpz_t(), mpq_denref(value));
+            numeratorBits = std::max(numeratorBits, mpz_sizeinbase(mpq_numref(value), 2));
+        }
+        total += numeratorBits + mpz_sizeinbase(denominator.get_mpz_t(), 2);
+    }
+    return total;
+}
+
+Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus) {
+    const slong rows = matrix.rows, columns = matrix.columns;
+    RationalMatrix input(rows, columns);
+    for (slong row = 0; row < rows; ++row)
+        for (slong column = 0; column < columns; ++column)
+            fmpq_set_mpq(input.at(row, column), matrix.entries[row * columns + column].get_mpq_t());
+
+    Result result;
+    switch (operation) {
+    case Operation::determinant: {
+        fmpq_t determinant;
+        fmpq_init(determinant);
+        fmpq_mat_det(determinant, input.value);
+        result.scalar = rational(determinant);
+        fmpq_clear(determinant);
+        break;
+    }
+    case Operation::characteristic: {
+        fmpq_poly_t polynomial;
+        fmpq_t coefficient;
+        fmpq_poly_init(polynomial);
+        fmpq_init(coefficient);
+        fmpq_mat_charpoly(polynomial, input.value);
+        for (slong i = 0; i <= rows; ++i) {
+            fmpq_poly_get_coeff_fmpq(coefficient, polynomial, i);
+            result.coefficients.push_back(rational(coefficient));
+        }
+        fmpq_clear(coefficient);
+        fmpq_poly_clear(polynomial);
+        break;
+    }
+    case Operation::inverse:
+    case Operation::modularInverse: {
+        const bool modular = operation == Operation::modularInverse;
+        RationalMatrix inverse(rows, columns);
+        if (modular && modulus == 1) {
+            // The zero ring has 0 = 1. Verify against its zero identity below.
+            result.status = reduceInverse(inverse, matrix, modulus, result.matrix);
+        } else if (!fmpq_mat_inv(inverse.value, input.value)) {
+            result.status = modular ? Result::Status::noInverse : Result::Status::singular;
+        } else if (modular) {
+            // An integer matrix is a unit modulo m exactly when its rational inverse
+            // exists and every reduced denominator is a unit modulo m.
+            result.status = reduceInverse(inverse, matrix, modulus, result.matrix);
+        } else if (!readMatrix(inverse, result.matrix)) {
+            result.status = Result::Status::tooLarge;
+        }
+        break;
+    }
+    case Operation::rank:
+    case Operation::rref:
+    case Operation::nullspace: {
+        RationalMatrix echelon(rows, columns);
+        const slong rank = fmpq_mat_rref(echelon.value, input.value);
+        if (operation == Operation::rank) {
+            result.scalar = rank;
+        } else if (operation == Operation::rref) {
+            if (!readMatrix(echelon, result.matrix)) result.status = Result::Status::tooLarge;
+        } else {
+            std::vector<slong> pivotRows(columns, -1);
+            for (slong row = 0, column = 0; row < rank; ++row, ++column) {
+                while (fmpq_is_zero(echelon.at(row, column))) ++column;
+                pivotRows[column] = row;
+            }
+            RationalMatrix basis(columns - rank, columns);
+            for (slong free = 0, row = 0; free < columns; ++free) {
+                if (pivotRows[free] != -1) continue;
+                fmpq_one(basis.at(row, free));
+                for (slong column = 0; column < columns; ++column)
+                    if (pivotRows[column] != -1)
+                        fmpq_neg(basis.at(row, column), echelon.at(pivotRows[column], free));
+                ++row;
+            }
+            if (!readMatrix(basis, result.matrix)) result.status = Result::Status::tooLarge;
+        }
+        break;
+    }
+    }
+    return result;
+}
+
+} // namespace linear

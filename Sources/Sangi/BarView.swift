@@ -605,8 +605,14 @@ struct BarView: View {
 
     private func argumentHint(_ hint: ArgumentHint) -> some View {
         HStack {
-            signature(hint.entry, active: min(hint.index, hint.entry.arguments.count - 1))
-            Spacer()
+            if hint.showOverloads {
+                ForEach(LibraryEntry.inverseCompletions, id: \.id) { entry in
+                    signature(entry, active: hint.index)
+                }
+            } else {
+                signature(hint.entry, active: min(hint.index, hint.entry.arguments.count - 1))
+            }
+            Spacer(minLength: 0)
             if let note = hint.note {
                 let argument = Text(MathView.mathItalic(hint.argument)).font(Theme.math(formSize))
                 Text("\(argument) \(note)").font(.system(size: hintSize))
@@ -618,7 +624,7 @@ struct BarView: View {
         .padding(.trailing, Theme.barInset)
         .padding(.bottom, Theme.rowInset)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(hint.entry.template), \(hint.label)")
+        .accessibilityLabel(hint.showOverloads ? hint.label : "\(hint.entry.template), \(hint.label)")
     }
 
     private var recentList: some View {

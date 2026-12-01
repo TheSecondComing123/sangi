@@ -8,7 +8,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case longDivision = "long-division"
     case radians, degrees, turns
     case mixedUnits = "mixed-units"
-    case boolean, number, rref, basis, solutions, congruence, pair, bezout, tuple, list, latex, code
+    case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
 
     var label: String { Words.byID[self]!.label }
 
@@ -359,7 +359,7 @@ struct Resolver: Sendable {
     }
 
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
-        if let form = answer.integerForms.first { return DefaultSelection(form: form) }
+        if let form = answer.integerForms.first ?? answer.matrixForm { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
         let canonical = answer.polynomialForm ?? (hasExactView(answer) || answer.native?.offers.rectangular == true ? exactChoice(for: answer) : .decimal)
         let scalar = answer.isReal && !answer.isQuantity && !answer.isSolve && !answer.isPolynomial
@@ -389,6 +389,7 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
+        if let form = answer.matrixForm { return form }
         if answer.native?.offers.rectangular == true { return .rectangular }
         if answer.isDefiniteCalculus { return .exact }
         return answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
@@ -805,6 +806,14 @@ struct Resolver: Sendable {
         let integerForms = exact.integerForms
         if !integerForms.isEmpty { return FormOffers(row: integerForms, order: integerForms) }
         if case .plot = exact.tree { return FormOffers() }
+        if let matrixForm = exact.matrixForm {
+            var row = [matrixForm]
+            if matrixForm == .rref && exact.hasDecimal { row.append(.decimal) }
+            if matrixForm != .exact { row.append(.latex) }
+            // Even when the cells are integers, an explicit Decimal request is valid.
+            let named: [AnswerForm] = matrixForm == .rref && !exact.hasDecimal && requested == .decimal ? [.decimal] : []
+            return FormOffers(row: row, named: named, order: row)
+        }
         let authored = exact.authoredForm
         let automatic = defaultSelection(for: exact).form
         if let native = exact.native, native.offers.rectangular || native.offers.phaseEligible {
@@ -841,7 +850,7 @@ struct Resolver: Sendable {
             return offers
         }
         let solution = exact.native?.kind == .solutions || exact.isSolve
-        let matrix = if case .vector(let rows) = exact.tree { rows.first?.isVector == true } else { false }
+        let matrix = exact.tree?.matrixRows != nil
         let integer = exact.isInteger && hasExactView(exact)
         var forms: [AnswerForm] = if exact.isDefiniteCalculus || matrix || solution {
             [.exact, .decimal, .latex]
@@ -957,12 +966,15 @@ struct Resolver: Sendable {
         if case .solutions = tree, form == .decimal {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView), !text.hasPrefix("\"") {
+        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
+            form == .rref || form == .basis || form == .residues), !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }
         guard form == .decimal else { return text }
-        if let tree, tree.hasAngleConvention { return tree.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
+        if let tree, tree.hasAngleConvention || tree.isEchelon || tree.matrixRows?.count == 1 {
+            return tree.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
+        }
         return style == .unicode ? text : MathNode.plainRepetends(text)
     }
 }

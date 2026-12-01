@@ -46,6 +46,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     }
     case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
+    case echelon(MathNode)
+    case basis(MathNode, ambientDimension: Int)
     case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
     case solutions(String, approximate: Bool, [MathNode], compact: MathNode? = nil)
@@ -82,6 +84,10 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("f", _):
             self = .function(string, children, angle: (rest.dropFirst().first as? String).flatMap(Angle.init(rawValue:)))
         case ("[", _): self = .vector(children)
+        case ("rref", 1): self = .echelon(children[0])
+        case ("basis", 1):
+            guard let dimension = rest.first as? Int, (1...32).contains(dimension) else { return nil }
+            self = .basis(children[0], ambientDimension: dimension)
         case ("interval", 2) where rest.count == 5:
             self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
                              closedUpper: rest[4] as? Bool == true)
@@ -137,7 +143,22 @@ indirect enum MathNode: Codable, Equatable, Sendable {
 
     var isSum: Bool { if case .add = self { true } else { false } }
     /// Starts and ends with digits, so two side by side need a · between them (2³ · 3² · 5).
-    var isVector: Bool { if case .vector = self { true } else { false } }
+    var isVector: Bool {
+        switch self {
+        case .vector, .echelon, .basis: true
+        default: false
+        }
+    }
+
+    var isEchelon: Bool { if case .echelon = self { true } else { false } }
+
+    var matrixRows: [[MathNode]]? {
+        switch self {
+        case .echelon(let matrix), .basis(let matrix, _): matrix.matrixRows
+        case .vector(let rows) where rows.first?.isVector == true: Self.rows(of: rows)
+        default: nil
+        }
+    }
 
     var isNumeral: Bool {
         switch self {

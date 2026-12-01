@@ -441,3 +441,10 @@ sum(k^2, k=1..10)	exact	385
 product(k, k, 1, 5)	exact	120
 product(k, k=1..5)	exact	120
 integral(1/sqrt(x), 0, 1)	exact	2
+det([1,2;3,4])	exact	−2
+rref([1,2;2,4])	exact	[1  2; 0  0]
+rank([1,2;2,4])	exact	1
+dot([1,2],[3,4])	exact	11
+norm([3,4])	exact	5
+cross([1,0,0],[0,1,0])	exact	[0  0  1]
+nullspace([1, 2; 2, 4])	exact	[−2  1]

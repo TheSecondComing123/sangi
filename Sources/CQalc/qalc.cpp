@@ -1,5 +1,6 @@
 #include "qalc.h"
 #include "Polynomial.hpp"
+#include "LinearAlgebra.hpp"
 #include <libqalculate/qalculate.h>
 #include <gmpxx.h>
 #include <flint/arb.h>
@@ -131,6 +132,18 @@ struct NormalTail {
     bool upper;
 };
 
+enum class MatrixForm { none, rref, basis, residues, rank };
+
+static const char *matrixFormName(MatrixForm form) {
+    switch (form) {
+        case MatrixForm::rref: return "rref";
+        case MatrixForm::basis: return "basis";
+        case MatrixForm::residues: return "residues";
+        case MatrixForm::rank: return "rank";
+        default: return nullptr;
+    }
+}
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -147,6 +160,9 @@ struct QalcValue {
     bool solutionSet = false, complexSet = false;
     const char *solutionCoverage = nullptr;
     double integralError = -1;
+    MatrixForm matrixForm = MatrixForm::none;
+    size_t basisDimension = 0;
+    bool spectrumEstimate = false;
 };
 
 struct EvaluationEvidence {
@@ -159,7 +175,7 @@ struct EvaluationEvidence {
     std::vector<std::string> solveAlternatives;
     std::string periodParameter;
     bool complexRetry = false;
-    bool estimate = false;
+    bool estimate = false, spectrumEstimate = false;
     bool measurementDecimal = false;
     bool conversion = false;
     bool authoredConstant = false;
@@ -1452,6 +1468,7 @@ struct RuntimeFailure {
     const char *coverage = nullptr;
 };
 static thread_local RuntimeFailure runtimeFailure;
+static thread_local bool usedSpectrumEstimate;
 
 enum class DivisorOperation { count, sum, totient, list };
 static bool divisorFunction(const MathStructure &, DivisorOperation, MathStructure &, CalculatorSession * = nullptr);
@@ -1652,6 +1669,40 @@ static const char *boundFunctionArguments(int id, MathStructure &args, const Eva
     return nullptr;
 }
 
+static std::optional<linear::Operation> matrixOperation(const MathFunction *function) {
+    using Op = linear::Operation;
+    switch (function->id()) {
+        case FUNCTION_ID_DETERMINANT: return Op::determinant;
+        case FUNCTION_ID_INVERSE: return Op::inverse;
+        case FUNCTION_ID_RREF: return Op::rref;
+        case FUNCTION_ID_MATRIX_RANK: return Op::rank;
+        default: break;
+    }
+    const auto &name = function->referenceName();
+    if (name == "nullspace") return Op::nullspace;
+    if (name == "modinv") return Op::modularInverse;
+    if (name == "eig") return Op::characteristic;
+    return {};
+}
+
+static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
+                           const EvaluationOptions &eo, CalculatorSession *session = nullptr,
+                           size_t *basisDimension = nullptr, std::string *note = nullptr, bool *estimate = nullptr);
+
+static bool vectorOperand(const MathStructure &value) {
+    if (!value.isVector() || !value.size() || value.size() > 4096) return false;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (value[i].isVector()) return false;
+    return true;
+}
+
+static MathStructure matrixRow(const MathStructure &row) {
+    MathStructure result;
+    result.clearVector();
+    result.addChild(row);
+    return result;
+}
+
 template<class Builtin>
 class BoundedFunction final : public Builtin {
 public:
@@ -1659,6 +1710,14 @@ public:
         // libqalculate 5.13's ExpressionItem::set copies the first name repeatedly.
         this->clearNames();
         for (size_t i = 1; i <= source->countNames(); ++i) this->addName(source->getName(i));
+        if constexpr (std::is_same_v<Builtin, DeterminantFunction> || std::is_same_v<Builtin, InverseFunction> ||
+                      std::is_same_v<Builtin, RRefFunction> || std::is_same_v<Builtin, MatrixRankFunction> ||
+                      std::is_same_v<Builtin, TransposeFunction> || std::is_same_v<Builtin, DotProductFunction> ||
+                      std::is_same_v<Builtin, NormFunction> || std::is_same_v<Builtin, MagnitudeFunction>) {
+            // Check the original shape before libqalculate's argument coercion or vector broadcasting.
+            this->setArgumentDefinition(1, new Argument());
+            if constexpr (std::is_same_v<Builtin, DotProductFunction>) this->setArgumentDefinition(2, new Argument());
+        }
         if constexpr (std::is_same_v<Builtin, NextPrimeFunction> || std::is_same_v<Builtin, PrevPrimeFunction>) {
             auto *argument = new NumberArgument("");
             argument->setComplexAllowed(false);
@@ -1858,6 +1917,75 @@ public:
             result.set(number(complement));
             return 1;
         }
+        if constexpr (std::is_same_v<Builtin, DeterminantFunction> || std::is_same_v<Builtin, InverseFunction> ||
+                      std::is_same_v<Builtin, RRefFunction> || std::is_same_v<Builtin, MatrixRankFunction>) {
+            return calculateMatrix(*matrixOperation(this), result, arguments, eo);
+        }
+        if constexpr (std::is_same_v<Builtin, TransposeFunction>) {
+            const auto value = evaluated(arguments[0], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            const bool matrix = value.isMatrix();
+            if (!matrix && !vectorOperand(value)) {
+                runtimeFailure = {"Transpose needs a rectangular matrix or a vector"};
+                return 0;
+            }
+            if (value.rows() > 32 || value.columns() > 32) {
+                runtimeFailure = {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            result.clearVector();
+            for (size_t column = 0; column < value.columns(); ++column) {
+                MathStructure row;
+                row.clearVector();
+                for (size_t i = 0; i < value.rows(); ++i) {
+                    const auto &entry = matrix ? value[i][column] : value[column];
+                    if (oversizedExact(entry, 512)) {
+                        runtimeFailure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+                        return 0;
+                    }
+                    row.addChild(entry);
+                }
+                result.addChild(row);
+            }
+            return 1;
+        }
+        if constexpr (std::is_same_v<Builtin, DotProductFunction> || std::is_same_v<Builtin, NormFunction> ||
+                      std::is_same_v<Builtin, MagnitudeFunction>) {
+            auto checked = arguments;
+            checked[0] = evaluated(arguments[0], eo);
+            if constexpr (!std::is_same_v<Builtin, DotProductFunction>) {
+                if (checked[0].representsScalar()) checked[0] = matrixRow(checked[0]);
+            }
+            const bool first = vectorOperand(checked[0]);
+            if constexpr (std::is_same_v<Builtin, DotProductFunction>) {
+                checked[1] = evaluated(arguments[1], eo);
+                if (!first || !vectorOperand(checked[1]) || checked[0].size() != checked[1].size()) {
+                    if (runtimeFailure.message.empty()) runtimeFailure = {"Dot product needs two vectors of the same length"};
+                    return 0;
+                }
+                checked.childUpdated(2);
+            } else if (!first) {
+                if (runtimeFailure.message.empty()) runtimeFailure = {"Norm needs a vector"};
+                return 0;
+            }
+            checked.childUpdated(1);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if constexpr (!std::is_same_v<Builtin, DotProductFunction>) {
+                if (hasUnit(checked[0])) {
+                    const MathStructure *reference = nullptr;
+                    for (size_t i = 0; i < checked[0].size(); ++i) {
+                        const auto &coordinate = checked[0][i];
+                        if (coordinate.isZero()) continue;
+                        if (!reference) reference = &coordinate;
+                        else if (incompatibleUnits(*reference, coordinate, eo)) {
+                            runtimeFailure = {"Norm needs coordinates with compatible units"};
+                            return 0;
+                        }
+                    }
+                }
+            }
+            return Builtin::calculate(result, checked, eo);
+        }
         MathStructure checked(arguments);
         if constexpr (std::is_same_v<Builtin, BaseFunction>) {
             if (arguments[0].isSymbolic() && arguments[2].isSymbolic() &&
@@ -1877,6 +2005,19 @@ public:
         if (const char *limit = boundFunctionArguments(this->id(), checked, eo)) {
             runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
             return 0;
+        }
+        if constexpr (std::is_same_v<Builtin, MatrixFunction>) {
+            if (checked[0].number().isOne()) {
+                const auto columns = checked[1].number().uintValue();
+                MathStructure row;
+                row.clearVector();
+                for (size_t i = 0; i < columns; ++i)
+                    row.addChild(i < checked[2].size() ? checked[2][i] : MathStructure(0));
+                if (checked[2].size() > columns)
+                    CALCULATOR->error(false, "Too many elements for the matrix dimensions", nullptr);
+                result = matrixRow(row);
+                return 1;
+            }
         }
         return Builtin::calculate(result, checked, eo);
     }
@@ -1919,6 +2060,10 @@ static void installBoundedFunctions(Calculator *c) {
     BoundedFunction<InverseFunction>::install(c, FUNCTION_ID_INVERSE);
     BoundedFunction<RRefFunction>::install(c, FUNCTION_ID_RREF);
     BoundedFunction<MatrixRankFunction>::install(c, FUNCTION_ID_MATRIX_RANK);
+    BoundedFunction<TransposeFunction>::install(c, FUNCTION_ID_TRANSPOSE);
+    BoundedFunction<DotProductFunction>::install(c, FUNCTION_ID_DOT_PRODUCT);
+    BoundedFunction<NormFunction>::install(c, FUNCTION_ID_NORM);
+    BoundedFunction<MagnitudeFunction>::install(c, FUNCTION_ID_MAGNITUDE);
 }
 
 static bool numericEigenvalues(const MathStructure &polynomial, const MathStructure &x, size_t degree,
@@ -2212,7 +2357,7 @@ private:
 
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
-                     squareRoot, squareTest, permutation, nearest, algebra };
+                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2242,8 +2387,16 @@ public:
             f->setDefaultValue(2, "64");
             c->addFunction(f);
         }
-        c->addFunction(new MathCommand("null", nullspace, 1));
-        c->addFunction(new MathCommand("eig", eigenvalues, 1));
+        auto *kernel = new MathCommand("nullspace", nullspace, 1);
+        kernel->addName("null");
+        kernel->addName("kernel");
+        c->addFunction(kernel);
+        auto *spectrum = new MathCommand("eig", eigenvalues, 1);
+        spectrum->addName("eigvals");
+        spectrum->addName("eigenvalues");
+        c->addFunction(spectrum);
+        if (auto *original = c->getActiveFunction("cross")) original->setActive(false);
+        c->addFunction(new MathCommand("cross", crossProduct, 2));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
         c->addFunction(new MathCommand("sangiRoundNearest", nearest, 2));
         for (const char *name : {"together", "cancel", "apart", "zeros"})
@@ -2254,7 +2407,28 @@ public:
 
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
+        if (!runtimeFailure.message.empty()) return 0;
+        if (operation == nullspace || operation == eigenvalues)
+            return calculateMatrix(*matrixOperation(this), result, args, eo);
         auto a = evaluated(args[0], eo);
+        if (operation == crossProduct) {
+            const auto b = evaluated(args[1], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if (!vectorOperand(a) || !vectorOperand(b) || a.size() != 3 || b.size() != 3) {
+                runtimeFailure = {"Cross product needs two 3-component vectors"};
+                return 0;
+            }
+            result.clearVector();
+            for (size_t i = 0; i < 3; ++i) {
+                const auto j = (i + 1) % 3, k = (i + 2) % 3;
+                MathStructure term(a[j]), opposite(a[k]);
+                term.multiply(b[k]);
+                opposite.multiply(b[j]);
+                term.subtract(opposite);
+                result.addChild(term);
+            }
+            return 1;
+        }
         if (operation == nearest) {
             auto step = evaluated(args[1], eo);
             if (!a.isNumber() && a.representsReal() && !a.containsUnknowns()) return 0;
@@ -2268,16 +2442,6 @@ public:
             }
             shared()->error(true, "Round to nearest needs a finite real number and a positive step", nullptr);
             return 0;
-        }
-        if (a.isMatrix()) {
-            if (const char *limit = admissionLimit(a, eo)) {
-                runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
-                return 0;
-            }
-        }
-        if (operation == eigenvalues && (a.isNumber() || (a.isVector() && a.size() == 1 && a[0].isNumber()))) {
-            result = a;
-            return 1;
         }
         if (operation == divisorSum || operation == divisorCount) {
             return divisorFunction(a, operation == divisorSum ? DivisorOperation::sum : DivisorOperation::count, result);
@@ -2298,86 +2462,6 @@ public:
                 mpz_class root;
                 mpz_sqrt(root.get_mpz_t(), n);
                 result.set(number(root));
-            }
-            return 1;
-        }
-        if (a.isVector() && !a.isMatrix() &&
-            (operation == nullspace || (operation == eigenvalues && a.size() == 1))) {
-            MathStructure row(a);
-            a.clearVector();
-            a.addChild(row);
-        }
-        if (operation == nullspace) {
-            if (!a.isMatrix() || !a.rows() || !a.columns()) return 0;
-            auto rref = evaluated(MathStructure(shared()->getFunctionById(FUNCTION_ID_RREF), &a, nullptr), eo);
-            if (rref.isVector() && !rref.isMatrix()) {
-                MathStructure row(rref);
-                rref.clearVector();
-                rref.addChild(row);
-            }
-            if (!rref.isMatrix()) return 0;
-            std::map<size_t, size_t> pivots;
-            for (size_t r = 0; r < rref.rows(); ++r) {
-                for (size_t col = 0; col < rref.columns(); ++col) {
-                    if (!rref[r][col].isZero()) { pivots[col] = r; break; }
-                }
-            }
-            result.clearVector();
-            for (size_t col = 0; col < rref.columns(); ++col) {
-                if (pivots.count(col)) continue;
-                MathStructure vector;
-                vector.clearVector();
-                for (size_t i = 0; i < rref.columns(); ++i) {
-                    auto pivot = pivots.find(i);
-                    if (pivot == pivots.end()) vector.addChild(MathStructure(i == col ? 1 : 0));
-                    else {
-                        MathStructure coefficient(rref[pivot->second][col]);
-                        coefficient.negate();
-                        coefficient.eval(eo);
-                        vector.addChild(coefficient);
-                    }
-                }
-                result.addChild(vector);
-            }
-            return 1;
-        }
-        if (operation == eigenvalues) {
-            if (!a.isMatrix() || !a.rows() || a.rows() != a.columns()) return 0;
-            bool upper = true, lower = true;
-            for (size_t r = 0; r < a.rows(); ++r) {
-                for (size_t col = 0; col < a.columns(); ++col) {
-                    if (a[r][col].isZero()) continue;
-                    if (col < r) upper = false;
-                    if (r < col) lower = false;
-                }
-            }
-            if (upper || lower) {
-                result.clearVector();
-                for (size_t i = 0; i < a.rows(); ++i) {
-                    auto entry = a[i][i];
-                    if (!entry.isNumber()) return 0;
-                    result.addChild(entry);
-                }
-                return 1;
-            }
-            MathStructure characteristic(a), polynomial;
-            Calculator *c = shared();
-            const MathStructure x(c->getActiveVariable("x"));
-            for (size_t i = 0; i < a.rows(); ++i) characteristic[i][i].subtract(x);
-            characteristic.determinant(polynomial, eo);
-            c->beginTemporaryStopMessages();
-            const bool decomposed = repeatedEigenvalues(c, polynomial, x, a.rows(), eo, result);
-            if (!decomposed) result = solveEigenPolynomial(c, polynomial, x, eo);
-            c->endTemporaryStopMessages(false);
-            if (!result.isVector() || result.size() != a.rows()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
-            auto numeric = eo;
-            numeric.approximation = APPROXIMATION_APPROXIMATE;
-            for (size_t i = 0; i < result.size(); ++i) {
-                if (exactInteger(result[i])) continue;
-                result[i].eval(numeric);
-                if (!result[i].isNumber()) return numericEigenvalues(polynomial, x, a.rows(), eo, result);
-                result[i].number().setApproximate();
-                result.childUpdated(i + 1);
             }
             return 1;
         }
@@ -2414,6 +2498,12 @@ public:
             result.addChild(MathStructure(number(residue)));
             result.addChild(MathStructure(number(modulus)));
             return 1;
+        }
+        if (operation == modularInverse && a.isVector()) {
+            MathStructure checked(args);
+            checked[0] = a;
+            checked.childUpdated(1);
+            return calculateMatrix(linear::Operation::modularInverse, result, checked, eo);
         }
         const auto b = evaluated(args[1], eo);
         if (operation == permutation) {
@@ -2456,33 +2546,11 @@ public:
                 runtimeFailure = {"Modular operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
                 return 0;
             }
-            auto reduce = [&](MathStructure &value, bool invert) {
-                if (!value.isNumber() || !value.number().isRational()) return false;
-                const auto &rational = value.number().internalRational();
-                mpz_class residue;
-                if (!mpz_invert(residue.get_mpz_t(), invert ? mpq_numref(rational) : mpq_denref(rational), right.get_mpz_t()))
-                    return false;
-                if (!invert) residue *= mpz_class(mpq_numref(rational));
-                mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), right.get_mpz_t());
-                value.set(number(residue));
-                return true;
-            };
-            result = a;
-            if (!a.isMatrix()) {
-                if (!exactInteger(a)) return 0;
-                if (!reduce(result, true)) return noModularInverse(mpz_class(integer(a.number())), right);
-                return 1;
-            }
-            if (right == 1) return 0;
-            for (size_t r = 0; r < a.rows(); ++r)
-                for (size_t col = 0; col < a.columns(); ++col)
-                    if (!exactInteger(a[r][col])) return 0;
-            if (!result.invertMatrix(eo)) return 0;
-            for (size_t r = 0; r < result.rows(); ++r) {
-                for (size_t col = 0; col < result.columns(); ++col) {
-                    if (!reduce(result[r][col], false)) return 0;
-                }
-            }
+            if (!exactInteger(a) || a.isApproximate() || b.isApproximate()) return 0;
+            mpz_class inverse;
+            if (!mpz_invert(inverse.get_mpz_t(), integer(a.number()), right.get_mpz_t()))
+                return noModularInverse(mpz_class(integer(a.number())), right);
+            result.set(number(inverse));
             return 1;
         }
         if (!exactInteger(a)) return 0;
@@ -2511,10 +2579,393 @@ public:
     }
 };
 
+static Number rationalNumber(const mpq_class &value) {
+    Number result;
+    result.setInternal(*reinterpret_cast<const mpq_t *>(value.get_mpq_t()));
+    return result;
+}
+
+static MathStructure nativeMatrix(const linear::Matrix &matrix) {
+    MathStructure result;
+    result.clearVector();
+    for (size_t row = 0; row < matrix.rows; ++row) {
+        MathStructure cells;
+        cells.clearVector();
+        for (size_t column = 0; column < matrix.columns; ++column)
+            cells.addChild(MathStructure(rationalNumber(matrix.entries[row * matrix.columns + column])));
+        result.addChild(cells);
+    }
+    return result;
+}
+
+static bool exactQuadraticSpectrum(const std::vector<mpq_class> &coefficients, MathStructure &result) {
+    const auto &b = coefficients[1];
+    const mpq_class discriminant = b * b - 4 * coefficients[0];
+    const mpq_class magnitude = abs(discriminant);
+    if (!mpz_perfect_square_p(mpq_numref(magnitude.get_mpq_t())) ||
+        !mpz_perfect_square_p(mpq_denref(magnitude.get_mpq_t()))) return false;
+    mpq_class root;
+    mpz_sqrt(mpq_numref(root.get_mpq_t()), mpq_numref(magnitude.get_mpq_t()));
+    mpz_sqrt(mpq_denref(root.get_mpq_t()), mpq_denref(magnitude.get_mpq_t()));
+    result.clearVector();
+    for (int sign : {1, -1}) {
+        Number value;
+        if (discriminant < 0) {
+            value = rationalNumber(-b / 2);
+            value.setImaginaryPart(rationalNumber(sign * root / 2));
+        } else value = rationalNumber((-b + sign * root) / 2);
+        result.addChild(MathStructure(value));
+    }
+    return true;
+}
+
+static bool verifiedSpectrum(const MathStructure &roots, const std::vector<mpq_class> &coefficients) {
+    if (coefficients.empty() || !roots.isVector() || roots.size() + 1 != coefficients.size()) return false;
+    // Multiply the linear factors back, including each repeated root.
+    std::vector<Number> product{Number(1)};
+    for (size_t i = 0; i < roots.size(); ++i) {
+        if (!roots[i].isNumber() || roots[i].isApproximate() || roots[i].isInfinity()) return false;
+        const auto &root = roots[i].number();
+        std::vector<Number> next(product.size() + 1);
+        for (size_t j = 0; j < product.size(); ++j) {
+            auto term = product[j];
+            if (!term.multiply(root) || !next[j].subtract(term) || !next[j + 1].add(product[j])) return false;
+        }
+        product = std::move(next);
+    }
+    for (size_t i = 0; i < product.size(); ++i)
+        if (product[i].isApproximate() || !product[i].equals(rationalNumber(coefficients[i]))) return false;
+    return true;
+}
+
+static int calculateSpectrum(MathStructure &result, const MathStructure &matrix,
+                             const std::vector<mpq_class> &coefficients, const EvaluationOptions &eo, bool *estimate) {
+    Calculator *c = shared();
+    const auto size = matrix.rows();
+    const MathStructure x(c->getActiveVariable("x"));
+    MathStructure polynomial;
+    if (!coefficients.empty()) {
+        for (size_t i = 0; i < coefficients.size(); ++i) {
+            if (coefficients[i] == 0) continue;
+            MathStructure term(rationalNumber(size % 2 ? -coefficients[i] : coefficients[i]));
+            if (i) {
+                MathStructure power(x);
+                if (i > 1) power.raise(MathStructure(Number(static_cast<long>(i))));
+                term.multiply(power);
+            }
+            polynomial.add(term);
+        }
+        polynomial.eval(eo);
+    } else {
+        auto characteristic = matrix;
+        for (size_t i = 0; i < size; ++i) characteristic[i][i].subtract(x);
+        characteristic.determinant(polynomial, eo);
+    }
+    if (c->aborted()) return 0;
+    c->beginTemporaryStopMessages();
+    size_t zeros = 0;
+    if (size >= 2 && size <= 4 && !coefficients.empty())
+        while (zeros < size - 2 && coefficients[zeros] == 0) ++zeros;
+    const bool quadratic = size == zeros + 2 && !coefficients.empty() &&
+        exactQuadraticSpectrum({coefficients.begin() + zeros, coefficients.end()}, result);
+    if (quadratic)
+        for (size_t i = 0; i < zeros; ++i) result.addChild(MathStructure(0));
+    if (!quadratic && !repeatedEigenvalues(c, polynomial, x, size, eo, result))
+        result = solveEigenPolynomial(c, polynomial, x, eo);
+    c->endTemporaryStopMessages(false);
+    if (c->aborted()) return 0;
+    if (size <= 4 && verifiedSpectrum(result, coefficients)) return 1;
+
+    auto numeric = eo;
+    numeric.approximation = APPROXIMATION_APPROXIMATE;
+    bool complete = result.isVector() && result.size() == size;
+    if (complete) {
+        for (size_t i = 0; i < size; ++i) {
+            if (!exactInteger(result[i])) result[i].eval(numeric);
+            if (!result[i].isNumber() || result[i].isInfinity()) {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if (!complete && !numericEigenvalues(polynomial, x, size, eo, result)) {
+        if (!c->aborted())
+            runtimeFailure = {"Couldn't determine the eigenvalues of this matrix", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    }
+    for (size_t i = 0; i < result.size(); ++i) {
+        if (exactInteger(result[i])) continue;
+        result[i].number().setApproximate();
+        result.childUpdated(i + 1);
+    }
+    result.setApproximate();
+    usedSpectrumEstimate = true;
+    if (estimate) *estimate = true;
+    return 1;
+}
+
+static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
+                           const EvaluationOptions &eo, CalculatorSession *session,
+                           size_t *basisDimension, std::string *note, bool *estimate) {
+    using Op = linear::Operation;
+    const bool eig = operation == Op::characteristic;
+    const bool modular = operation == Op::modularInverse;
+    const bool inverse = operation == Op::inverse;
+    const bool determinant = operation == Op::determinant;
+    auto a = evaluated(arguments[0], eo);
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+    if (eig && (a.isNumber() || (vectorOperand(a) && a.size() == 1 && a[0].isNumber()))) {
+        // Keep the original single-value spelling, eig([a]).
+        result = a.isVector() ? MathStructure(a[0]) : a;
+        usedSpectrumEstimate |= result.isApproximate();
+        if (estimate) *estimate = result.isApproximate();
+        return !result.isInfinity();
+    }
+    if (inverse && a.representsScalar()) {
+        result = a;
+        result.inverse();
+        return 1;
+    }
+    // The calculator also accepts a flat row literal for matrix commands.
+    if (vectorOperand(a)) a = matrixRow(a);
+    if (!a.isMatrix() || !a.rows() || !a.columns()) {
+        runtimeFailure = {"Expected a rectangular matrix"};
+        return 0;
+    }
+    if (a.rows() > 32 || a.columns() > 32) {
+        runtimeFailure = {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    const auto rows = a.rows(), columns = a.columns();
+    if ((eig || modular || inverse || determinant) && rows != columns) {
+        runtimeFailure = {"Expected a square matrix"};
+        return 0;
+    }
+    mpz_class modulus;
+    if (modular) {
+        const auto b = evaluated(arguments[1], eo);
+        if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+        if (!exactInteger(b) || b.isApproximate() || !b.number().isPositive()) {
+            runtimeFailure = {"Modulus must be a positive whole number"};
+            return 0;
+        }
+        if (oversizedExact(b, integerOperandBits)) {
+            runtimeFailure = {"Modular operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+            return 0;
+        }
+        modulus = mpz_class(integer(b.number()));
+    }
+    linear::Matrix input{rows, columns, {}};
+    input.entries.reserve(rows * columns);
+    bool rational = true, upper = true, lower = true, numeric = true, approximate = false;
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t column = 0; column < columns; ++column) {
+            const auto &entry = a[row][column];
+            if (oversizedExact(entry, 512) ||
+                (entry.isNumber() && entry.number().isComplex() &&
+                 (oversizedExact(MathStructure(entry.number().realPart()), 512) ||
+                  oversizedExact(MathStructure(entry.number().imaginaryPart()), 512)))) {
+                runtimeFailure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            if (entry.isVector() || entry.isUndefined() || entry.isInfinity()) {
+                runtimeFailure = {"Matrix entries must be finite scalars"};
+                return 0;
+            }
+            const bool exact = entry.isNumber() && entry.number().isRational() && !entry.isApproximate();
+            numeric &= entry.representsNumber() && !entry.containsUnknowns();
+            approximate |= entry.isApproximate();
+            rational &= exact;
+            if (exact) input.entries.emplace_back(entry.number().internalRational());
+            if (modular && (!exact || !entry.isInteger())) {
+                runtimeFailure = {"Matrix inverse modulo m needs whole-number entries"};
+                return 0;
+            }
+            if (!entry.isZero()) {
+                if (column < row) upper = false;
+                if (row < column) lower = false;
+            }
+        }
+    }
+    if (eig && (upper || lower)) {
+        if (numeric) {
+            result.clearVector();
+            for (size_t i = 0; i < rows; ++i) result.addChild(a[i][i]);
+            usedSpectrumEstimate |= approximate;
+            if (estimate) *estimate = approximate;
+            return 1;
+        }
+    }
+    if (eig && (rows > 10 || !numeric)) {
+        runtimeFailure = {"Eigenvalues need a numeric matrix up to 10×10 or a triangular matrix",
+                          QALC_STATUS_UNSUPPORTED};
+        return 0;
+    }
+    if (!rational) {
+        if (determinant && (rows <= 3 || numeric && rows <= 10)) {
+            a.determinant(result, eo);
+            return !result.isUndefined();
+        }
+        if (eig && numeric) {
+            auto options = eo;
+            options.approximation = APPROXIMATION_TRY_EXACT;
+            a.eval(options);
+            if (CALCULATOR->aborted()) return 0;
+            return calculateSpectrum(result, a, {}, options, estimate);
+        }
+        if (inverse && rows <= 3 && a.invertMatrix(eo)) {
+            result = std::move(a);
+            return 1;
+        }
+        runtimeFailure = {determinant ? "Symbolic determinants are limited to 3×3"
+            : "This matrix operation needs exact rational entries", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    }
+    const auto workBits = linear::liftedBits(input);
+    if (workBits > 32'800 || eig && workBits > 4096) {
+        runtimeFailure = {"Matrix coefficients grow beyond the calculation limit", QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    auto compute = [operation, input = std::move(input), modulus, noteNeeded = inverse && note] {
+        auto calculated = linear::compute(operation, input, modulus);
+        if (noteNeeded && calculated.status == linear::Result::Status::ok)
+            calculated.scalar = linear::compute(Op::determinant, input, {}).scalar;
+        return calculated;
+    };
+    std::optional<linear::Result> calculated;
+    if (rows * columns <= 16 && workBits <= 256 && mpz_sizeinbase(modulus.get_mpz_t(), 2) <= 64) {
+        calculated = compute();
+    } else {
+        const auto job = FlintJob<linear::Result>::start(std::move(compute), session);
+        if (!job) {
+            if (!session || session->running())
+                runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+            return 0;
+        }
+        calculated = session ? job->wait(*session, session->owner().deadline)
+            : job->waitInCallback(shared(), Clock::now() + 30s);
+        if (!calculated) return 0;
+    }
+    if (CALCULATOR->aborted()) return 0;
+    switch (calculated->status) {
+        case linear::Result::Status::ok: break;
+        case linear::Result::Status::singular:
+            runtimeFailure = {"Matrix is singular", QALC_STATUS_UNDEFINED};
+            return 0;
+        case linear::Result::Status::noInverse:
+            runtimeFailure = {"Matrix has no inverse mod " + modulus.get_str(), QALC_STATUS_UNDEFINED};
+            return 0;
+        case linear::Result::Status::verificationFailed:
+            runtimeFailure = {"Couldn't verify the inverse", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        case linear::Result::Status::tooLarge:
+            runtimeFailure = {"Answer is too large to display", QALC_STATUS_SIZE_LIMIT};
+            return 0;
+    }
+    if (eig) return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
+    if (operation == Op::rank || determinant) result.set(rationalNumber(calculated->scalar));
+    else result = nativeMatrix(calculated->matrix);
+    if (basisDimension && operation == Op::nullspace) *basisDimension = columns;
+    if (note && inverse) {
+        PrintOptions options;
+        options.use_unicode_signs = true;
+        options.number_fraction_format = FRACTION_FRACTIONAL;
+        *note = "determinant " + rationalNumber(calculated->scalar).print(options);
+    }
+    return 1;
+}
+
 static void registerMathFunctions(Calculator *c) {
     MathCommand::install(c);
     c->addFunction(new NormalProbability(false));
     c->addFunction(new NormalProbability(true));
+}
+
+// Resolve matrix work before entering libqalculate's calculation frames when
+// the parent eagerly consumes its arguments. Leave lazy/binding calls alone.
+static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo) {
+    if (!session.running() || !runtimeFailure.message.empty()) return false;
+    if (m.isFunction()) {
+        const auto id = m.function()->id();
+        if (!matrixOperation(m.function()) && id != FUNCTION_ID_VECTOR && id != FUNCTION_ID_TRANSPOSE &&
+            id != FUNCTION_ID_MATRIX && id != FUNCTION_ID_IDENTITY && id != FUNCTION_ID_MOD &&
+            id != FUNCTION_ID_REM && id != FUNCTION_ID_ABS && id != FUNCTION_ID_ELEMENT &&
+            id != FUNCTION_ID_DOT_PRODUCT && id != FUNCTION_ID_NORM && id != FUNCTION_ID_MAGNITUDE) return false;
+    } else if (!m.isVector() && !m.isAddition() && !m.isMultiplication() && !m.isPower() &&
+               !m.isDivision() && !m.isInverse() && !m.isNegate() && !m.isComparison()) return false;
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (resolveMatrixCalls(m[i], session, eo)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    if (m.isPower() && m.size() == 2) {
+        const auto &operand = m[0];
+        const auto &base = operand.isVariable() && operand.variable()->isKnown()
+            ? static_cast<KnownVariable *>(operand.variable())->get() : operand;
+        if (!base.isMatrix()) return changed;
+        const auto exponent = evaluated(m[1], eo);
+        if (!exactInteger(exponent) || exponent.isApproximate()) return changed;
+        if (exponent.isMinusOne()) {
+            MathStructure value;
+            MathStructure arguments = matrixRow(base);
+            if (!calculateMatrix(linear::Operation::inverse, value, arguments, eo, &session)) return changed;
+            m = std::move(value);
+            return true;
+        }
+        if (base.rows() == 1 && base.columns() == 1) {
+            auto entry = base[0][0];
+            entry.raise(exponent);
+            entry.eval(eo);
+            m = matrixRow(matrixRow(entry));
+            return true;
+        }
+        return changed;
+    }
+    if (!m.isFunction() || !m.size() || !session.running() || !runtimeFailure.message.empty()) return changed;
+    // libqalculate drops singleton wrappers after a callback returns. Construct
+    // regular matrix values here so a row or 1×1 matrix can reach the next call.
+    const auto id = m.function()->id();
+    if (id == FUNCTION_ID_TRANSPOSE && m.size() == 1) {
+        MathStructure value;
+        if (!m.function()->calculate(value, m, eo)) return changed;
+        m = std::move(value);
+        return true;
+    }
+    if (id == FUNCTION_ID_MATRIX && m.size() == 3) {
+        const auto rows = evaluated(m[0], eo);
+        if (!rows.isOne()) return changed;
+        const auto columns = evaluated(m[1], eo);
+        const auto cells = evaluated(m[2], eo);
+        if (!exactInteger(columns) || !columns.number().isPositive() || !cells.isVector()) return changed;
+        MathStructure arguments(m), value;
+        arguments[0] = rows;
+        arguments[1] = columns;
+        arguments[2] = cells;
+        for (size_t i = 1; i <= 3; ++i) arguments.childUpdated(i);
+        if (!m.function()->calculate(value, arguments, eo)) return changed;
+        m = std::move(value);
+        return true;
+    }
+    if (id == FUNCTION_ID_IDENTITY && m.size() == 1) {
+        const auto input = evaluated(m[0], eo);
+        if (input.isOne() || (input.isMatrix() && input.rows() == 1 && input.columns() == 1)) {
+            MathStructure row;
+            row.clearVector();
+            row.addChild(MathStructure(1));
+            m = matrixRow(row);
+            return true;
+        }
+        return changed;
+    }
+    const auto op = matrixOperation(m.function());
+    if (!op || m.size() != (*op == linear::Operation::modularInverse ? 2 : 1)) return changed;
+    if (*op == linear::Operation::modularInverse && !m[0].isVector()) return changed;
+    MathStructure value;
+    if (!calculateMatrix(*op, value, m, eo, &session)) return changed;
+    m = std::move(value);
+    return true;
 }
 
 static bool resolveNestedPrimality(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo, bool top = true) {
@@ -5366,7 +5817,10 @@ public:
         } else if (value.normalTail) {
             out << (value.normalTail->upper ? "normal-upper " : "normal-lower ");
             if (!writeNumber(out, value.normalTail->probability)) return {};
-        } else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
+        } else if (value.matrixForm == MatrixForm::basis) out << "basis " << value.basisDimension << ' ';
+        else if (const auto *form = matrixFormName(value.matrixForm)) out << form << ' ';
+        else if (value.spectrumEstimate) out << "spectrum-estimate ";
+        else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
         else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
         if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
@@ -5379,7 +5833,14 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
-        if (kind == "algebra") value.algebra = true;
+        if (kind == "rref") value.matrixForm = MatrixForm::rref;
+        else if (kind == "residues") value.matrixForm = MatrixForm::residues;
+        else if (kind == "rank") value.matrixForm = MatrixForm::rank;
+        else if (kind == "basis") {
+            value.matrixForm = MatrixForm::basis;
+            if (!(in >> value.basisDimension) || !value.basisDimension || value.basisDimension > 32) return {};
+        } else if (kind == "spectrum-estimate") value.spectrumEstimate = true;
+        else if (kind == "algebra") value.algebra = true;
         else if (kind == "boolean") value.boolean = true;
         else if (kind == "integer-predicate") {
             value.boolean = true;
@@ -5423,6 +5884,10 @@ public:
         const auto &exact = value.exact;
         if (value.normalTail && (!exact.isNumber() || !exact.isApproximate() || !exact.number().isReal() ||
             !exact.number().isGreaterThanOrEqualTo(0) || !exact.number().isLessThanOrEqualTo(1))) return {};
+        if (value.matrixForm == MatrixForm::basis &&
+            (!exact.isVector() || (exact.size() && (!exact.isMatrix() || exact.columns() != value.basisDimension)))) return {};
+        if ((value.matrixForm == MatrixForm::rref || value.matrixForm == MatrixForm::residues) && !exact.isMatrix()) return {};
+        if (value.matrixForm == MatrixForm::rank && !exactInteger(exact)) return {};
         if (value.integerForm == IntegerForm::bezout || value.integerForm == IntegerForm::congruence ||
             value.integerForm == IntegerForm::list) {
             if (!exact.isVector() || exact.size() == 0) return {};
@@ -6255,6 +6720,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     const bool formatOnly = evidence && request.formatted;
+    auto matrixForm = formatOnly ? request.formatted->matrixForm : MatrixForm::none;
+    size_t basisDimension = formatOnly ? request.formatted->basisDimension : 0;
+    bool spectrumEstimate = formatOnly && request.formatted->spectrumEstimate;
     const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
@@ -6865,6 +7333,19 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         eo.sync_nonlinear_unit_relations = false;
     }
     const std::string name = parsed.isFunction() ? parsed.function()->referenceName() : "";
+    auto matrixOp = prepared.isFunction() && units.empty() ? matrixOperation(prepared.function()) : std::nullopt;
+    if (matrixOp && prepared.size() != (*matrixOp == linear::Operation::modularInverse ? 2 : 1)) matrixOp.reset();
+    if (!undefined && from.find_first_of("([") != std::string::npos && !preserveSymbolic) {
+        if (matrixOp) {
+            for (size_t i = 0; i < prepared.size(); ++i) {
+                if (resolveMatrixCalls(prepared[i], session, eo)) {
+                    prepared.childUpdated(i + 1);
+                    changed = true;
+                }
+            }
+        } else if (!integral_context.active) changed |= resolveMatrixCalls(prepared, session, eo);
+    }
+    if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
     const std::string divisor = parsed.size() != 1 ? "" : isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" :
         isCall(parsed, FUNCTION_ID_DIVISORS) ? "divisors" : name;
     if (compare) {
@@ -6878,6 +7359,26 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         integerForm = IntegerForm::boolean;
     } else if (preserveSymbolic) {
         result = prepared;
+    } else if (matrixOp) {
+        using Op = linear::Operation;
+        if (*matrixOp == Op::modularInverse) {
+            prepared[0] = evaluated(prepared[0], eo);
+            prepared.childUpdated(1);
+        }
+        const bool scalarModular = *matrixOp == Op::modularInverse && !prepared[0].isVector();
+        if (scalarModular) {
+            result = c->calculate(prepared, eo);
+        } else {
+            const auto evaluatedMatrix = calculateMatrix(*matrixOp, result, prepared, eo, &session,
+                                                          &basisDimension, &result_note, &spectrumEstimate);
+            if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
+            if (!evaluatedMatrix) return fail("Couldn't evaluate this matrix operation");
+            if (*matrixOp == Op::rank) matrixForm = MatrixForm::rank;
+            if (*matrixOp == Op::rref) matrixForm = MatrixForm::rref;
+            if (*matrixOp == Op::nullspace) matrixForm = MatrixForm::basis;
+            if (*matrixOp == Op::modularInverse) matrixForm = MatrixForm::residues;
+            if (*matrixOp == Op::inverse && !result.isMatrix()) result.eval(eo);
+        }
     } else if (divisor == "phi" || divisor == "dsum" || divisor == "dcount" || divisor == "divisors") {
         const auto argument = evaluated(prepared[0], eo);
         const auto operation = divisor == "phi" ? DivisorOperation::totient : divisor == "dsum" ? DivisorOperation::sum :
@@ -7337,16 +7838,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             integral_error = error;
         if (integral_context.active) c->clearMessages();
     }
-    if (result.isMatrix() && isCall(parsed, FUNCTION_ID_INVERSE) && parsed.size() == 1) {
-        c->beginTemporaryStopMessages();
-        const auto matrix = evaluated(parsed[0], eo);
-        if (matrix.isMatrix() && matrix.rows() == matrix.columns()) {
-            MathStructure det;
-            matrix.determinant(det, eo);
-            if (det.isNumber()) result_note = "determinant " + det.print(po);
-        }
-        c->endTemporaryStopMessages(false);
-    }
     if (!boolean && (isCall(parsed, FUNCTION_ID_POWER_MOD) ||
         (isCall(parsed, FUNCTION_ID_MOD) && parsed.size() == 2 && parsed[0].isPower())) && parsed.size()) {
         c->beginTemporaryStopMessages();
@@ -7412,6 +7903,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string sanity_warning;
     if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
+    if (exact.isApproximate()) {
+        spectrumEstimate |= usedSpectrumEstimate;
+        for (const auto &[_, bound] : request.bindings) spectrumEstimate |= bound->spectrumEstimate;
+    }
     bool factored = false;
     if (factor || form == 4) {
         if (original_integer) {
@@ -7833,6 +8328,20 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         radicalDisplay(result, display, po, canonical || rationalize);
     if (solve_variable.empty() && !normalizedRadical && !(form == 0 && po.base == BASE_DECIMAL &&
         exactAngleDisplay(c, result, display, po, exactAngle))) display.format(po);
+    if (result.isMatrix() && result.rows() == 1) {
+        MathStructure row;
+        row.clearVector();
+        for (size_t i = 0; i < result.columns(); ++i) {
+            MathStructure cell(result[0][i]);
+            cell.format(po);
+            row.addChild(cell);
+        }
+        display = matrixRow(row);
+    } else if (result.isVector() && result.size() == 1 && !result.isMatrix()) {
+        display = result;
+        display[0].format(po);
+        display.childUpdated(1);
+    }
     if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
@@ -7872,6 +8381,18 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
     std::string answer = !complexText.empty() ? complexText : !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
+    if (result.isMatrix() && result.rows() == 1 && !decimalComponents) answer = display[0].print(text_options);
+    if (result.isVector() && result.size() == 1 && !result.isMatrix() && !decimalComponents &&
+        (answer.empty() || answer.front() != '[')) answer = "[" + answer + "]";
+    if (matrixForm == MatrixForm::basis) {
+        if (result.size()) result_note = "Basis vectors as rows";
+        else {
+            answer = "{0}";
+            result_note = "Ambient dimension " + std::to_string(basisDimension);
+        }
+    }
+    if (result.isMatrix() && answer.size() > scalarDisplayLimit)
+        return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
         if (result.isZero()) answer = "0";
@@ -7909,7 +8430,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             trial.eval(numeric);
         }
         trial.format(decimal);
-        if (trial.print(decimal) != display.print(po)) result_flags |= 128;
+        if (result.isMatrix()) {
+            std::string unused;
+            if (decimalVector(result, decimal, unused) != answer) result_flags |= 128;
+        } else if (trial.print(decimal) != display.print(po)) result_flags |= 128;
         c->endTemporaryStopMessages(false);
     }
     if (c->aborted()) {
@@ -8003,6 +8527,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             json += ']';
         } else write(json, display, po);
     }
+    if (!json.empty() && matrixForm == MatrixForm::rref) json = "[\"rref\"," + json + ']';
+    if (!json.empty() && matrixForm == MatrixForm::basis)
+        json = "[\"basis\"," + std::to_string(basisDimension) + "," + json + ']';
     if (precise_display) c->setPrecision(precision);
     if (decimal_digits && (result_flags & 2) && form == 0) {
         std::string decimal = answer;
@@ -8038,6 +8565,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                                        false, integerForm, std::move(bezoutOperands), normalTail, solveAlternatives, periodParameter};
         if (evidence && !solve_variable.empty()) retained->solutionCoverage = evidence->coverage;
         retained->integralError = integral_error;
+        retained->matrixForm = matrixForm;
+        retained->basisDimension = basisDimension;
+        retained->spectrumEstimate = spectrumEstimate;
         *value = retained;
     }
     if (evidence) {
@@ -8045,7 +8575,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         evidence->periodParameter = periodParameter;
         if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
         if (boolean) evidence->kind = "boolean";
-        evidence->estimate |= integral_error >= 0;
+        evidence->spectrumEstimate = spectrumEstimate;
+        evidence->estimate |= integral_error >= 0 || spectrumEstimate;
         if (error == "tan is undefined at this angle" || error == "Log base cannot be zero or one" ||
             error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
             error == "Undefined") evidence->status = QALC_STATUS_UNDEFINED;
@@ -8065,6 +8596,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     request->deadline = Clock::now() + 30s;
     Calculator *c = shared();
     runtimeFailure = {};
+    usedSpectrumEstimate = false;
     char *answer;
     {
         CalculatorSession session(c, *request);
@@ -8273,11 +8805,17 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
 
     const auto *retained = request->formatted ? request->formatted : result->value;
     const auto *integerForm = retained ? integerFormName(retained->integerForm) : nullptr;
-    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
+    const auto matrixForm = retained ? retained->matrixForm : MatrixForm::none;
+    const bool taggedMatrix = matrixForm == MatrixForm::rref || matrixForm == MatrixForm::basis || matrixForm == MatrixForm::residues;
+    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : taggedMatrix ? "matrix" : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
     const char *fidelity = evidence.estimate ? "estimate"
         : retained && retained->exact.isApproximate() ? "rounded" : "exact";
     std::string json = "{\"kind\":";
     quote(json, kind);
+    if (const auto *form = matrixFormName(matrixForm)) {
+        json += ",\"matrixForm\":";
+        quote(json, form);
+    }
     if (integerForm) {
         json += ",\"integerForm\":";
         quote(json, integerForm);
@@ -8295,7 +8833,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     quote(json, evidence.estimate ? "estimate" : (flags & 1) ? "rounded" : fidelity);
     json += ",\"coverage\":";
     if (evidence.coverage) quote(json, evidence.coverage);
-    else if (result->status_code == QALC_STATUS_OK && result->text && std::strcmp(kind, "solutions") != 0)
+    else if (result->status_code == QALC_STATUS_OK && result->text && !evidence.spectrumEstimate &&
+             std::strcmp(kind, "solutions") != 0)
         quote(json, "complete");
     else json += "null";
     if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)

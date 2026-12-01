@@ -134,6 +134,10 @@ struct MathView: View {
             return AnyView(row(views))
         case .vector(let items):
             return matrix(MathNode.rows(of: items), s)
+        case .echelon(let matrix):
+            return render(matrix, s)
+        case .basis(let matrix, _):
+            return matrix == .vector([]) ? glyph("{0}", s) : render(matrix, s)
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))

@@ -31,13 +31,17 @@ struct UnitChoice: Sendable {
 struct ArgumentHint: Equatable {
     let entry: LibraryEntry
     let index: Int
+    var showOverloads = false
 
     var argument: String { entry.arguments[min(index, entry.arguments.count - 1)] }
     var note: String? { index == entry.arguments.count - 1 ? entry.lastArgumentNote : nil }
-    var label: String { note.map { "\(argument) \($0)" } ?? "Argument \(index + 1): \(argument)" }
+    var label: String {
+        if showOverloads { return LibraryEntry.inverseCompletions.map(\.template).joined(separator: " · ") }
+        return note.map { "\(argument) \($0)" } ?? "Argument \(index + 1): \(argument)"
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.entry.id == rhs.entry.id && lhs.index == rhs.index
+        lhs.entry.id == rhs.entry.id && lhs.index == rhs.index && lhs.showOverloads == rhs.showOverloads
     }
 }
 
@@ -113,6 +117,16 @@ enum Completion: Equatable {
         for call in stack.reversed() {
             if let preferred, call.name == preferred.entry.name, prefix[..<call.open] == preferred.head {
                 return ArgumentHint(entry: preferred.entry, index: call.index)
+            }
+            if call.name == "inv" {
+                let operand = Reading.trimmed(prefix[call.open...])
+                if operand.isEmpty {
+                    return ArgumentHint(entry: LibraryEntry.inverseOverloads[0], index: 0, showOverloads: true)
+                }
+                if operand.hasPrefix("[") {
+                    let entry = LibraryEntry.inverseOverloads[call.index == 0 ? 0 : 1]
+                    return ArgumentHint(entry: entry, index: call.index)
+                }
             }
             if let entry = LibraryEntry.byName[call.name], entry.shipped, !entry.arguments.isEmpty {
                 return ArgumentHint(entry: entry, index: call.index)

@@ -1198,7 +1198,7 @@ final class BarModel {
     }
 
     static func compactValue(_ answer: Answer) -> String? {
-        if case .vector(let rows)? = answer.tree, case .vector(let columns)? = rows.first {
+        if let rows = answer.tree?.matrixRows, let columns = rows.first {
             return "\(rows.count)×\(columns.count) matrix"
         }
         if let summary = largeAnswerSummary(answer.text, digits: answer.decimalDigitCount) { return summary }
@@ -1419,7 +1419,7 @@ final class BarModel {
                 progress.cancel()
                 return await say(.info(AttributedString(outcome.message)), exact.diagnostic)
             }
-            if (exact.isUndecidable || exact.message?.hasPrefix("Diverges at ") == true ||
+            if (exact.isUndecidable || exact.isUndefinedMatrixOperation || exact.message?.hasPrefix("Diverges at ") == true ||
                 (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
                let message = exact.message {
                 submitWhenEvaluated = false
@@ -1527,11 +1527,11 @@ final class BarModel {
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
-                (selected == .decimal && exact.native?.offers.rectangular == true)
+                (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
             let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
-            case .exact, .fraction, .rectangular: break
+            case .exact, .fraction, .rectangular, .rref, .basis, .residues: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break

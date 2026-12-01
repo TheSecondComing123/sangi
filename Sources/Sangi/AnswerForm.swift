@@ -8,6 +8,7 @@ enum AnswerForm: Int, CaseIterable {
     case octal, roman, fraction, mixed, percent, engineering
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
+    case rref, basis, residues
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -16,7 +17,7 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues][rawValue]
     }
 
     var title: String { id.label }
@@ -99,6 +100,10 @@ extension MathNode {
             let head = known.contains(tex) ? "\\" + tex : "\\operatorname{\(tex)}"
             let arguments = angle == .degrees ? args.map { "{\($0.latex)}^{\\circ}" } : args.map(\.latex)
             return head + "\\left(" + arguments.joined(separator: ", ") + "\\right)"
+        case .echelon(let matrix): return matrix.latex
+        case .basis(let matrix, let dimension):
+            if matrix == .vector([]) { return #"\{0\}\quad\text{(ambient dimension \#(dimension))}"# }
+            return matrix.latex
         case .vector(let items):
             let rows = Self.rows(of: items).map { $0.map(\.latex).joined(separator: " & ") }
             return "\\begin{bmatrix} " + rows.joined(separator: " \\\\ ") + " \\end{bmatrix}"
@@ -206,6 +211,10 @@ extension MathNode {
             }
             let units = angle == .degrees ? " in degrees" : angle == .radians ? " in radians" : ""
             return args.isEmpty ? head : head + " of " + args.map(\.spoken).joined(separator: ", ") + units
+        case .echelon(let matrix): return matrix.spoken
+        case .basis(let matrix, let dimension):
+            if matrix == .vector([]) { return "Zero subspace, ambient dimension \(dimension)" }
+            return "Basis vectors as rows. " + matrix.spoken
         case .vector(let items):
             if case .vector(let first)? = items.first {
                 let rows = items.enumerated().map { index, row in
@@ -523,6 +532,12 @@ extension MathNode {
             return name + domain + (values.isEmpty ? "" : " ∖ {" + values.joined(separator: ", ") + "}")
         case .plusMinus: return nil
         case .solutions where style.isCode: return nil
+        case .echelon(let matrix):
+            return matrix.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols)
+        case .basis(let matrix, let dimension):
+            guard !style.isCode else { return nil }
+            if matrix == .vector([]) { return "nullspace(identity(\(dimension)))" }
+            return matrix.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols)
         case .vector(let items), .solutions(_, _, let items, _):
             if items.isEmpty, style.floatingPoint { return nil }
             guard let parts = list(items) else { return nil }

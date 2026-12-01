@@ -1,0 +1,519 @@
+[
+  {
+    "id": "det",
+    "source": "det([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "−2",
+      "copy": "-2",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "det-symbolic",
+    "source": "det([a,b;c,d])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "ad − bc",
+      "copy": "a*d - b*c",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "inv",
+    "source": "inv([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "[−2  1; (3 ∕ 2)  (−1 ∕ 2)]",
+      "copy": "[[-2, 1], [3/2, -1/2]]",
+      "slot": "determinant −2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "inv-mod",
+    "source": "inv([2,3;3,2],6)",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "residues",
+      "rowForms": [
+        "residues",
+        "latex"
+      ],
+      "answer": "[2  3; 3  2]",
+      "copy": "[[2, 3], [3, 2]]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "inv-mod-none",
+    "source": "inv([2,0;0,1],6)",
+    "request": {},
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "undefined",
+        "coverage": null,
+        "code": "undefined",
+        "message": "Matrix has no inverse mod 6"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "rref",
+    "source": "rref([1,2;2,4])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "rref",
+      "rowForms": [
+        "rref",
+        "latex"
+      ],
+      "answer": "[1  2; 0  0]",
+      "copy": "[[1, 2], [0, 0]]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "rank",
+    "source": "rank([1,2;2,4])",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "nullspace",
+    "source": "nullspace([1,2;2,4])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "basis",
+      "rowForms": [
+        "basis",
+        "latex"
+      ],
+      "answer": "[−2  1]",
+      "copy": "[[-2, 1]]",
+      "slot": "Basis vectors as rows",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "nullspace-trivial",
+    "source": "nullspace([1,0;0,1])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "basis",
+      "rowForms": [
+        "basis",
+        "latex"
+      ],
+      "answer": "{0}",
+      "copy": "nullspace(identity(2))",
+      "slot": "Ambient dimension 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "transpose",
+    "source": "transpose([1,2,3;4,5,6])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "[1  4; 2  5; 3  6]",
+      "copy": "[[1, 4], [2, 5], [3, 6]]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "dot",
+    "source": "dot([1,2],[3,4])",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "11",
+      "copy": "11",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cross",
+    "source": "cross([1,0,0],[0,1,0])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[0  0  1]",
+      "copy": "[0, 0, 1]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "norm",
+    "source": "norm([3,4])",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "5",
+      "copy": "5",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig",
+    "source": "eig([0,-1;1,0])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[i  −i]",
+      "copy": "[i, -i]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-defective",
+    "source": "eig([1,1;0,1])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[1  1]",
+      "copy": "[1, 1]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "matrix-power",
+    "source": "[1,1;1,0]^10",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "[89  55; 55  34]",
+      "copy": "[[89, 55], [55, 34]]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "dot-mismatch",
+    "source": "dot([1,2],[1,2,3])",
+    "request": {},
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "invalidInput",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Dot product needs two vectors of the same length"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "rref-decimal",
+    "source": "rref([3,1;0,0])",
+    "request": {
+      "form": "decimal"
+    },
+    "expected": {
+      "kind": "matrix",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "rref",
+        "decimal",
+        "latex"
+      ],
+      "answer": "[1  0.¯3; 0  0]",
+      "copy": "[[1, 0.(3)], [0, 0]]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-estimate",
+    "source": "eig([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "[5.3722813  −0.37228132]",
+      "copy": "≈ [5.3722813  −0.37228132]",
+      "slot": null,
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "request": "completed",
+        "validity": "valid",
+        "coverage": null,
+        "code": null
+      }
+    },
+    "cliExit": 0
+  }
+]

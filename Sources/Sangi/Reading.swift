@@ -408,6 +408,10 @@ struct Reading: Equatable {
 
     static func matrixPaste(_ input: String) -> MatrixPaste? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let zero = text.wholeMatch(of: #/\\\{0\\\}\\quad\\text\{\(ambient dimension ([0-9]{1,2})\)\}/#),
+           let dimension = Int(zero.1), (1...32).contains(dimension) {
+            return .input("nullspace(identity(\(dimension)))")
+        }
         let latex = text.replacingOccurrences(of: #"\left["#, with: "").replacingOccurrences(of: #"\right]"#, with: "")
         let cells: [[Substring]]
         let groupedNumber = /[+−-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[Ee][+−-]?\d+)?/
@@ -416,10 +420,12 @@ struct Reading: Equatable {
         var determinant = false
         var spreadsheet = false
         var symbolic = false
+        var explicitMatrix = false
         if let m = latex.wholeMatch(of: #/\\begin\{([bBpPvV]?matrix|array)\}(?:\{[lcr|]+\})?([\s\S]+?)\\end\{([bBpPvV]?matrix|array)\}/#),
            m.1 == m.3 {
             determinant = m.1 == "vmatrix"
             symbolic = true
+            explicitMatrix = true
             let body = m.2.replacing(#/\\frac\{([^{}]+)\}\{([^{}]+)\}/#) { "(\($0.1))/(\($0.2))" }
                 .replacing(#/\\sqrt\{([^{}]+)\}/#) { "√(\($0.1))" }
                 .replacingOccurrences(of: #"\pi"#, with: "π")
@@ -430,7 +436,10 @@ struct Reading: Equatable {
             let numpy = text.wholeMatch(of: /(?:(?:np\.)?array)\(\s*(\[[\s\S]*\])\s*(?:,\s*dtype\s*=\s*[^)]+)?\s*\)/)
             let array = numpy?.1 ?? text[...]
             if let m = array.wholeMatch(of: /\[(\s*\[[^\[\]]+\](?:\s*,?\s*\[[^\[\]]+\])*\s*)\]/) {
-                cells = m.1.matches(of: /\[([^\[\]]+)\]/).map { $0.1.split { $0.isWhitespace || $0 == "," } }
+                explicitMatrix = true
+                cells = m.1.matches(of: /\[([^\[\]]+)\]/).map { row in
+                    row.1.contains(",") ? Self.split(row.1, on: ",") : row.1.split(whereSeparator: \.isWhitespace)
+                }
             } else if numpy != nil {
                 cells = [Self.split(array.dropFirst().dropLast(), on: ",")]
             } else {
@@ -470,7 +479,7 @@ struct Reading: Equatable {
             if columns.count != width { return .error("Pasted matrix rows have different lengths") }
             rows.append(entries.joined(separator: ", "))
         }
-        let matrix = width == 1 && rows.count > 1
+        let matrix = width == 1 && rows.count > 1 || explicitMatrix && rows.count == 1
             ? "[" + rows.map { "[\($0)]" }.joined(separator: ", ") + "]"
             : "[" + rows.joined(separator: "; ") + "]"
         return .input(determinant ? "det(\(matrix))" : matrix)
@@ -755,7 +764,7 @@ struct Reading: Equatable {
 
     init(_ input: String, hasAns: Bool = false, isFunction: (String) -> Bool = { _ in false },
          arity: (String) -> Int? = { _ in nil }, math: MathOptions = MathOptions(),
-         variables: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
+         variables: Set<String> = [], matrixBindings: Set<String> = [], valueKind: (String) -> Int32 = { _ in 0 },
          externalForm: FormID? = nil, allowPartialTargets: Bool = false) {
         implicitDegrees = math.degrees
         let normalizedText = Self.normalizedCharacters(input)
@@ -1298,7 +1307,8 @@ struct Reading: Equatable {
             }
         }
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
-        let source = Self.rewriteCalls(s).replacing(Self.token) {
+        s = Self.matrixPhrases(s, isMatrix: matrixBindings.contains)
+        let source = Self.rewriteSingletonBrackets(Self.rewriteCalls(s)).replacing(Self.token) {
             if $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) { return "∞" }
             if let start = $0.0.prefixMatch(of: /0[bBoO](?=\.)/) {
                 return String(start.0) + "0" + $0.0[start.range.upperBound...]
@@ -1882,6 +1892,85 @@ struct Reading: Equatable {
             return ["fl": "floz", "fluid": "floz", "cu": "ft^3", "cubic": "ft^3", "nautical": "nmi",
                     "light": "lightyear", "metric": "t", "us": "gal", "imperial": "gal_UK"][unit] ?? String(m.0)
         }
+    }
+
+    private static func matrixPhrases(_ source: String, isMatrix: (String) -> Bool) -> String {
+        if let phrase = source.wholeMatch(of: /(?i)(determinant of|inverse of|row reduce|reduced row echelon form|matrix rank|null space|nullspace|kernel|eigenvalues|transpose|length|magnitude)(\s+of)?\s+(.+)/) {
+            let operand = String(phrase.3)
+            let name = switch phrase.1.lowercased() {
+            case "determinant of": "det"
+            case "inverse of": "inv"
+            case "matrix rank": "rank"
+            case "nullspace", "null space", "kernel": "nullspace"
+            case "eigenvalues": "eig"
+            case "transpose": "transpose"
+            case "length", "magnitude": "norm"
+            default: "rref"
+            }
+            if name != "norm" || phrase.2 != nil || operand.hasPrefix("[") || isMatrix(operand) {
+                return "\(name)(\(operand))"
+            }
+        }
+        if let phrase = source.wholeMatch(of: /(?i)(dot|cross) product(?:\s+of)?\s+(.+?)\s+and\s+(.+)/) {
+            return "\(phrase.1.lowercased())(\(phrase.2), \(phrase.3))"
+        }
+        if let power = source.wholeMatch(of: /(\[[^\n]+\]|[\p{L}_]\w*)\s*(ᵀ|\^T)/),
+           power.2 == "ᵀ" || power.1.hasPrefix("[") || isMatrix(String(power.1)) {
+            return "transpose(\(power.1))"
+        }
+        return source
+    }
+
+    // libqalculate's bracket parser drops each singleton wrapper. vector()
+    // preserves the distinction between [a], [[a]], and a before argument checks.
+    private static func rewriteSingletonBrackets(_ source: String) -> String {
+        guard source.contains("[") else { return source }
+        struct Group {
+            let open: Range<String.Index>
+            let bracket: Bool
+            let parent: Int?
+            var close: Range<String.Index>?
+            var multiple = false
+            var rewrite = false
+        }
+        let spaces = matrixSpaces(in: source)
+        var groups: [Group] = []
+        var stack: [Int] = []
+        for token in source.matches(of: Self.token) {
+            switch token.0 {
+            case "[", "(", "{":
+                let parent = stack.last
+                stack.append(groups.count)
+                groups.append(Group(open: token.range, bracket: token.0 == "[", parent: parent))
+            case "]", ")", "}":
+                if let index = stack.popLast(), token.0 == "]" { groups[index].close = token.range }
+            default:
+                if let index = stack.last, groups[index].bracket,
+                   [",", ";", ":"].contains(token.0) || spaces.contains(token.range.lowerBound) {
+                    groups[index].multiple = true
+                }
+            }
+        }
+        var edits: [(Range<String.Index>, String)] = []
+        for index in groups.indices {
+            let group = groups[index]
+            guard group.bracket, let close = group.close, !group.multiple,
+                  !source[group.open.upperBound..<close.lowerBound].allSatisfy(\.isWhitespace)
+            else { continue }
+            if let parent = group.parent, groups[parent].bracket, !groups[parent].rewrite { continue }
+            groups[index].rewrite = true
+            edits.append((group.open, "vector("))
+            edits.append((close, ")"))
+        }
+        guard !edits.isEmpty else { return source }
+        var result = ""
+        var cursor = source.startIndex
+        for (range, replacement) in edits.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+            result += source[cursor..<range.lowerBound]
+            result += replacement
+            cursor = range.upperBound
+        }
+        return result + source[cursor...]
     }
 
     private static func rewriteCalls(_ s: String) -> String {
