@@ -54,6 +54,7 @@ final class BarModel {
             dismissRecentSelection()
             completionChoice = .automatic
             submitWhenEvaluated = false
+            if pendingForm != nil || (recovery != nil && exact != nil) { requestedForm = shownForm }
             evaluate()
             refreshTargets()
         }
@@ -76,7 +77,7 @@ final class BarModel {
         var fix: InputDiagnostic.Fix?
         var footer: Footer
         var showsResult: Bool
-        var canContinue: Bool
+        var recoveryAction: String?
         var hasCopy: Bool
         var modulus: String?
         var variables: [SessionScope.Definition]
@@ -107,7 +108,7 @@ final class BarModel {
                      summary: summary, note: note, baseTitle: exact?.baseTitle, plotNote: plotNote,
                      status: message, fix: fix,
                      footer: footer, showsResult: message != nil || plot != nil || !isUnfinished,
-                     canContinue: canKeepGoing, hasCopy: plot != nil || canCopy, modulus: modulus, variables: variables)
+                     recoveryAction: recoveryAction, hasCopy: plot != nil || canCopy, modulus: modulus, variables: variables)
     }
 
     enum Footer {
@@ -137,15 +138,14 @@ final class BarModel {
     private(set) var tree: MathNode?    // nil for LaTeX and Code, which are shown as source
     private(set) var shownForm = AnswerForm.exact
     private(set) var forms: [AnswerForm] = []
-    var status: Status? {
-        switch evaluationStatus {
-        case .error?, .warning?: return statusInput == input ? evaluationStatus : nil
-        default: return evaluationStatus
-        }
-    }
+    var status: Status? { statusInput == input ? evaluationStatus : nil }
     var diagnostic: InputDiagnostic? { status == nil ? nil : layoutDiagnostic }
     var layoutDiagnostic: InputDiagnostic? {
-        statusInput == input && (status != nil || pendingStatus != nil) ? evaluationDiagnostic : nil
+        guard statusInput == input else { return nil }
+        switch status ?? pendingStatus {
+        case .error?, .warning?, .info?: return evaluationDiagnostic
+        default: return nil
+        }
     }
     var logReading: String? { exact?.logReading }
     private(set) var copied = false
@@ -159,19 +159,24 @@ final class BarModel {
     #if DEBUG
     private var launchForm: FormID?
     #endif
-    private let engine = Engine()
+    private let engine: Engine
     private let defaults: UserDefaults?
 
     var math: MathOptions {
         didSet {
             guard math != oldValue else { return }
             math.save(to: defaults)
+            let recovering = recoveryAction != nil
             var previous = oldValue
             previous.decimalPlaces = math.decimalPlaces
             if previous != math {
-                clear()
-                lastGood = nil
-                if evaluationStatus != .working { evaluationStatus = nil }
+                if recovering {
+                    presentedInput = nil
+                } else {
+                    clear()
+                    lastGood = nil
+                    if evaluationStatus?.isWorking != true { evaluationStatus = nil }
+                }
                 examples = []
                 libraryExamples = [:]
                 helpExamples = [:]
@@ -179,8 +184,8 @@ final class BarModel {
                 targetPreview = nil
                 requestedTargetQuery = nil
                 refreshTargets()
-            } else if canKeepGoing || (shownForm != .decimal && requestedForm != .decimal) { return }
-            evaluate()
+            } else if recovering || (shownForm != .decimal && requestedForm != .decimal) { return }
+            if !recovering { evaluate() }
         }
     }
 
@@ -191,7 +196,7 @@ final class BarModel {
         didSet {
             guard codeLanguage != oldValue else { return }
             defaults?.set(codeLanguage.rawValue, forKey: "codeLanguage")
-            if !canKeepGoing, let exact, !exact.isQuantity, !exact.isSolve,
+            if recoveryAction == nil, let exact, !exact.isQuantity, !exact.isSolve,
                !exact.isInteger || exact.typed == .code { evaluate() }
         }
     }
@@ -207,14 +212,14 @@ final class BarModel {
         var examples: [String: Answer] = [:]
         for source in HelpView.actions {
             let typed = HelpView.spelling(source, caretIsXOR: options.caretIsXOR)
-            let answer = await engine.evaluate(typed, math: options)
-            guard !Task.isCancelled else { return }
+            let answer = await engine.evaluate(typed, math: options, preview: true)
+            guard !Task.isCancelled, !answer.isBusy else { return }
             if let form = answer.typed, form != .exact {
-                examples[source] = await engine.evaluate(typed, form: form, math: options)
+                examples[source] = await engine.evaluate(typed, form: form, math: options, preview: true)
             } else {
                 examples[source] = answer
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, examples[source]?.isBusy != true else { return }
         }
         if options == math { helpExamples = examples }
     }
@@ -231,7 +236,31 @@ final class BarModel {
     private var progress: Task<Void, Never>?
     private var copyReset: Task<Void, Never>?
     private var typedForm: AnswerForm?
-    private var checkpoint: EngineValue?
+    private struct WorkKey: Equatable {
+        let input: String
+        let form: AnswerForm
+        var math: MathOptions
+        let bindings: [String: ObjectIdentifier]
+
+        init(input: String, form: AnswerForm, math: MathOptions, bindings: [String: EngineValue]) {
+            self.input = input
+            self.form = form
+            self.math = math
+            if form != .decimal { self.math.decimalPlaces = 0 }
+            self.bindings = bindings.mapValues(ObjectIdentifier.init)
+        }
+    }
+    private struct Recovery {
+        let key: WorkKey
+        let checkpoint: EngineValue?
+    }
+
+    @ObservationIgnored private var revision: UInt64 = 0
+    private var recovery: Recovery?
+    private(set) var pendingForm: AnswerForm?
+    #if DEBUG
+    var heldFormWork: (form: AnswerForm, hold: FlintHold)?
+    #endif
     private var submitWhenEvaluated = false
     private var evaluationStatus: Status?
     private var evaluationDiagnostic: InputDiagnostic?
@@ -267,14 +296,21 @@ final class BarModel {
     var e2eTargetPreviewDelay: Duration = .zero
 
     func waitForTargetPreview() async { await targetRequest?.value }
+    func waitForProgress() async { await progress?.value }
     private(set) var e2eSuggestionAnnouncement: String?
 
-    func resetScope() { scope = SessionScope() }
+    func resetScope() {
+        scope = SessionScope()
+        clear()
+        lastGood = nil
+        evaluate()
+    }
+
+    #endif
 
     func waitForEvaluation() async {
         await evaluation?.value
     }
-    #endif
 
     static let recentLimit = 500
     private static let log = Logger(subsystem: "Sangi", category: "Recent")
@@ -291,7 +327,8 @@ final class BarModel {
         var entries: [RecentEntry] = []
     }
 
-    init(recentFile: URL? = nil, defaults: UserDefaults? = nil) {
+    init(recentFile: URL? = nil, defaults: UserDefaults? = nil, engine: Engine = Engine()) {
+        self.engine = engine
         self.recentFile = recentFile
         self.defaults = defaults
         math = MathOptions(defaults: defaults)
@@ -364,16 +401,33 @@ final class BarModel {
 
     @discardableResult
     func applyFix() -> Bool {
-        if let checkpoint {
-            guard status != .working else { return false }
-            evaluate(resuming: checkpoint)
+        if recoveryAction != nil {
+            evaluate(continuing: true)
             return true
         }
         guard let fix = diagnostic?.fix, let range = Range(fix.range, in: input) else { return false }
         return replaceInput(range, with: fix.replacement)
     }
 
-    var canKeepGoing: Bool { checkpoint != nil }
+    private var workKey: WorkKey {
+        WorkKey(input: input, form: requestedForm, math: math, bindings: scope.bindings)
+    }
+
+    var canKeepGoing: Bool {
+        guard let recovery, recovery.checkpoint != nil else { return false }
+        return recovery.key == workKey
+    }
+
+    var recoveryAction: String? {
+        guard recovery != nil, case .stopped? = status else { return nil }
+        return canKeepGoing ? "Keep going" : "Retry"
+    }
+
+    var statusAction: String? {
+        if status?.isWorking == true { return "Stop ⌘." }
+        return recoveryAction ?? diagnostic?.fix?.label
+    }
+
     private(set) var partialDigits: String?
 
     var argumentHint: ArgumentHint? {
@@ -512,6 +566,9 @@ final class BarModel {
         targetRequest?.cancel()
         guard let query, case .target(let source, _) = query else { return }
         targetRequest = Task {
+            // Coalesce rapid edits before a preview enters the Calculator lane.
+            try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled else { return }
             let rows = await query.targets(using: engine, math: math)
             #if DEBUG
             if e2eTargetPreviewDelay > .zero { try? await Task.sleep(for: e2eTargetPreviewDelay) }
@@ -523,8 +580,8 @@ final class BarModel {
     func loadExample(_ expression: String) async {
         guard libraryExamples[expression] == nil else { return }
         let options = math
-        let answer = await engine.evaluate(expression, math: options)
-        if !Task.isCancelled, !answer.stopped, options == math { libraryExamples[expression] = answer }
+        let answer = await engine.evaluate(expression, math: options, preview: true)
+        if !Task.isCancelled, !answer.stopped, !answer.isBusy, options == math { libraryExamples[expression] = answer }
     }
 
     func moveSuggestion(by step: Int) -> Bool {
@@ -571,7 +628,7 @@ final class BarModel {
         let power = options.caretIsXOR ? "**" : "^"
         let long = "2" + power + "200"
         for expression in ["sqrt(8) + 1/3", long, "factor(360)", "5 km/h to m/s", "isprime(10" + power + "9 + 7)"] {
-            let answer = await engine.evaluate(expression, form: expression == long ? .scientific : .exact, math: options)
+            let answer = await engine.evaluate(expression, form: expression == long ? .scientific : .exact, math: options, preview: true)
             guard !Task.isCancelled, options == math else { return }
             rows.append(RecentEntry(expression, answer))
         }
@@ -735,13 +792,18 @@ final class BarModel {
     private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
-    func evaluate(resuming: EngineValue? = nil) {
+    func evaluate(continuing: Bool = false) {
+        revision &+= 1
+        let generation = revision
         evaluation?.cancel()
         progress?.cancel()
         pendingStatus = nil
-        if resuming == nil { checkpoint = nil }
+        pendingForm = nil
+        let resume = continuing && canKeepGoing ? recovery : nil
+        if !continuing { recovery = nil; partialDigits = nil }
         let typed = input
         let options = math
+        let bindings = scope.bindings
         let expression = pendingConversionSource ?? typed
         let end = expression.last { !$0.isWhitespace }
         let newExpression = expression != presentedInput
@@ -772,17 +834,30 @@ final class BarModel {
         }
 
         switch evaluationStatus {
-        case .working? where statusInput != typed: evaluationStatus = nil
-        case .stopped?: evaluationStatus = resuming == nil ? nil : .working
+        case .working?, .workingForm?, .stopped?: evaluationStatus = nil
         default: break
         }
+        let alternate = !newExpression && exact != nil && requestedForm != shownForm &&
+            (requestedForm == .factors || requestedForm.isPolynomial) ? requestedForm : nil
+        pendingForm = alternate
+        if continuing {
+            statusInput = typed
+            evaluationStatus = alternate.map { .workingForm(title(for: $0)) } ?? .working
+        }
+        #if DEBUG
+        let hold = alternate == heldFormWork?.form ? heldFormWork?.hold : nil
+        if hold != nil { heldFormWork = nil }
+        #else
+        let hold: FlintHold? = nil
+        #endif
         let deadline = holdDeadline ?? .now + .milliseconds(150)
         let progress = Task {
             try? await Task.sleep(until: deadline, clock: .continuous)
-            guard !Task.isCancelled, input == typed else { return }
+            guard !Task.isCancelled, revision == generation else { return }
             release()
             statusInput = typed
-            evaluationStatus = .working
+            evaluationDiagnostic = nil
+            evaluationStatus = alternate.map { .workingForm(title(for: $0)) } ?? .working
             #if DEBUG
             E2E.viewRecorder?.startedWork()
             #endif
@@ -791,19 +866,24 @@ final class BarModel {
         evaluation = Task {
             defer {
                 progress.cancel()
-                if !Task.isCancelled { release() }
+                if revision == generation {
+                    pendingForm = nil
+                    release()
+                }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == generation else { return }
             let exact: Answer
-            let bindings = scope.bindings
             if expression == presentedInput, let existing = self.exact { exact = existing }
             else {
                 exact = await engine.evaluate(expression, bindings: bindings, captureValue: true, previewAssignment: true,
-                                              diagnosticInput: typed, canonical: true, resuming: resuming, math: options)
+                                              diagnosticInput: typed, canonical: true, resuming: resume?.checkpoint, math: options)
             }
             await waitForQuiet()
-            guard !Task.isCancelled, input == typed else { return }
-            if exact.stopped { return halt(exact, source: expression) }
+            guard !Task.isCancelled, revision == generation else { return }
+            if exact.stopped { return halt(exact, source: expression, key: workKey, preserve: false) }
+            if exact.isBusy {
+                return busy(preserve: false)
+            }
             if exact.unfinished {
                 submitWhenEvaluated = false
                 restoreDraftPlot(for: expression)
@@ -822,7 +902,7 @@ final class BarModel {
                 source = String(rhs)
                 if expression == typed, expression != presentedInput {
                     let updated = await scope.updating(name, source: source, answer: exact, using: engine, math: options)
-                    guard !Task.isCancelled, input == typed else { return }
+                    guard !Task.isCancelled, revision == generation else { return }
                     guard let updated else {
                         submitWhenEvaluated = false
                         restoreLastGood()
@@ -860,6 +940,7 @@ final class BarModel {
                 next = .warning(AttributedString(message))
             }
 
+            let key = WorkKey(input: typed, form: requestedForm, math: selected == .decimal ? math : options, bindings: bindings)
             var shown = exact
             switch selected {
             case .exact: break
@@ -874,25 +955,35 @@ final class BarModel {
                 let formatSource = if captured == nil { source }
                     else if other == .base, let title = exact.baseTitle { "0 to " + title.lowercased() }
                     else { "" }
+                let formatMath = other == .decimal ? math : options
                 shown = await engine.evaluate(formatSource, form: other, bindings: captured == nil ? bindings : [:],
-                                              captureValue: other == .factors || other.isPolynomial, diagnosticInput: typed, resuming: resuming,
-                                              formatting: captured, math: other == .decimal ? math : options)
-                guard !Task.isCancelled, input == typed else { return }
-                if shown.stopped { return halt(shown, source: expression) }
+                                              captureValue: other == .factors || other.isPolynomial, diagnosticInput: typed,
+                                              resuming: resume?.key == key ? resume?.checkpoint : nil,
+                                              formatting: captured, math: formatMath, preview: !newExpression, hold: hold)
+                guard !Task.isCancelled, revision == generation else { return }
+                if shown.stopped { return halt(shown, source: expression, key: key, preserve: alternate != nil) }
+                if shown.isBusy {
+                    return busy(preserve: alternate != nil)
+                }
                 if let message = shown.message, let status = Status.from(message, isError: shown.isError, input: typed) {
                     next = status
                     diagnostic = shown.diagnostic
                 }
                 if next?.isError == true || shown.text.isEmpty {
                     submitWhenEvaluated = false
-                    restoreLastGood()
+                    if alternate == nil { restoreLastGood() }
+                    else { requestedForm = shownForm }
+                    pendingForm = nil
                     progress.cancel()
                     return await say(next, diagnostic)
                 }
             }
+            let publishing = Engine.signposts.beginInterval("Publish answer", id: Engine.signposts.makeSignpostID())
             if shownForm != selected || answer != shown.text { copied = false }
             self.exact = exact
-            checkpoint = nil
+            recovery = nil
+            partialDigits = nil
+            pendingForm = nil
             shownLanguage = shown.codeLanguage
             presentedInput = expression
             shownForm = selected
@@ -903,6 +994,7 @@ final class BarModel {
             lastGood = (shown, selected)
             progress.cancel()
             release()
+            Engine.signposts.endInterval("Publish answer", publishing)
             if submitWhenEvaluated, typed == expression {
                 submitWhenEvaluated = false
                 keepAndClear(shownAnswer)
@@ -912,31 +1004,51 @@ final class BarModel {
         }
     }
 
-    /// ⌘. stops slow work.
+    /// Stop immediately retires the publication generation. The worker may still finish.
     func stop() -> Bool {
-        guard status == .working else { return false }
+        guard status?.isWorking == true || pendingForm != nil else { return false }
+        revision &+= 1
         evaluation?.cancel()
         progress?.cancel()
         submitWhenEvaluated = false
-        if checkpoint == nil {
-            clear()
-            evaluationStatus = .stopped("Stopped")
-        } else {
-            evaluationStatus = .stopped(Status.timeout(remainingDigits: partialDigits))
-        }
+        pendingForm = nil
+        recovery = nil
+        partialDigits = nil
+        if presentedInput == input, !answer.isEmpty { requestedForm = shownForm }
+        else { clear() }
+        release()
+        statusInput = input
+        evaluationDiagnostic = nil
+        evaluationStatus = .stopped("Stopped")
         return true
     }
 
-    private func halt(_ partial: Answer, source: String) {
+    private func halt(_ partial: Answer, source: String, key: WorkKey, preserve: Bool) {
         submitWhenEvaluated = false
-        clear()
-        checkpoint = partial.resumable ? partial.value : nil
+        pendingForm = nil
+        recovery = Recovery(key: key, checkpoint: partial.checkpoint ?? (partial.resumable ? partial.value : nil))
         partialDigits = partial.note
-        answer = partial.text
-        approximate = partial.approximate
-        tree = partial.tree
-        presentedInput = source
-        evaluationStatus = .stopped(Status.timeout(remainingDigits: partial.note))
+        if !preserve {
+            clear()
+            answer = partial.text
+            approximate = partial.approximate
+            tree = partial.tree
+            presentedInput = source
+        }
+        statusInput = input
+        evaluationDiagnostic = nil
+        evaluationStatus = .stopped("Stopped after 30 s")
+    }
+
+    private func busy(preserve: Bool) {
+        submitWhenEvaluated = false
+        pendingForm = nil
+        recovery = nil
+        if preserve { requestedForm = shownForm }
+        else { restoreLastGood() }
+        statusInput = input
+        evaluationDiagnostic = nil
+        evaluationStatus = .info(AttributedString("Busy with an earlier calculation"))
     }
 
     private func restoreDraftPlot(for expression: String) {
@@ -1000,7 +1112,7 @@ final class BarModel {
     /// A new message waits a quarter second, so half-typed input doesn't flash; one already showing updates at once.
     private func say(_ next: Status?, _ diagnostic: InputDiagnostic? = nil) async {
         switch evaluationStatus {
-        case .error?, .warning?:
+        case .error?, .warning?, .info?:
             statusInput = input
             evaluationDiagnostic = diagnostic
             evaluationStatus = next
@@ -1037,7 +1149,8 @@ final class BarModel {
     #endif
 
     func select(_ form: AnswerForm) {
-        holdPresentation()
+        guard pendingForm != form else { return }
+        if pendingForm == nil, form != .factors, !form.isPolynomial { holdPresentation() }
         requestedForm = form
         evaluate()
     }
@@ -1061,9 +1174,13 @@ final class BarModel {
     }
 
     func rejectPaste(_ message: String) {
+        revision &+= 1
         evaluation?.cancel()
         progress?.cancel()
         release()
+        pendingForm = nil
+        recovery = nil
+        partialDigits = nil
         pendingStatus = nil
         evaluationDiagnostic = nil
         statusInput = input

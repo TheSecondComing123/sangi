@@ -107,7 +107,7 @@
   {"measureResize":{"key":"cmd-return"}},
   {"expect":{"status":"Calculating…","canKeepGoing":true}},
   {"measureResize":{"key":"cmd-."}},
-  {"expect":{"status":"Stopped after 30 s. The rest has 148 digits.","canKeepGoing":true}},
+  {"expect":{"status":"Stopped","canKeepGoing":false,"statusAction":null}},
   {"measureResize":{"key":"esc"}},
   {"expect":{"input":""}}
 ]

@@ -256,6 +256,7 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     }
     #expect(rows[0]["input"] as? String == "")
     #expect(rows[1]["input"] is NSNull && rows[2]["input"] is NSNull)
+    #expect((rows[2]["status"] as? [String: Any])?["code"] as? String == "size-limit")
     #expect(rows[4]["answer"] as? String == "4")
 }
 

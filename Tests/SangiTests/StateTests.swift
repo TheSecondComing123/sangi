@@ -90,22 +90,26 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
 @Test @MainActor func stopWhileChangingToFactors() async throws {
     let model = BarModel()
-    model.input = "(2^127-1)*(2^107-1)"
-    model.evaluate()
-    try #require(await waitUntil { !model.answer.isEmpty })
+    model.input = "2^127-1"
+    await model.waitForEvaluation()
+    let original = model.copyText
+    let hold = FlintHold(1)
+    defer { hold.release() }
+    model.heldFormWork = (.factors, hold)
     model.select(.factors)
-    try #require(await waitUntil { model.status == .working })
+    try #require(await hold.reached())
+    await model.waitForProgress()
+    #expect(model.status == .workingForm("Factored"))
     model.codeLanguage = .swift
-    #expect(model.status == .working)
-    model.math.degrees.toggle()
-    #expect(model.status == .working)
+    #expect(model.status == .workingForm("Factored"))
     #expect(model.stop())
-    #expect(model.status == .stopped("Stopped") && model.copyText == nil)
+    #expect(model.status == .stopped("Stopped") && model.copyText == original)
 
     model.input = "3"
-    model.evaluate()
-    try #require(await waitUntil { model.answer == "3" })
-    #expect(model.status == nil)
+    await model.waitForEvaluation()
+    #expect(model.answer == "3" && model.status == nil)
+    hold.release()
+    #expect(await hold.reached(finished: true))
 }
 
 @Test @MainActor func copyRepeatingDecimal() async throws {

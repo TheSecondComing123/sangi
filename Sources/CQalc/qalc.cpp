@@ -29,6 +29,33 @@
 #include <vector>
 
 static void registerMathFunctions(Calculator *c);
+static void installBoundedFunctions(Calculator *c);
+
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+// A lease can pass from Engine's dispatch worker to the large-stack Calculator
+// thread. Only that thread can park the lease, at a native-only wait.
+static std::mutex laneMutex;
+static std::condition_variable laneChanged;
+static bool laneOccupied = false;
+static unsigned baseWaiting = 0;
+
+void qalc_calculator_enter(int preview) {
+    std::unique_lock lock(laneMutex);
+    if (!preview) ++baseWaiting;
+    laneChanged.wait(lock, [preview] { return !laneOccupied && (!preview || baseWaiting == 0); });
+    if (!preview) --baseWaiting;
+    laneOccupied = true;
+}
+
+void qalc_calculator_leave() {
+    {
+        std::lock_guard lock(laneMutex);
+        laneOccupied = false;
+    }
+    laneChanged.notify_all();
+}
 
 static bool definitionsLoaded;
 
@@ -56,6 +83,7 @@ static Calculator *shared() {
             c->addFunction(new UserFunction("", name, formula, false));
         }
         registerMathFunctions(c);
+        installBoundedFunctions(c);
         if (auto kelvin = c->getActiveUnit("K")) {
             for (auto [name, symbol, scale] : {std::tuple{"deltaC", "Δ°C", "1"}, {"deltaF", "Δ°F", "5/9"}}) {
                 auto unit = new AliasUnit("", name, "", "", symbol, kelvin, scale, 1, "", false);
@@ -90,15 +118,51 @@ struct EvaluationEvidence {
     const char *kind = nullptr;
     const char *coverage = nullptr;
     bool estimate = false;
-    bool aborted = false;
     std::vector<polynomial::Condition> conditions;
 };
+
+struct FlintBarrier {
+    explicit FlintBarrier(int count) : count(count) {}
+    const int count;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int admitted = 0, entered = 0, finished = 0;
+    bool released = false;
+    std::atomic<bool> expired{false};
+};
+
+struct QalcFlintHold { std::shared_ptr<FlintBarrier> barrier; };
+
+QalcFlintHold *qalc_flint_hold_create(int count) { return new QalcFlintHold{std::make_shared<FlintBarrier>(count)}; }
+void qalc_flint_hold_destroy(QalcFlintHold *hold) { delete hold; }
+
+void qalc_flint_hold_release(QalcFlintHold *hold) {
+    auto &barrier = *hold->barrier;
+    {
+        std::lock_guard lock(barrier.mutex);
+        barrier.released = true;
+    }
+    barrier.changed.notify_all();
+}
+
+void qalc_flint_hold_expire(QalcFlintHold *hold) { hold->barrier->expired = true; }
+
+int qalc_flint_hold_wait(QalcFlintHold *hold, int finished) {
+    auto &barrier = *hold->barrier;
+    std::unique_lock lock(barrier.mutex);
+    return barrier.changed.wait_for(lock, 10s, [&] {
+        return (finished ? barrier.finished : barrier.entered) == barrier.count;
+    });
+}
 
 struct QalcRequest {
     std::mutex mutex;
     bool cancelled = false;
     Calculator *active = nullptr;
-    std::chrono::steady_clock::time_point deadline;
+    Clock::time_point deadline;
+    bool preview = false;
+    QalcStatusCode status = QALC_STATUS_OK;
+    std::shared_ptr<FlintBarrier> hold;
     const QalcValue *previous = nullptr;
     const QalcValue *formatted = nullptr;
     std::string percent_start;
@@ -106,6 +170,24 @@ struct QalcRequest {
 };
 
 QalcRequest *qalc_request_create(void) { return new QalcRequest; }
+void qalc_request_preview(QalcRequest *request, int preview) { request->preview = preview; }
+QalcStatusCode qalc_request_status(QalcRequest *request) { return request->status; }
+void qalc_request_hold(QalcRequest *request, const QalcFlintHold *hold) { request->hold = hold->barrier; }
+
+int qalc_request_enter(QalcRequest *request) {
+    std::unique_lock lock(laneMutex);
+    if (!request->preview) ++baseWaiting;
+    laneChanged.wait(lock, [request] {
+        return qalc_request_cancelled(request) || (!laneOccupied && (!request->preview || baseWaiting == 0));
+    });
+    if (!request->preview) --baseWaiting;
+    if (qalc_request_cancelled(request)) {
+        laneChanged.notify_all();
+        return 0;
+    }
+    laneOccupied = true;
+    return 1;
+}
 
 void qalc_request_destroy(QalcRequest *request) { delete request; }
 void qalc_value_destroy(QalcValue *value) { delete value; }
@@ -126,10 +208,14 @@ int qalc_request_cancelled(QalcRequest *request) {
 }
 
 void qalc_cancel(QalcRequest *request) {
-    std::lock_guard lock(request->mutex);
-    request->cancelled = true;
-    // abort() is the library's cross-thread signal. Synchronous calculate() avoids its worker wait.
-    if (request->active) request->active->abort();
+    {
+        std::lock_guard lock(request->mutex);
+        request->cancelled = true;
+        // abort() is the library's cross-thread signal. Synchronous calculate() avoids its worker wait.
+        if (request->active) request->active->abort();
+    }
+    std::lock_guard lock(laneMutex);
+    laneChanged.notify_all();
 }
 
 static bool compoundUnit(const std::string &word);
@@ -509,8 +595,6 @@ static Number number(const mpz_class &n) {
     return result;
 }
 
-using Clock = std::chrono::steady_clock;
-
 struct FlintInteger {
     fmpz_t raw;
     FlintInteger() { fmpz_init(raw); }
@@ -527,7 +611,14 @@ static mpz_class integer(const fmpz *n) {
 
 // Factor workers own their inputs and never touch the Calculator or request. FLINT's
 // uninterruptible calls can finish after Stop, with a fixed bound on abandoned work.
-static std::atomic<int> flintJobs{0};
+static std::mutex slotMutex;
+static std::condition_variable slotChanged;
+static int flintJobs = 0;
+static int baseSlotWaiters = 0;
+static std::atomic<unsigned long long> flintStarted{0}, flintMaxNanoseconds{0};
+unsigned long long qalc_flint_started() { return flintStarted.load(); }
+unsigned long long qalc_flint_max_nanoseconds() { return flintMaxNanoseconds.load(); }
+void qalc_flint_reset_max_nanoseconds() { flintMaxNanoseconds = 0; }
 
 static void prepareFlint() {
     static const bool initialized = [] {
@@ -538,9 +629,96 @@ static void prepareFlint() {
     (void)initialized;
 }
 
-static bool running(Calculator *c, Clock::time_point deadline) {
-    return !c->aborted() && Clock::now() < deadline;
-}
+// These boundaries are outside calculate()/eval(), so only settings, temporary
+// bindings, control and message scopes can be live on the shared Calculator.
+class CalculatorSession {
+    Calculator *c;
+    QalcRequest &request;
+    std::vector<Variable *> temporary;
+    const int precision;
+    const Number outputBase;
+
+    void startControl(Clock::time_point deadline) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        c->startControl(static_cast<int>(std::max<long long>(1, remaining)));
+        request.active = c;
+        if (request.cancelled || remaining <= 0) c->abort();
+    }
+
+public:
+    CalculatorSession(Calculator *c, QalcRequest &request)
+        : c(c), request(request), precision(c->getPrecision()), outputBase(c->customOutputBase()) {
+        {
+            std::lock_guard lock(request.mutex);
+            startControl(request.deadline);
+        }
+        for (const auto &[name, bound] : request.bindings)
+            temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false, false));
+    }
+
+    ~CalculatorSession() {
+        for (auto *variable : temporary) variable->destroy();
+        c->setPrecision(precision);
+        c->setCustomOutputBase(outputBase);
+        std::lock_guard lock(request.mutex);
+        if (request.cancelled) request.status = QALC_STATUS_STOPPED;
+        else if (c->aborted() || Clock::now() >= request.deadline) request.status = QALC_STATUS_TIMEOUT;
+        request.active = nullptr;
+        c->stopControl();
+        while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
+        c->clearMessages();
+    }
+
+    bool running() const { return !c->aborted() && Clock::now() < request.deadline; }
+    QalcRequest &owner() const { return request; }
+
+    template<class Calculate>
+    bool within(std::chrono::milliseconds budget, Calculate calculate) {
+        const auto deadline = std::min(request.deadline, Clock::now() + budget);
+        {
+            std::lock_guard lock(request.mutex);
+            startControl(deadline);
+        }
+        const bool valid = calculate(deadline) && !c->aborted() && Clock::now() < deadline;
+        {
+            std::lock_guard lock(request.mutex);
+            startControl(request.deadline);
+        }
+        return valid && running();
+    }
+
+    template<class Wait>
+    void outsideLane(Wait wait, bool suppressingMessages) {
+        std::vector<CalculatorMessage> messages, suppressed;
+        if (suppressingMessages) c->endTemporaryStopMessages(false, &suppressed);
+        for (auto *message = c->message(); message; message = c->nextMessage()) messages.push_back(*message);
+        const int activePrecision = c->getPrecision();
+        const Number activeBase = c->customOutputBase();
+        for (auto *variable : temporary) variable->setActive(false);
+        c->setPrecision(precision);
+        c->setCustomOutputBase(outputBase);
+        {
+            std::lock_guard lock(request.mutex);
+            request.active = nullptr;
+            c->stopControl();
+        }
+        qalc_calculator_leave();
+        wait();
+        qalc_calculator_enter(request.preview);
+        {
+            std::lock_guard lock(request.mutex);
+            startControl(request.deadline);
+        }
+        for (auto *variable : temporary) variable->setActive(true);
+        c->setPrecision(activePrecision);
+        c->setCustomOutputBase(activeBase);
+        c->addMessages(&messages);
+        if (suppressingMessages) {
+            c->beginTemporaryStopMessages();
+            c->addMessages(&suppressed);
+        }
+    }
+};
 
 template<class Result>
 class FlintJob {
@@ -548,39 +726,117 @@ class FlintJob {
     std::condition_variable finished;
     std::optional<Result> result;
 
+    static void releaseSlot() {
+        {
+            std::lock_guard lock(slotMutex);
+            --flintJobs;
+        }
+        slotChanged.notify_all();
+    }
+
+    static bool reserveSlot(CalculatorSession *session, bool suppressingMessages, bool canWait) {
+        std::unique_lock lock(slotMutex);
+        auto *request = session ? &session->owner() : nullptr;
+        const bool base = request && !request->preview;
+        if (flintJobs < 2 && (base || baseSlotWaiters == 0)) {
+            ++flintJobs;
+            return true;
+        }
+        if (!base || !canWait || !session->running()) return false;
+        ++baseSlotWaiters;
+        lock.unlock();
+        bool reserved = false;
+        session->outsideLane([&] {
+            lock.lock();
+            while (flintJobs == 2 && !qalc_request_cancelled(request) && Clock::now() < request->deadline)
+                slotChanged.wait_until(lock, std::min(request->deadline, Clock::now() + 5ms));
+            --baseSlotWaiters;
+            if (flintJobs < 2 && !qalc_request_cancelled(request) && Clock::now() < request->deadline) {
+                ++flintJobs;
+                reserved = true;
+            }
+            lock.unlock();
+        }, suppressingMessages);
+        if (reserved && !session->running()) {
+            releaseSlot();
+            return false;
+        }
+        return reserved;
+    }
+
 public:
     template<class Operation>
-    static std::shared_ptr<FlintJob> start(Operation operation) {
-        if (flintJobs.fetch_add(1) >= 2) {
-            --flintJobs;
-            return {};
-        }
+    static std::shared_ptr<FlintJob> start(Operation operation, CalculatorSession *session = nullptr,
+                                           bool suppressingMessages = false, bool canWait = true) {
+        if (!reserveSlot(session, suppressingMessages, canWait)) return {};
+        const auto barrier = session ? session->owner().hold : nullptr;
         auto job = std::make_shared<FlintJob>();
         prepareFlint();
         try {
-            std::thread([job, operation = std::move(operation)] {
+            std::thread([job, operation = std::move(operation), barrier] {
+                bool held = false;
+                if (barrier) {
+                    std::unique_lock lock(barrier->mutex);
+                    if (barrier->admitted < barrier->count) {
+                        held = true;
+                        ++barrier->admitted;
+                        ++barrier->entered;
+                        barrier->changed.notify_all();
+                        barrier->changed.wait(lock, [&] { return barrier->released; });
+                    }
+                }
                 flint_reset_num_workers(3);
+                const auto start = Clock::now();
                 auto result = operation();
                 flint_cleanup();
+                const auto elapsed = static_cast<unsigned long long>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+                auto longest = flintMaxNanoseconds.load();
+                while (elapsed > longest && !flintMaxNanoseconds.compare_exchange_weak(longest, elapsed)) {}
                 {
                     std::lock_guard lock(job->mutex);
                     job->result = std::move(result);
-                    --flintJobs;
+                    releaseSlot();
+                }
+                if (held) {
+                    std::lock_guard lock(barrier->mutex);
+                    ++barrier->finished;
+                    barrier->changed.notify_all();
                 }
                 job->finished.notify_one();
             }).detach();
+            ++flintStarted;
         } catch (const std::system_error &) {
-            --flintJobs;
+            releaseSlot();
             return {};
         }
         return job;
     }
 
-    std::optional<Result> wait(Calculator *c, Clock::time_point deadline) {
+    std::optional<Result> wait(CalculatorSession &session, Clock::time_point deadline, bool suppressingMessages = false) {
+        if (!session.running()) return {};
+        auto &request = session.owner();
         std::unique_lock lock(mutex);
-        while (!result && running(c, deadline))
-            finished.wait_until(lock, std::min(deadline, Clock::now() + std::chrono::milliseconds(5)));
-        return result;
+        if (!result) {
+            session.outsideLane([&] {
+                while (!result && !qalc_request_cancelled(&request) && Clock::now() < deadline &&
+                       !(request.hold && request.hold->expired))
+                    finished.wait_until(lock, std::min(deadline, Clock::now() + 5ms));
+                if (request.hold && request.hold->expired) request.deadline = Clock::now();
+                // Never acquire the Calculator lease while holding a job's mutex.
+                lock.unlock();
+            }, suppressingMessages);
+            lock.lock();
+        }
+        return session.running() && Clock::now() < deadline ? result : std::nullopt;
+    }
+
+    // A libqalculate callback cannot park its active calculate() frame.
+    std::optional<Result> waitInCallback(Calculator *c, Clock::time_point deadline) {
+        std::unique_lock lock(mutex);
+        while (!result && !c->aborted() && Clock::now() < deadline)
+            finished.wait_until(lock, std::min(deadline, Clock::now() + 5ms));
+        return !c->aborted() && Clock::now() < deadline ? result : std::nullopt;
     }
 };
 
@@ -595,18 +851,49 @@ struct PolynomialWork {
     std::shared_ptr<FlintJob<polynomial::Result>> job;
 };
 
+static MathStructure evaluated(const MathStructure &m, const EvaluationOptions &eo);
+static bool simpleConstant(const MathStructure &m);
+
 struct PolynomialSyntax {
     Calculator *calculator;
     const QalcRequest &request;
+    const EvaluationOptions &options;
     std::set<std::string> variables;
     unsigned nodes = 0;
     bool tooLarge = false;
+
+    std::optional<Expression> constantPower(const Expression &base, const Expression &exponent) {
+        if (base.operation != 'n' || exponent.operation != 'n') return {};
+        const mpq_class q(base.atom), power(exponent.atom);
+        if (power.get_den() != 1 || (q == 0 && power <= 0)) return {};
+        if (q == 0 || q == 1) return base;
+        mpz_class n = q.get_num(), d = q.get_den();
+        if (q == -1)
+            return Expression{'n', mpz_odd_p(mpq_numref(power.get_mpq_t())) ? "-1" : "1", {}};
+        if (power < -4096 || power > 4096) { tooLarge = true; return {}; }
+        const auto count = static_cast<unsigned long>(std::abs(power.get_num().get_si()));
+        for (const auto *part : {&n, &d}) {
+            if ((mpz_sizeinbase(part->get_mpz_t(), 2) - 1) * count >= 4096) {
+                tooLarge = true;
+                return {};
+            }
+        }
+        mpz_pow_ui(n.get_mpz_t(), n.get_mpz_t(), count);
+        mpz_pow_ui(d.get_mpz_t(), d.get_mpz_t(), count);
+        if (mpz_sizeinbase(n.get_mpz_t(), 2) > 4096 || mpz_sizeinbase(d.get_mpz_t(), 2) > 4096) {
+            tooLarge = true;
+            return {};
+        }
+        mpq_class value = power < 0 ? mpq_class(d, n) : mpq_class(n, d);
+        value.canonicalize();
+        return Expression{'n', value.get_str(), {}};
+    }
 
     std::optional<Expression> read(const MathStructure &m, unsigned depth = 0) {
         if (++nodes > 512 || depth > 48) { tooLarge = true; return {}; }
         if (m.isNumber() && m.number().isRational() && !m.isApproximate()) {
             const auto &value = m.number().internalRational();
-            if (mpz_sizeinbase(mpq_numref(value), 2) > 512 || mpz_sizeinbase(mpq_denref(value), 2) > 512) {
+            if (mpz_sizeinbase(mpq_numref(value), 2) > 4096 || mpz_sizeinbase(mpq_denref(value), 2) > 4096) {
                 tooLarge = true;
                 return {};
             }
@@ -644,9 +931,23 @@ struct PolynomialSyntax {
             if (!base) return {};
             auto exponent = read(m[1], depth + 1);
             if (!exponent) return {};
+            if (exponent->operation != 'n' && simpleConstant(m[1])) {
+                auto simplified = evaluated(m[1], options);
+                if (simplified.isNumber() && simplified.number().isRational() && !simplified.isApproximate()) {
+                    const auto &value = simplified.number().internalRational();
+                    if (mpz_sizeinbase(mpq_numref(value), 2) > 4096 || mpz_sizeinbase(mpq_denref(value), 2) > 4096) {
+                        tooLarge = true;
+                        return {};
+                    }
+                    exponent = Expression{'n', mpq_class(value).get_str(), {}};
+                }
+            }
+            if (auto folded = constantPower(*base, *exponent)) return folded;
+            if (tooLarge) return {};
             return Expression{'^', {}, {std::move(*base), std::move(*exponent)}};
         }
         if (m.isInverse() && m.size() == 1) {
+            if (++nodes > 512 || depth == 48) { tooLarge = true; return {}; }
             auto base = read(m[0], depth + 1);
             if (base) return Expression{'^', {}, {std::move(*base), {'n', "-1", {}}}};
             return {};
@@ -667,6 +968,145 @@ struct PolynomialSyntax {
             result.children.push_back(std::move(*child));
         }
         return result;
+    }
+};
+
+// Track possible monomials before scheduling. Cancellation can only shrink these
+// supports. Worker-side checks also bound the actual intermediate coefficients.
+class PolynomialAdmission {
+    using Monomial = std::array<unsigned, 4>;
+    using Terms = std::set<Monomial>;
+    struct Shape { Terms numerator, denominator; };
+    struct OverBudget {};
+    const std::vector<std::string> &variables;
+    const Terms one{Monomial{}};
+
+    static void insert(Terms &terms, const Monomial &powers) {
+        unsigned degree = 0;
+        for (auto exponent : powers) degree += exponent;
+        if (degree > 128) throw OverBudget{};
+        terms.insert(powers);
+        if (terms.size() > 256) throw OverBudget{};
+    }
+
+    static Terms multiply(const Terms &left, const Terms &right) {
+        Terms result;
+        for (const auto &a : left) {
+            for (const auto &b : right) {
+                Monomial powers;
+                for (size_t i = 0; i < powers.size(); ++i) powers[i] = a[i] + b[i];
+                insert(result, powers);
+            }
+        }
+        return result;
+    }
+
+    void cancelMonomial(Shape &shape) const {
+        if (shape.numerator.empty()) { shape.denominator = one; return; }
+        if (shape.denominator == one) return;
+        Monomial common;
+        common.fill(128);
+        for (const auto *terms : {&shape.numerator, &shape.denominator}) {
+            for (const auto &term : *terms) {
+                for (size_t i = 0; i < common.size(); ++i) common[i] = std::min(common[i], term[i]);
+            }
+        }
+        if (common == Monomial{}) return;
+        for (auto *terms : {&shape.numerator, &shape.denominator}) {
+            Terms shifted;
+            for (auto term : *terms) {
+                for (size_t i = 0; i < term.size(); ++i) term[i] -= common[i];
+                shifted.insert(term);
+            }
+            *terms = std::move(shifted);
+        }
+    }
+
+    static const Expression *negated(const Expression &e) {
+        if (e.operation == '-') return &e.children.front();
+        if (e.operation != '*' || e.children.size() != 2) return nullptr;
+        if (e.children[0].operation == 'n' && e.children[0].atom == "-1") return &e.children[1];
+        if (e.children[1].operation == 'n' && e.children[1].atom == "-1") return &e.children[0];
+        return nullptr;
+    }
+
+    Shape read(const Expression &e) const {
+        switch (e.operation) {
+            case 'n': return {one, one};
+            case 'v': {
+                Monomial powers{};
+                powers[std::find(variables.begin(), variables.end(), e.atom) - variables.begin()] = 1;
+                return {{powers}, one};
+            }
+            default: break;
+        }
+        auto first = read(e.children.front());
+        if (e.operation == 'r') {
+            for (size_t i = 1; i < e.children.size(); ++i) read(e.children[i]);
+            return first;
+        }
+        if (e.operation == '^') {
+            const auto &exponent = e.children[1];
+            if (exponent.operation != 'n') return first;
+            const mpq_class power(exponent.atom);
+            if (power.get_den() != 1) return first;
+            if (power < -128 || power > 128) throw OverBudget{};
+            const auto signedPower = power.get_num().get_si();
+            if (signedPower < 0) first.numerator.swap(first.denominator);
+            Shape result{one, one};
+            for (auto n = std::abs(signedPower); n;) {
+                if (n & 1) {
+                    result.numerator = multiply(result.numerator, first.numerator);
+                    result.denominator = multiply(result.denominator, first.denominator);
+                }
+                n >>= 1;
+                if (n) {
+                    first.numerator = multiply(first.numerator, first.numerator);
+                    first.denominator = multiply(first.denominator, first.denominator);
+                }
+            }
+            return result;
+        }
+        std::vector<bool> cancelled(e.children.size());
+        if (e.operation == '+') {
+            for (size_t i = 0; i < e.children.size(); ++i) {
+                if (cancelled[i]) continue;
+                for (size_t j = i + 1; j < e.children.size(); ++j) {
+                    if (cancelled[j]) continue;
+                    const auto *a = negated(e.children[i]), *b = negated(e.children[j]);
+                    if ((a && *a == e.children[j]) || (b && *b == e.children[i])) {
+                        cancelled[i] = cancelled[j] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (cancelled[0]) first = {{}, one};
+        for (size_t i = 1; i < e.children.size(); ++i) {
+            auto next = read(e.children[i]);
+            if (cancelled[i]) continue;
+            if (e.operation == '/') next.numerator.swap(next.denominator);
+            if (e.operation == '+') {
+                auto extra = multiply(first.denominator, next.numerator);
+                first.numerator = multiply(first.numerator, next.denominator);
+                for (const auto &term : extra) insert(first.numerator, term);
+            } else first.numerator = multiply(first.numerator, next.numerator);
+            first.denominator = multiply(first.denominator, next.denominator);
+            cancelMonomial(first);
+        }
+        return first;
+    }
+
+public:
+    explicit PolynomialAdmission(const std::vector<std::string> &variables) : variables(variables) {}
+
+    bool accepts(const std::vector<Expression> &arguments) const {
+        try {
+            for (const auto &argument : arguments) read(argument);
+            return true;
+        } catch (const OverBudget &) {
+            return false;
+        }
     }
 };
 
@@ -737,7 +1177,7 @@ static FactorStep factorStep(FactorPiece piece) {
     const bool trial = bits > 32 && piece.batch == 0;
     const FlintInteger n(piece.n.get_mpz_t());
     FactorStep step;
-    if (trial || (bits <= 270 && piece.batch <= 1)) {
+    if (trial || (bits <= 200 && piece.batch <= 1)) {
         fmpz_factor_t factors;
         fmpz_factor_init(factors);
         bool complete = true;
@@ -793,16 +1233,16 @@ static FactorStep factorStep(FactorPiece piece) {
 }
 
 // False means no worker was available. A time slice leaves its in-flight step in the checkpoint.
-static bool factorInteger(Calculator *c, FactorWork &work, Clock::time_point deadline) {
-    while (!work.pending.empty() && running(c, deadline)) {
+static bool factorInteger(CalculatorSession &session, FactorWork &work) {
+    while (!work.pending.empty() && session.running()) {
         const auto &piece = work.pending.back();
         std::optional<FactorStep> step;
         if (mpz_sizeinbase(piece.n.get_mpz_t(), 2) <= 32) {
             step = factorStep(piece);
         } else {
-            if (!work.job) work.job = FlintJob<FactorStep>::start([piece] { return factorStep(piece); });
+            if (!work.job) work.job = FlintJob<FactorStep>::start([piece] { return factorStep(piece); }, &session);
             if (!work.job) return false;
-            step = work.job->wait(c, deadline);
+            step = work.job->wait(session, session.owner().deadline);
             if (!step) break;
             work.job.reset();
         }
@@ -833,6 +1273,174 @@ static MathStructure evaluated(const MathStructure &m, const EvaluationOptions &
 
 static bool exactInteger(const MathStructure &m) {
     return m.isInteger() && m.number().isRational();
+}
+
+static bool oversizedExact(const MathStructure &m, size_t bits) {
+    if (!m.isNumber() || !m.number().isRational() || m.isApproximate()) return false;
+    const auto &q = m.number().internalRational();
+    return mpz_sizeinbase(mpq_numref(q), 2) > bits || mpz_sizeinbase(mpq_denref(q), 2) > bits;
+}
+
+static bool simpleConstant(const MathStructure &m) {
+    if (m.isNumber() || (m.isVariable() && m.variable()->isKnown())) return true;
+    if (!m.isAddition() && !m.isMultiplication() && !m.isPower() && !m.isDivision() && !m.isNegate() && !m.isInverse())
+        return false;
+    for (size_t i = 0; i < m.size(); ++i) if (!simpleConstant(m[i])) return false;
+    return true;
+}
+
+static constexpr const char *matrixSizeLimit = "Matrix size limit is 32×32";
+static constexpr const char *matrixEntryLimit = "Exact matrix entries are limited to 512 bits";
+static constexpr const char *datasetSizeLimit = "Dataset size limit is 4,096 values";
+static constexpr const char *finiteRangeLimit = "Finite sums and products are limited to 10,000 terms";
+static thread_local const char *runtimeLimit;
+
+static bool exceedsRange(const MathStructure &from, const MathStructure &to) {
+    return exactInteger(from) && exactInteger(to) &&
+        mpz_class(integer(to.number())) - mpz_class(integer(from.number())) >= 10'000;
+}
+
+static const char *admissionLimit(const MathStructure &m, const EvaluationOptions &eo, bool inputs = true) {
+    if (m.isMatrix()) {
+        if (m.rows() > 32 || m.columns() > 32) return matrixSizeLimit;
+        for (size_t row = 0; row < m.rows(); ++row) {
+            for (size_t column = 0; column < m.columns(); ++column) {
+                const auto &entry = m[row][column];
+                if (inputs && simpleConstant(entry) && oversizedExact(evaluated(entry, eo), 512))
+                    return matrixEntryLimit;
+            }
+        }
+    } else if ((m.isVector() || m.isFunction()) && m.size() > 4096) {
+        return datasetSizeLimit;
+    }
+    if (m.isFunction()) {
+        const int id = m.function()->id();
+        const size_t dimensions = id == FUNCTION_ID_MATRIX ? 2 : id == FUNCTION_ID_IDENTITY ? 1 : 0;
+        for (size_t i = 0; i < std::min(dimensions, m.size()); ++i) {
+            if (!simpleConstant(m[i])) continue;
+            const auto n = evaluated(m[i], eo);
+            if (exactInteger(n) && n.number().isGreaterThan(32)) return matrixSizeLimit;
+        }
+        if ((id == FUNCTION_ID_SUM || id == FUNCTION_ID_PRODUCT) && m.size() >= 3 &&
+            simpleConstant(m[1]) && simpleConstant(m[2])) {
+            const auto from = evaluated(m[1], eo), to = evaluated(m[2], eo);
+            if (exceedsRange(from, to)) return finiteRangeLimit;
+        }
+    }
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (auto limit = admissionLimit(m[i], eo, inputs)) return limit;
+    }
+    return nullptr;
+}
+
+static bool exceedsVectorRange(const MathStructure &from, const MathStructure &to, const MathStructure &step) {
+    if (!from.isNumber() || !to.isNumber() || !step.isNumber() || step.isZero()) return false;
+    Number span = to.number();
+    if (!span.subtract(from.number()) || !span.divide(step.number())) return false;
+    return span.isGreaterThanOrEqualTo(4096);
+}
+
+// libqalculate has already validated function arguments at this boundary. Check
+// values computed by nested calls as well as the literal shapes checked at parse time.
+static const char *boundFunctionArguments(int id, MathStructure &args, const EvaluationOptions &eo) {
+    if (id >= FUNCTION_ID_TOTAL && id <= FUNCTION_ID_MODE) {
+        for (size_t i = 0; i < args.size(); ++i)
+            if (args[i].isVector() && args[i].size() > 4096) return datasetSizeLimit;
+        return nullptr;
+    }
+    if (id == FUNCTION_ID_SUM || id == FUNCTION_ID_PRODUCT)
+        return exceedsRange(args[1], args[2]) ? finiteRangeLimit : nullptr;
+    if (id == FUNCTION_ID_IDENTITY || id == FUNCTION_ID_MATRIX) {
+        if (args[0].number().isGreaterThan(32) || (id == FUNCTION_ID_MATRIX && args[1].number().isGreaterThan(32)))
+            return matrixSizeLimit;
+        if (id == FUNCTION_ID_MATRIX) {
+            for (size_t i = 0; i < args[2].size(); ++i) {
+                auto entry = evaluated(args[2][i], eo);
+                if (oversizedExact(entry, 512)) return matrixEntryLimit;
+                if (entry.isNumber()) {
+                    args[2][i] = entry;
+                    args[2].childUpdated(i + 1);
+                    args.childUpdated(3);
+                }
+            }
+        }
+        return nullptr;
+    }
+    if (id == FUNCTION_ID_COLON) {
+        const bool unitStep = args[2].isUndefined();
+        return exceedsVectorRange(args[0], unitStep ? args[1] : args[2], unitStep ? MathStructure(1) : args[1])
+            ? datasetSizeLimit : nullptr;
+    }
+    if (id == FUNCTION_ID_GENERATE_VECTOR) {
+        if (!args[3].isNumber()) return nullptr;
+        const auto &step = args[3].number();
+        const bool byStep = args[5].number().isPositive() ||
+            (args[5].number().isNegative() && (!step.isInteger() || step.isNegative() || step.isOne()));
+        const bool oversized = byStep ? exceedsVectorRange(args[1], args[2], args[3]) : step.isGreaterThan(4096);
+        return oversized ? datasetSizeLimit : nullptr;
+    }
+    auto &matrix = args[0];
+    if (!matrix.isMatrix()) return nullptr;
+    if (matrix.rows() > 32 || matrix.columns() > 32) return matrixSizeLimit;
+    for (size_t row = 0; row < matrix.rows(); ++row) {
+        for (size_t column = 0; column < matrix.columns(); ++column) {
+            auto entry = evaluated(matrix[row][column], eo);
+            if (oversizedExact(entry, 512)) return matrixEntryLimit;
+            if (entry.isNumber()) {
+                matrix[row][column] = entry;
+                matrix[row].childUpdated(column + 1);
+                matrix.childUpdated(row + 1);
+            }
+        }
+    }
+    args.childUpdated(1);
+    return nullptr;
+}
+
+template<class Builtin>
+class BoundedFunction final : public Builtin {
+public:
+    explicit BoundedFunction(const Builtin *source) : Builtin(source) {
+        // libqalculate 5.13's ExpressionItem::set copies the first name repeatedly.
+        this->clearNames();
+        for (size_t i = 1; i <= source->countNames(); ++i) this->addName(source->getName(i));
+    }
+    ExpressionItem *copy() const override { return new BoundedFunction(this); }
+
+    int calculate(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) override {
+        if (runtimeLimit) return 0;
+        MathStructure checked(arguments);
+        if (const char *limit = boundFunctionArguments(this->id(), checked, eo)) {
+            runtimeLimit = limit;
+            return 0;
+        }
+        return Builtin::calculate(result, checked, eo);
+    }
+
+    static void install(Calculator *c, int id) {
+        auto *original = static_cast<Builtin *>(c->getFunctionById(id));
+        auto *guarded = new BoundedFunction(original);
+        original->setActive(false);
+        c->addFunction(guarded, false, false);
+    }
+};
+
+static void installBoundedFunctions(Calculator *c) {
+    BoundedFunction<SumFunction>::install(c, FUNCTION_ID_SUM);
+    BoundedFunction<ProductFunction>::install(c, FUNCTION_ID_PRODUCT);
+    BoundedFunction<IdentityMatrixFunction>::install(c, FUNCTION_ID_IDENTITY);
+    BoundedFunction<MatrixFunction>::install(c, FUNCTION_ID_MATRIX);
+    BoundedFunction<GenerateVectorFunction>::install(c, FUNCTION_ID_GENERATE_VECTOR);
+    BoundedFunction<ColonFunction>::install(c, FUNCTION_ID_COLON);
+    BoundedFunction<TotalFunction>::install(c, FUNCTION_ID_TOTAL);
+    BoundedFunction<PercentileFunction>::install(c, FUNCTION_ID_PERCENTILE);
+    BoundedFunction<MinFunction>::install(c, FUNCTION_ID_MIN);
+    BoundedFunction<MaxFunction>::install(c, FUNCTION_ID_MAX);
+    BoundedFunction<ModeFunction>::install(c, FUNCTION_ID_MODE);
+    BoundedFunction<DeterminantFunction>::install(c, FUNCTION_ID_DETERMINANT);
+    BoundedFunction<InverseFunction>::install(c, FUNCTION_ID_INVERSE);
+    BoundedFunction<RRefFunction>::install(c, FUNCTION_ID_RREF);
+    BoundedFunction<MatrixRankFunction>::install(c, FUNCTION_ID_MATRIX_RANK);
 }
 
 static bool numericEigenvalues(const MathStructure &polynomial, const MathStructure &x, size_t degree,
@@ -945,7 +1553,8 @@ static bool repeatedEigenvalues(Calculator *c, const MathStructure &polynomial,
 }
 
 // A short budget keeps routine number-theory queries responsive on hard inputs.
-static bool divisorFunction(const MathStructure &input, int operation, MathStructure &result) {
+static bool divisorFunction(const MathStructure &input, int operation, MathStructure &result,
+                            CalculatorSession *session = nullptr) {
     if (!exactInteger(input)) return false;
     const mpz_class n = abs(mpz_class(integer(input.number())));
     if (n == 0) {
@@ -964,8 +1573,11 @@ static bool divisorFunction(const MathStructure &input, int operation, MathStruc
     if (mpz_sizeinbase(n.get_mpz_t(), 2) <= 32) {
         result.set(number(calculate()));
     } else {
-        const auto job = FlintJob<mpz_class>::start(calculate);
-        const auto value = job ? job->wait(shared(), Clock::now() + std::chrono::milliseconds(200)) : std::nullopt;
+        const auto job = FlintJob<mpz_class>::start(calculate, session, false, false);
+        if (!job && session) session->owner().status = QALC_STATUS_BUSY;
+        const auto deadline = Clock::now() + 200ms;
+        const auto value = !job ? std::nullopt : session ? job->wait(*session, std::min(deadline, session->owner().deadline))
+                                                        : job->waitInCallback(shared(), deadline);
         if (!value) return false;
         result.set(number(*value));
     }
@@ -1013,6 +1625,12 @@ public:
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
         auto a = evaluated(args[0], eo);
+        if (a.isMatrix()) {
+            if (const char *limit = admissionLimit(a, eo)) {
+                runtimeLimit = limit;
+                return 0;
+            }
+        }
         if (operation == eigenvalues && (a.isNumber() || (a.isVector() && a.size() == 1 && a[0].isNumber()))) {
             result = a;
             return 1;
@@ -1177,56 +1795,105 @@ public:
 
 static void registerMathFunctions(Calculator *c) { MathCommand::install(c); }
 
-static bool modular(Calculator *c, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result) {
+static bool modular(CalculatorSession &session, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result) {
     const bool remainder = isCall(call, FUNCTION_ID_REM);
     if ((!isCall(call, FUNCTION_ID_MOD) && !remainder) || call.size() != 2) return false;
     const auto &left = call[0];
     const bool fib = left.isFunction() && left.function()->referenceName() == "fibonacci" && left.size() == 1;
     const bool choose = isCall(left, FUNCTION_ID_BINOMIAL) && left.size() == 2;
     if (!fib && !choose) return false;
-    const MathStructure m = evaluated(call[1], eo);
-    const MathStructure n = evaluated(left[0], eo);
-    if (!m.isInteger() || !m.number().isRational() || m.isZero() ||
-        !n.isInteger() || !n.number().isRational() || !n.number().isNonNegative()) return false;
-    const mpz_class modulus(integer(m.number()));
-    const mpz_class index(integer(n.number()));
-    if (fib) {
-        if (index > 0 && mpz_sizeinbase(index.get_mpz_t(), 2) > 4096) return false;
-        // Fast doubling computes F(2k) and F(2k+1) from F(k) and F(k+1).
-        mpz_class a = 0, b = 1;
-        for (size_t bit = mpz_sizeinbase(index.get_mpz_t(), 2); bit-- > 0 && !c->aborted();) {
-            const mpz_class even = (a * (2 * b - a)) % modulus;
-            const mpz_class odd = (a * a + b * b) % modulus;
-            if (mpz_tstbit(index.get_mpz_t(), bit)) { a = odd; b = (even + odd) % modulus; }
-            else { a = even; b = odd; }
-        }
-        Number value = number(a);
-        if (remainder) { if (value.isNegative()) value.add(number(abs(modulus))); }
-        else value.mod(m.number());
-        result.set(value);
-        return true;
+    const MathStructure m = evaluated(call[1], eo), n = evaluated(left[0], eo);
+    if (!exactInteger(m) || m.isZero() || !exactInteger(n) || !n.number().isNonNegative()) return false;
+    const mpz_class modulus(integer(m.number())), index(integer(n.number()));
+    auto &request = session.owner();
+    const auto deadline = request.deadline;
+    const auto capped = [](const mpz_class &value) { return mpz_sizeinbase(value.get_mpz_t(), 2) <= 4096; };
+    if (!capped(modulus) || !capped(index)) {
+        request.status = QALC_STATUS_SIZE_LIMIT;
+        return false;
     }
-    if (modulus <= 1 || !prime(modulus.get_mpz_t())) return false;
-    const MathStructure k = evaluated(left[1], eo);
-    if (!k.isInteger() || !k.number().isRational() || !k.number().isNonNegative()) return false;
-    mpz_class top = index, bottom(integer(k.number())), coefficient = 1;
-    // Lucas reduces a large combination to products of its base-p digits.
-    while (bottom > 0 && !c->aborted()) {
-        const mpz_class a = top % modulus, b = bottom % modulus;
-        if (b > a) { coefficient = 0; break; }
-        const mpz_class remaining = a - b;
-        const mpz_class count = std::min(b, remaining);
-        mpz_class numerator = 1, denominator = 1;
-        for (mpz_class i = 1; i <= count && !c->aborted(); ++i) {
-            numerator = (numerator * (a - count + i)) % modulus;
-            denominator = (denominator * i) % modulus;
+
+    mpz_class lower;
+    if (choose) {
+        if (modulus <= 1) return false;
+        const auto k = evaluated(left[1], eo);
+        if (!exactInteger(k) || !k.number().isNonNegative()) return false;
+        lower = mpz_class(integer(k.number()));
+        if (!capped(lower)) {
+            request.status = QALC_STATUS_SIZE_LIMIT;
+            return false;
         }
-        if (!mpz_invert(denominator.get_mpz_t(), denominator.get_mpz_t(), modulus.get_mpz_t())) return false;
-        coefficient = (coefficient * numerator * denominator) % modulus;
-        top /= modulus;
-        bottom /= modulus;
     }
-    result.set(number(coefficient));
+    const auto stopped = std::make_shared<std::atomic<bool>>(false);
+    struct ModularResult {
+        mpz_class number = 0;
+        bool fallback = false, limited = false;
+    };
+    auto compute = [=]() -> ModularResult {
+        auto running = [&] { return !*stopped && Clock::now() < deadline; };
+        if (fib) {
+            mpz_class a = 0, b = 1;
+            for (size_t bit = mpz_sizeinbase(index.get_mpz_t(), 2); bit-- > 0 && running();) {
+                const mpz_class even = (a * (2 * b - a)) % modulus;
+                const mpz_class odd = (a * a + b * b) % modulus;
+                if (mpz_tstbit(index.get_mpz_t(), bit)) { a = odd; b = (even + odd) % modulus; }
+                else { a = even; b = odd; }
+            }
+            return {a};
+        }
+        if (!prime(modulus.get_mpz_t())) {
+            if (lower > index) return {0};
+            const mpz_class complement = index - lower, terms = std::min(lower, complement);
+            if (terms > 16'000'000 / mpz_sizeinbase(index.get_mpz_t(), 2)) return {{}, false, true};
+            mpz_class coefficient;
+            mpz_bin_ui(coefficient.get_mpz_t(), index.get_mpz_t(), terms.get_ui());
+            return {coefficient % modulus};
+        }
+        mpz_class top = index, bottom = lower, coefficient = 1;
+        unsigned budget = 1'000'000;
+        while (bottom > 0 && running()) {
+            const mpz_class a = top % modulus, b = bottom % modulus;
+            if (b > a) return {0};
+            const mpz_class remaining = a - b;
+            const mpz_class count = std::min(b, remaining);
+            if (count > budget) return {{}, false, true};
+            const auto iterations = count.get_ui();
+            budget -= iterations;
+            mpz_class numerator = 1, denominator = 1;
+            for (unsigned long i = 1; i <= iterations; ++i) {
+                if (i % 256 == 0 && !running()) break;
+                numerator = (numerator * (a - count + i)) % modulus;
+                denominator = (denominator * i) % modulus;
+            }
+            if (!mpz_invert(denominator.get_mpz_t(), denominator.get_mpz_t(), modulus.get_mpz_t())) return {{}, true};
+            coefficient = (coefficient * numerator * denominator) % modulus;
+            top /= modulus;
+            bottom /= modulus;
+        }
+        return {coefficient};
+    };
+    std::optional<ModularResult> answer;
+    const auto modulusBits = mpz_sizeinbase(modulus.get_mpz_t(), 2);
+    if (modulusBits <= 64 && (fib && mpz_sizeinbase(index.get_mpz_t(), 2) <= 64 || choose && lower <= 128)) {
+        answer = compute();
+    } else {
+        const auto job = FlintJob<ModularResult>::start(compute, &session, true);
+        if (!job) {
+            request.status = QALC_STATUS_BUSY;
+            return false;
+        }
+        answer = job->wait(session, deadline, true);
+        *stopped = true;
+    }
+    if (!answer || answer->fallback) return false;
+    if (answer->limited) {
+        request.status = QALC_STATUS_SIZE_LIMIT;
+        return false;
+    }
+    Number value = number(answer->number);
+    if (remainder) { if (value.isNegative()) value.add(number(abs(modulus))); }
+    else value.mod(m.number());
+    result.set(value);
     return true;
 }
 
@@ -1798,7 +2465,8 @@ static MathStructure integrationVariable(Calculator *c, const MathStructure &cal
     return MathStructure(c->getActiveVariable("x"));
 }
 
-static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result, double &error) {
+static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo,
+                            MathStructure &result, double &error, Clock::time_point deadline) {
     if (call.size() < 3) return false;
     const auto a = evaluated(call[1], eo), b = evaluated(call[2], eo);
     if (!a.isNumber() || !b.isNumber() || a.number().hasImaginaryPart() || b.number().hasImaginaryPart()) return false;
@@ -1840,7 +2508,6 @@ static bool numericIntegral(Calculator *c, const MathStructure &call, const Eval
             + 0.2369268850561891 * (f(m - 0.9061798459386640 * r) + f(m + 0.9061798459386640 * r)));
     };
     unsigned panels = 0;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     std::function<double(double, double, double, double, int)> integrate;
     integrate = [&](double left, double right, double coarse, double tolerance, int depth) {
         if (c->aborted() || std::chrono::steady_clock::now() >= deadline ||
@@ -2187,11 +2854,13 @@ static bool containsUnitQuantity(const MathStructure &term) {
     return false;
 }
 
-static char *evaluate(Calculator *c, QalcRequest &request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
+static char *evaluate(Calculator *c, CalculatorSession &session, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous, EvaluationEvidence *evidence) {
+    auto &request = session.owner();
     auto fail = [&](const std::string &reason, QalcStatusCode status = QALC_STATUS_ERROR,
                     const char *coverage = nullptr) -> char * {
+        request.status = status;
         if (evidence) {
             evidence->status = status;
             evidence->coverage = coverage;
@@ -2257,6 +2926,15 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             start = end + 1;
         } while (start < from.size());
     } else c->parse(&parsed, from, eo.parse_options);
+    const char *limit = admissionLimit(parsed, eo);
+    for (const auto &[name, bound] : request.bindings) {
+        if (limit) break;
+        limit = admissionLimit(bound->exact, eo);
+    }
+    if (limit) {
+        c->endTemporaryStopMessages(false);
+        return fail(limit, QALC_STATUS_SIZE_LIMIT);
+    }
     if (!request.percent_start.empty() && evaluated(c->parse(request.percent_start, eo.parse_options), eo).isZero()) {
         c->endTemporaryStopMessages(false);
         return fail("Percent change needs a nonzero starting value");
@@ -2304,7 +2982,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 symbols.units_enabled = false;
                 parsed = c->parse(from, symbols);
             }
-            PolynomialSyntax syntax{c, request};
+            PolynomialSyntax syntax{c, request, eo};
             std::vector<Expression> arguments;
             bool valid = true;
             if (command != PolynomialForm::automatic) {
@@ -2327,12 +3005,12 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             if (syntax.tooLarge && (requested || explicitCommand || parsed.containsUnknowns()) &&
                 !parsed.containsType(STRUCT_FUNCTION) && !hasUnit(parsed)) {
                 c->endTemporaryStopMessages(false);
-                return fail("Polynomial exceeds the exact algebra size limit");
+                return fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT);
             }
             if (!valid && (requested || explicitCommand || (gcd && parsed.containsUnknowns()))) {
                 c->endTemporaryStopMessages(false);
-                return fail(syntax.tooLarge ? "Polynomial exceeds the exact algebra size limit" :
-                            "Use polynomials with rational coefficients");
+                return syntax.tooLarge ? fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT)
+                                       : fail("Use polynomials with rational coefficients");
             }
             if (valid && (requested || explicitCommand || !syntax.variables.empty())) {
                 auto mode = command;
@@ -2346,17 +3024,21 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 if (!work || work->arguments != arguments || work->form != mode ||
                     work->preferred != preferred || work->collectConditions != collectConditions) {
                     std::vector<std::string> variables(syntax.variables.begin(), syntax.variables.end());
+                    if (!PolynomialAdmission(variables).accepts(arguments)) {
+                        c->endTemporaryStopMessages(false);
+                        return fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT);
+                    }
                     auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode, preferred, collectConditions] {
                         return polynomial::evaluate(arguments, variables, mode, preferred, collectConditions);
-                    });
+                    }, &session, true);
                     if (!job) {
                         c->endTemporaryStopMessages(false);
-                        return fail("Number theory workers are busy", QALC_STATUS_BUSY);
+                        return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
                     }
                     work = std::make_shared<PolynomialWork>(PolynomialWork{
                         std::move(arguments), mode, preferred, collectConditions, std::move(job)});
                 }
-                const auto answer = work->job->wait(c, request.deadline);
+                const auto answer = work->job->wait(session, request.deadline, true);
                 if (!answer) {
                     c->endTemporaryStopMessages(false);
                     if (value) *value = new QalcValue{parsed, nullptr, work};
@@ -2365,7 +3047,9 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 }
                 if (!answer->error.empty()) {
                     c->endTemporaryStopMessages(false);
-                    return fail(answer->error, answer->error == "Division by zero" ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR);
+                    const auto status = answer->error == "Division by zero" ? QALC_STATUS_UNDEFINED :
+                        answer->error == "Polynomial exceeds the exact algebra size limit" ? QALC_STATUS_SIZE_LIMIT : QALC_STATUS_ERROR;
+                    return fail(answer->error, status);
                 }
                 const bool accept = !trySymbolForm || answer->form == preferred;
                 if (evidence && accept && (!answer->display.empty() || !answer->rootVariable.empty())) {
@@ -2516,7 +3200,14 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
     }
     const bool zero_modulus = (isCall(prepared, FUNCTION_ID_MOD) || isCall(prepared, FUNCTION_ID_REM)) &&
         prepared.size() == 2 && evaluated(prepared[1], eo).isZero();
-    const bool kept_modular = !undefined && units.empty() && modular(c, prepared, eo, result);
+    const bool kept_modular = !undefined && units.empty() && modular(session, prepared, eo, result);
+    if (!session.running() || request.status == QALC_STATUS_BUSY || request.status == QALC_STATUS_SIZE_LIMIT) {
+        c->endTemporaryStopMessages(false);
+        if (!session.running()) return nullptr;
+        return request.status == QALC_STATUS_BUSY
+            ? fail("Busy with an earlier calculation", QALC_STATUS_BUSY)
+            : fail("Modular calculation exceeds the size limit", QALC_STATUS_SIZE_LIMIT);
+    }
     const auto fib_function = c->getActiveFunction("fibonacci");
     bool oversized_fib = false;
     if (!zero_modulus && !kept_modular && prepared.containsFunction(fib_function))
@@ -2526,15 +3217,19 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         if (n.isInteger() && n.number().isRational()) {
             boolean = true;
             const mpz_class value(integer(n.number()));
+            if (value > 0 && mpz_sizeinbase(value.get_mpz_t(), 2) > 1024) {
+                c->endTemporaryStopMessages(false);
+                return fail("Primality proof is limited to 1,024 bits", QALC_STATUS_SIZE_LIMIT);
+            }
             if (mpz_sizeinbase(value.get_mpz_t(), 2) <= 64 || value < 2) {
                 result.set(flintPrime(value.get_mpz_t()) ? 1 : 0);
             } else {
-                const auto job = FlintJob<bool>::start([value] { return flintPrime(value.get_mpz_t()); });
+                const auto job = FlintJob<bool>::start([value] { return flintPrime(value.get_mpz_t()); }, &session, true);
                 if (!job) {
                     c->endTemporaryStopMessages(false);
-                    return fail("Number theory workers are busy", QALC_STATUS_BUSY);
+                    return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
                 }
-                const auto is_prime = job->wait(c, request.deadline);
+                const auto is_prime = job->wait(session, request.deadline, true);
                 if (!is_prime) {
                     c->endTemporaryStopMessages(false);
                     return nullptr;
@@ -2557,10 +3252,17 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
         eo.auto_post_conversion = POST_CONVERSION_NONE;
         eo.sync_nonlinear_unit_relations = false;
     }
-    const bool totient = isCall(parsed, FUNCTION_ID_TOTIENT) && parsed.size() == 1;
-    if (totient) {
+    const std::string divisor = !parsed.isFunction() || parsed.size() != 1 ? "" :
+        isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" : parsed.function()->referenceName();
+    if (divisor == "phi" || divisor == "dsum" || divisor == "dcount") {
         const auto argument = evaluated(prepared[0], eo);
-        if (!divisorFunction(argument, 2, result)) return fail(divisorError(argument, "phi"));
+        const int operation = divisor == "phi" ? 2 : divisor == "dsum" ? 1 : 0;
+        if (!divisorFunction(argument, operation, result, &session)) {
+            if (!session.running()) return nullptr;
+            if (request.status == QALC_STATUS_BUSY)
+                return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
+            return fail(divisorError(argument, operation == 2 ? "phi" : operation == 1 ? "σ" : "d"));
+        }
     } else if (integral_context.active) {
         auto remaining = [&] {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2598,6 +3300,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             po.prefix = c->getDecimalNullPrefix();
     }
     if (c->aborted()) return nullptr;
+    if (const char *limit = admissionLimit(result, eo, false)) return fail(limit, QALC_STATUS_SIZE_LIMIT);
     std::optional<MathStructure> beforeApproximation;
     if (angleDerivative && result.containsUnknowns()) {
         if (result.isApproximate() || result.containsFunction(c->getFunctionById(FUNCTION_ID_DIFFERENTIATE))) {
@@ -2849,10 +3552,15 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             }
         }
         double error = 0;
+        auto integrate = [&](MathStructure &target) {
+            return session.within(500ms, [&](auto deadline) {
+                return numericIntegral(c, parsed, eo, target, error, deadline);
+            });
+        };
         const bool unfinished = result.contains(variable) || result.containsFunction(c->getFunctionById(FUNCTION_ID_INTEGRATE)) ||
             result.isUndefined();
         if (unfinished) {
-            if (!numericIntegral(c, parsed, eo, result, error)) {
+            if (!integrate(result)) {
                 c->endTemporaryStopMessages(false);
                 if (c->aborted()) return nullptr;
                 return fail("Couldn't calculate this integral");
@@ -2863,7 +3571,7 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
             auto numeric = eo;
             numeric.approximation = APPROXIMATION_APPROXIMATE;
             auto approximation = evaluated(result, numeric);
-            if (approximation.isNumber() || numericIntegral(c, parsed, eo, approximation, error)) {
+            if (approximation.isNumber() || integrate(approximation)) {
                 if (form == 1) result = approximation;
                 else {
                     auto decimal = po;
@@ -2950,8 +3658,16 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
                 const mpz_class original(integer(result.number()));
                 auto work = previous && previous->factors && previous->exact.equals(exact)
                     ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
-                if (work->pending.empty()) work->pending.push_back({abs(original)});
-                if (!factorInteger(c, *work, request.deadline)) return fail("Number theory workers are busy", QALC_STATUS_BUSY);
+                if (work->pending.empty()) {
+                    mpz_class odd = abs(original);
+                    const auto twos = mpz_scan1(odd.get_mpz_t(), 0);
+                    mpz_fdiv_q_2exp(odd.get_mpz_t(), odd.get_mpz_t(), twos);
+                    if (mpz_sizeinbase(odd.get_mpz_t(), 2) > 1024)
+                        return fail("Factoring is limited to a 1,024-bit odd cofactor", QALC_STATUS_SIZE_LIMIT);
+                    if (twos) work->found[mpz_class(2)] = twos;
+                    if (odd > 1) work->pending.push_back({std::move(odd)});
+                }
+                if (!factorInteger(session, *work)) return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
                 if (!work->pending.empty()) {
                     mpz_class rest = 1;
                     for (const auto &piece : work->pending) {
@@ -3332,35 +4048,42 @@ static char *evaluate(Calculator *c, QalcRequest &request, const char *expressio
 static char *runEvaluation(QalcRequest *request, const char *expression, int form, int max_decimals,
                            int *flags, int *decimal_digits, char **tree, char **message, char **note, QalcValue **value,
                            EvaluationEvidence *evidence) {
+    request->status = QALC_STATUS_OK;
+    if (qalc_request_cancelled(request)) {
+        request->status = QALC_STATUS_STOPPED;
+        return nullptr;
+    }
+    request->deadline = Clock::now() + 30s;
     Calculator *c = shared();
+    runtimeLimit = nullptr;
+    char *answer;
     {
-        std::lock_guard lock(request->mutex);
-        if (request->cancelled) return nullptr;
-        request->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        c->startControl(30000);
-        request->active = c;
+        CalculatorSession session(c, *request);
+        bool approximate_binding = request->formatted && request->formatted->exact.isApproximate();
+        for (const auto &[name, bound] : request->bindings) approximate_binding |= bound->exact.isApproximate();
+        if ((form & 15) == 1) c->setPrecision(std::max(c->getPrecision(), max_decimals + 12));
+        answer = evaluate(c, session, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value,
+                          approximate_binding, request->previous, evidence);
     }
-    std::vector<Variable *> temporary;
-    bool approximate_binding = request->formatted && request->formatted->exact.isApproximate();
-    for (const auto &[name, bound] : request->bindings) {
-        temporary.push_back(c->addVariable(new KnownVariable("", name, bound->exact), false));
-        approximate_binding |= bound->exact.isApproximate();
-    }
-    const int precision = c->getPrecision();
-    if ((form & 15) == 1) c->setPrecision(std::max(precision, max_decimals + 12));
-    char *answer = evaluate(c, *request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value,
-                            approximate_binding, request->previous, evidence);
-    if (c->getPrecision() != precision) c->setPrecision(precision);
-    for (Variable *variable : temporary) {
-        if (variable) variable->destroy();
-    }
-    {
-        std::lock_guard lock(request->mutex);
-        if (evidence) evidence->aborted = c->aborted();
-        request->active = nullptr;
-        c->stopControl();
-        // An interrupted library operation may leave a temporary message scope open.
-        while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
+    const bool discarded = request->status == QALC_STATUS_STOPPED ||
+        (request->status == QALC_STATUS_TIMEOUT && !(*flags & 256));
+    if (discarded || runtimeLimit) {
+        free(answer);
+        answer = nullptr;
+        for (char **field : {tree, message, note}) {
+            if (field) { free(*field); *field = nullptr; }
+        }
+        if (value) { qalc_value_destroy(*value); *value = nullptr; }
+        if (discarded) *flags = 8;
+        else {
+            *flags = 4;
+            request->status = QALC_STATUS_SIZE_LIMIT;
+            if (evidence) {
+                *evidence = {};
+                evidence->status = request->status;
+            }
+            if (message) *message = strdup(runtimeLimit);
+        }
     }
     return answer;
 }
@@ -3400,6 +4123,7 @@ char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_
         answer = runEvaluation(request, expression, form, max_decimals, flags, decimal_digits, tree, message, note, value, nullptr);
     })) {
         *flags = 4;
+        request->status = QALC_STATUS_ERROR;
         if (message) *message = strdup("Couldn't start the calculator");
     }
     return answer;
@@ -3470,9 +4194,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     QalcValue *value = nullptr;
     result->text = runEvaluation(request, expression, form, places, &flags, &digits, &result->tree_json,
                                  &result->message, &note, &value, &evidence);
-    const bool cancelled = qalc_request_cancelled(request);
-    result->status_code = cancelled ? QALC_STATUS_STOPPED
-        : (evidence.aborted || (flags & 8)) ? QALC_STATUS_TIMEOUT
+    result->status_code = request->status == QALC_STATUS_STOPPED || request->status == QALC_STATUS_TIMEOUT
+        ? request->status : (flags & 8) ? QALC_STATUS_TIMEOUT
         : evidence.status != QALC_STATUS_OK ? evidence.status
         : (flags & 4) && !evidence.coverage ? QALC_STATUS_ERROR : QALC_STATUS_OK;
     if (flags & 256) result->checkpoint = value;

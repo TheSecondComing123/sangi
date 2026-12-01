@@ -29,7 +29,7 @@ struct BarView: View {
                         } else if isLong && !shown.answer.isEmpty { longRow(shown) }
                         if let status = shown.status {
                             let hidden = model.held != nil || model.status == nil
-                            statusLine(status, fix: shown.fix, canContinue: shown.canContinue, modulus: shown.modulus)
+                            statusLine(status, fix: shown.fix, recoveryAction: shown.recoveryAction, modulus: shown.modulus)
                                 .opacity(hidden ? 0 : 1)
                                 .disabled(hidden)
                                 .allowsHitTesting(!hidden)
@@ -69,7 +69,9 @@ struct BarView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.status) {
             if let status = model.status {
-                AccessibilityNotification.Announcement(String(statusText(status).characters)).post()
+                let text = String(statusText(status).characters)
+                let announcement = model.statusAction.map { text + ", " + ($0 == "Stop ⌘." ? "Stop, Command period" : $0 + ", Command Return") }
+                AccessibilityNotification.Announcement(announcement ?? text).post()
             }
         }
         .onChange(of: hint) {
@@ -673,13 +675,14 @@ struct BarView: View {
     }
 
     /// Errors, warnings and slow work, inline: the gutter glyph on the 18 pt line, the words on the 52 pt line.
-    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, canContinue: Bool = false, modulus: String? = nil) -> some View {
+    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, recoveryAction: String? = nil, modulus: String? = nil) -> some View {
         HStack(spacing: Theme.rowGap) {
             Group {
                 switch status {
                 case .error: Glyph.error.stroke(Theme.red, style: Glyph.stroke(1.4))
                 case .warning: Glyph.warning.stroke(Theme.warn, style: Glyph.stroke(1.4))
-                case .working: Enso()
+                case .info: Color.clear
+                case .working, .workingForm: Enso()
                 case .stopped: Glyph.stopped.stroke(Theme.ink3, style: Glyph.stroke(1.4))
                 }
             }
@@ -721,12 +724,12 @@ struct BarView: View {
                 .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
                 .accessibilityLabel("\(fix.label) \(fix.spokenExample)")
                 .accessibilityHint("Command Return")
-            } else if status == .working || canContinue {
-                let continuing = status != .working && canContinue
-                let label = continuing ? "Keep going" : "Stop"
+            } else if let label = status.isWorking ? "Stop" : recoveryAction {
+                let continuing = !status.isWorking
                 let key = continuing ? "⌘↩" : "⌘."
                 Button {
                     if continuing { model.applyFix() } else { _ = model.stop() }
+                    focused = true
                 } label: {
                     HStack(spacing: 6) {
                         Text(label).font(.system(size: buttonSize)).foregroundStyle(Theme.ink2)
@@ -739,7 +742,7 @@ struct BarView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, -8)
                 .help("\(label) (\(key))")
-                .accessibilityLabel(continuing ? "Keep going" : "Stop calculation")
+                .accessibilityLabel(continuing ? label : "Stop calculation")
                 .accessibilityHint(continuing ? "Command Return" : "Command period")
             }
         }
@@ -796,7 +799,7 @@ struct BarView: View {
                     Button { model.select(form) } label: {
                         Text(form == .base ? shown.baseTitle ?? form.title : form.title)
                             .font(.system(size: formSize, weight: on ? .medium : .regular))
-                            .foregroundStyle(on ? Theme.ink : Theme.ink3)
+                            .foregroundStyle(on ? Theme.ink : form == model.pendingForm ? Theme.accent : Theme.ink3)
                             .padding(.vertical, 4)
                             .padding(.horizontal, scale == 1 ? 10 : 6)
                             .background {
@@ -808,6 +811,7 @@ struct BarView: View {
                     .disabled(model.held != nil)
                     .accessibilityHidden(model.held != nil)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityValue(form == model.pendingForm ? "Pending" : "")
                     .id(form)
                 }
             }
@@ -821,7 +825,9 @@ struct BarView: View {
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal) { segments.fixedSize(horizontal: true, vertical: false) }
                         .scrollIndicators(.never)
-                        .onChange(of: shown.form, initial: true) { scroll.scrollTo(shown.form) }
+                        .onChange(of: model.pendingForm ?? shown.form, initial: true) {
+                            scroll.scrollTo(model.pendingForm ?? shown.form)
+                        }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -990,8 +996,9 @@ private struct Enso: View {
 extension Status {
     var text: AttributedString {
         switch self {
-        case .error(let s), .warning(let s): s
+        case .error(let s), .warning(let s), .info(let s): s
         case .working: AttributedString("Calculating…")
+        case .workingForm(let label): AttributedString("Computing \(label)…")
         case .stopped(let s): AttributedString(s)
         }
     }
@@ -1000,7 +1007,8 @@ extension Status {
         switch self {
         case .error: Theme.redText
         case .warning: Theme.warn
-        case .working, .stopped: Theme.ink3
+        case .info: Theme.ink2
+        case .working, .workingForm, .stopped: Theme.ink3
         }
     }
 }

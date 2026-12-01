@@ -289,7 +289,7 @@ struct Resolver: Sendable {
                       !source.isPolynomial, ![.base, .latex, .code].contains(form), !form.isAlgebra || form == .factored {
                 let formatted = await engine.format(request, value: value, math: resolution.input.math)
                 let status = Self.status(for: formatted)
-                if status.request != .completed {
+                if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT {
                     next.status = status
                     next.checkpoint = formatted.checkpoint
                     next.selectedBy = .fallback
@@ -355,9 +355,12 @@ struct Resolver: Sendable {
         case QALC_STATUS_STOPPED:
             return ResultStatus(request: .cancelled, info: StatusInfo(code: "cancelled", message: "Stopped"))
         case QALC_STATUS_TIMEOUT:
-            return ResultStatus(request: .timedOut, info: StatusInfo(code: "timed-out", message: "Stopped after 30 s"))
+            return ResultStatus(request: .timedOut, info: StatusInfo(code: "timed-out", message: "Stopped after 30 s",
+                                                                   action: answer.checkpoint == nil ? "Retry" : "Keep going"))
         case QALC_STATUS_BUSY:
-            return ResultStatus(request: .busy, info: StatusInfo(code: "busy", message: message ?? "Number theory workers are busy"))
+            return ResultStatus(request: .busy, info: StatusInfo(code: "busy", message: "Busy with an earlier calculation"))
+        case QALC_STATUS_SIZE_LIMIT:
+            return ResultStatus(validity: .invalidInput, info: StatusInfo(code: "size-limit", message: message ?? "Size limit exceeded"))
         case QALC_STATUS_UNDEFINED:
             return ResultStatus(validity: .undefined, info: StatusInfo(code: "undefined", message: message ?? "Undefined"))
         case QALC_STATUS_SEARCH_MISS:
@@ -406,12 +409,13 @@ struct Resolver: Sendable {
     }
 
     static func availableCode(for answer: Answer, language: CodeLanguage) -> String? {
-        answer.isQuantity || answer.isSolve || (answer.isInteger && answer.typed != .code)
-            ? nil : answer.tree?.code(language)
+        answer.codeViews[language]
     }
 
     /// Keep the existing forms and order until the forms row migrates to the typed resolver.
     static func offers(for exact: Answer, code: String?) -> [AnswerForm] {
+        let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
+        defer { Engine.signposts.endInterval("Form eligibility", interval) }
         if case .plot = exact.tree { return [] }
         if exact.isPolynomial {
             if case .text? = exact.tree { return [.exact] }

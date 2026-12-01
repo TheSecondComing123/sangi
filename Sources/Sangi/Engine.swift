@@ -1,5 +1,6 @@
 import CQalc
 import Foundation
+import OSLog
 
 struct Answer: Sendable {
     var text: String
@@ -34,10 +35,42 @@ struct Answer: Sendable {
     var formConflict: [FormID] = []
     var checkpoint: EngineValue?
     var intent: LineIntent = .evaluate
+    var codeViews: [CodeLanguage: String] = [:]
+    var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
 
     @MainActor var spoken: String {
         if case .solutions = tree { return tree?.spoken ?? text }
         return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
+    }
+}
+
+/// A process-local barrier used by offscreen scenarios, tests and the performance harness.
+final class FlintHold: @unchecked Sendable {
+    let handle: OpaquePointer
+    init(_ slots: Int32) { handle = qalc_flint_hold_create(slots)! }
+    deinit {
+        release()
+        qalc_flint_hold_destroy(handle)
+    }
+
+    func release() { qalc_flint_hold_release(handle) }
+
+    func seedBothSlots() -> [Task<Answer, Never>] {
+        (0..<2).map { _ in
+            Task { await Engine().evaluate("expand((x+1)^8)", preview: true, hold: self) }
+        }
+    }
+
+    #if DEBUG
+    func expire() { qalc_flint_hold_expire(handle) }
+    #endif
+
+    func reached(finished: Bool = false) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: qalc_flint_hold_wait(self.handle, finished ? 1 : 0) != 0)
+            }
+        }
     }
 }
 
@@ -87,13 +120,19 @@ final class EngineValue: @unchecked Sendable {
     }
     deinit {
         let address = UInt(bitPattern: handle)
-        Engine.queue.async { qalc_value_destroy(OpaquePointer(bitPattern: address)) }
+        Engine.queue.async {
+            qalc_calculator_enter(1)
+            defer { qalc_calculator_leave() }
+            qalc_value_destroy(OpaquePointer(bitPattern: address))
+        }
     }
 }
 
-/// libqalculate is not thread-safe, so every evaluation runs on one serial queue, off the main thread.
+/// Calculator access is serialized by CQalc. Only waits on detached native jobs release its lane.
 final class Engine: Sendable {
-    fileprivate static let queue = DispatchQueue(label: "sangi.engine", qos: .userInitiated)   // one for every Engine: they share one Calculator
+    fileprivate static let queue = DispatchQueue(label: "sangi.engine", qos: .userInitiated, attributes: .concurrent)
+
+    static let signposts = OSSignposter(subsystem: "Sangi", category: "Evaluation")
 
     enum NativeOperation: Sendable { case evaluate, format }
 
@@ -107,10 +146,11 @@ final class Engine: Sendable {
     func evaluate(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
                   bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
-                  formatting: EngineValue? = nil, math: MathOptions = MathOptions()) async -> Answer {
+                  formatting: EngineValue? = nil, math: MathOptions = MathOptions(), preview: Bool = false,
+                  hold: FlintHold? = nil) async -> Answer {
         await run(expression, form: form, unitPreview: unitPreview, bindings: bindings, captureValue: captureValue,
                   previewAssignment: previewAssignment, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
-                  formatting: formatting, math: math)
+                  formatting: formatting, math: math, preview: preview, hold: hold)
     }
 
     func evaluate(_ input: EvaluationInput) async -> Resolution {
@@ -129,18 +169,31 @@ final class Engine: Sendable {
                      bindings: [String: EngineValue] = [:], captureValue: Bool = false, previewAssignment: Bool = false,
                      diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                      formatting: EngineValue? = nil, math: MathOptions, typed: EvaluationInput? = nil,
-                     formatRequest: FormRequest? = nil) async -> Answer {
+                     formatRequest: FormRequest? = nil, preview: Bool = false, hold: FlintHold? = nil) async -> Answer {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
+        guard expression.utf8.count <= EvaluationInput.maxBytes else {
+            return Answer(text: "", isError: true, message: "Input is too large", nativeStatus: QALC_STATUS_SIZE_LIMIT)
+        }
         let request = Request()
+        let isPreview = preview || unitPreview || formatRequest != nil
+        qalc_request_preview(request.handle, isPreview ? 1 : 0)
+        if let hold { qalc_request_hold(request.handle, hold.handle) }
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                let waiting = Self.signposts.beginInterval("Calculator queue", id: Self.signposts.makeSignpostID())
                 Self.queue.async {
-                    guard qalc_request_cancelled(request.handle) == 0 else {
+                    guard qalc_request_enter(request.handle) != 0 else {
+                        Self.signposts.endInterval("Calculator queue", waiting)
                         continuation.resume(returning: Answer(text: "", stopped: true))
                         return
                     }
-                    guard expression.utf8.count <= EvaluationInput.maxBytes else {
-                        continuation.resume(returning: Answer(text: "", isError: true, message: "Input is too large"))
+                    var onLane = true
+                    defer { if onLane { qalc_calculator_leave() } }
+                    Self.signposts.endInterval("Calculator queue", waiting)
+                    let executing = Self.signposts.beginInterval("Evaluation", id: Self.signposts.makeSignpostID())
+                    defer { Self.signposts.endInterval("Evaluation", executing) }
+                    guard qalc_request_cancelled(request.handle) == 0 else {
+                        continuation.resume(returning: Answer(text: "", stopped: true))
                         return
                     }
                     if typed != nil, expression.utf8.contains(0) || expression.allSatisfy(\.isWhitespace) {
@@ -275,10 +328,13 @@ final class Engine: Sendable {
                             result.text = nil
                             return text
                         }
-                        return withUnsafeMutablePointer(to: &value) {
+                        self.observeNative?(formatting == nil ? .evaluate : .format)
+                        let text = withUnsafeMutablePointer(to: &value) {
                             qalc_eval(request.handle, boundSource, Int32(options), Int32(clamping: math.decimalPlaces),
                                       &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
+                        nativeStatus = qalc_request_status(request.handle)
+                        return text
                     }
                     defer { free(text); free(tree); free(message); free(note) }
                     let engineMessage: String? = message.map { raw -> String in
@@ -306,7 +362,8 @@ final class Engine: Sendable {
                     } else {
                         flagsDecoded = LegacyFlags.decode(flags)
                     }
-                    let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR
+                    let stopped = flagsDecoded.stopped || nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT
+                    let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR || nativeStatus == QALC_STATUS_SIZE_LIMIT
                     var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
                     if engineMessage == "XOR needs whole numbers", math.caretIsXOR {
                         let cuts = Reading.conversions(in: source)
@@ -337,6 +394,9 @@ final class Engine: Sendable {
                             }
                         }
                     }
+                    // The remaining work uses owned strings and immutable Swift trees.
+                    qalc_calculator_leave()
+                    onLane = false
                     let diagnostic = issue?.message ?? engineMessage
                     if !symbols.isEmpty, let conditions = metadata?.conditions, !conditions.isEmpty {
                         metadata?.conditions = conditions.map {
@@ -363,9 +423,16 @@ final class Engine: Sendable {
                     } else {
                         reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
                     }
+                    var codeViews: [CodeLanguage: String] = [:]
+                    if (canonical || formatRequest != nil), !isError, !stopped, !flagsDecoded.units,
+                       !flagsDecoded.integer || typed == .code, !reading.solving, !flagsDecoded.polynomial, let node {
+                        for language in CodeLanguage.allCases where qalc_request_cancelled(request.handle) == 0 {
+                            codeViews[language] = node.code(language)
+                        }
+                    }
                     continuation.resume(returning: Answer(text: answerText,
                                                           approximate: flagsDecoded.approximate, isInteger: flagsDecoded.integer,
-                                                          isError: isError, stopped: flagsDecoded.stopped,
+                                                          isError: isError, stopped: stopped,
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
@@ -379,7 +446,7 @@ final class Engine: Sendable {
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm, native: metadata, nativeStatus: nativeStatus,
                                                           writtenForm: reading.writtenForm, formConflict: reading.formConflict,
-                                                          checkpoint: checkpoint, intent: intent))
+                                                          checkpoint: checkpoint, intent: intent, codeViews: codeViews))
                 }
             }
         } onCancel: {

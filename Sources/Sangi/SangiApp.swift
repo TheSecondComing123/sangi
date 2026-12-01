@@ -12,6 +12,7 @@ enum SangiEntry {
             setenv("QALCULATE_DEFINITIONS_DIR", resources.appending(path: "qalculate").path, 1)
         }
         let arguments = CommandLine.arguments.dropFirst()
+        if arguments.first == "--bench" { Bench.main(arguments.dropFirst()) }
         if arguments.first == "--eval" {
             let expressions = arguments.dropFirst()
             if EvaluationCLI.isOptIn(expressions) { EvaluationCLI.run(expressions) }

@@ -106,7 +106,7 @@ enum EvaluationCLI {
     private static func emitLine(_ line: Data, oversized: Bool, resolver: Resolver, form: FormRequest?) async -> Bool {
         let bytes = line.last == 13 ? line.dropLast() : line
         if oversized || bytes.count > EvaluationInput.maxBytes {
-            emit(input: nil, resolution: nil, request: form, error: "Input is too large")
+            emit(input: nil, resolution: nil, request: form, error: "Input is too large", errorCode: "size-limit")
             return false
         }
         guard let text = String(data: bytes, encoding: .utf8) else {
@@ -118,19 +118,21 @@ enum EvaluationCLI {
         return resolution.status.successful
     }
 
-    private static func emit(input: String?, resolution: Resolution?, request: FormRequest? = nil, error: String? = nil) {
-        let fields = record(input: input, resolution: resolution, request: request, error: error)
+    private static func emit(input: String?, resolution: Resolution?, request: FormRequest? = nil,
+                             error: String? = nil, errorCode: String = "invalid-input") {
+        let fields = record(input: input, resolution: resolution, request: request, error: error, errorCode: errorCode)
         var data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
         data.append(10)
         FileHandle.standardOutput.write(data)
     }
 
-    static func record(input: String?, resolution: Resolution?, request: FormRequest? = nil, error: String? = nil) -> [String: Any] {
+    static func record(input: String?, resolution: Resolution?, request: FormRequest? = nil,
+                       error: String? = nil, errorCode: String = "invalid-input") -> [String: Any] {
         func nullable(_ value: Any?) -> Any { value ?? NSNull() }
         let metadata = resolution?.metadata
         let view = resolution?.view
         let status = resolution?.status ?? ResultStatus(validity: .invalidInput,
-            info: error.map { StatusInfo(code: "invalid-input", message: $0) })
+            info: error.map { StatusInfo(code: errorCode, message: $0) })
         var statusFields: [String: Any] = [
             "validity": status.validity.rawValue, "request": status.request.rawValue,
             "coverage": nullable(metadata?.coverage?.kind.rawValue),

@@ -4,6 +4,7 @@ extern "C" {
 
 typedef struct QalcRequest QalcRequest;
 typedef struct QalcValue QalcValue;
+typedef struct QalcFlintHold QalcFlintHold;
 
 typedef enum {
     QALC_FORM_EXACT, QALC_FORM_DECIMAL, QALC_FORM_HEX, QALC_FORM_BINARY,
@@ -41,7 +42,8 @@ typedef QalcEvalOptions QalcFormatOptions;
 
 typedef enum {
     QALC_STATUS_OK, QALC_STATUS_ERROR, QALC_STATUS_STOPPED, QALC_STATUS_TIMEOUT,
-    QALC_STATUS_BUSY, QALC_STATUS_UNDEFINED, QALC_STATUS_SEARCH_MISS, QALC_STATUS_UNSUPPORTED
+    QALC_STATUS_BUSY, QALC_STATUS_UNDEFINED, QALC_STATUS_SEARCH_MISS, QALC_STATUS_UNSUPPORTED,
+    QALC_STATUS_SIZE_LIMIT
 } QalcStatusCode;
 
 /// Zero-initialize before first use. The result owns every non-null pointer.
@@ -60,7 +62,24 @@ void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalO
 void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result);
 void qalc_eval_result_clear(QalcEvalResult *result);
 
+/// Engine owns the serial Calculator lane, including reads and value destruction.
+void qalc_calculator_enter(int preview);
+void qalc_calculator_leave(void);
+/// Returns zero when the request was cancelled before acquiring the lane.
+int qalc_request_enter(QalcRequest *request);
 QalcRequest *qalc_request_create(void);
+void qalc_request_preview(QalcRequest *request, int preview);
+QalcStatusCode qalc_request_status(QalcRequest *request);
+/// Opt-in barriers for tests and --bench. Normal requests never attach one.
+QalcFlintHold *qalc_flint_hold_create(int count);
+void qalc_flint_hold_destroy(QalcFlintHold *hold);
+void qalc_flint_hold_release(QalcFlintHold *hold);
+void qalc_flint_hold_expire(QalcFlintHold *hold);
+int qalc_flint_hold_wait(QalcFlintHold *hold, int finished);
+void qalc_request_hold(QalcRequest *request, const QalcFlintHold *hold);
+unsigned long long qalc_flint_started(void);
+unsigned long long qalc_flint_max_nanoseconds(void);
+void qalc_flint_reset_max_nanoseconds(void);
 void qalc_request_destroy(QalcRequest *request);
 void qalc_value_destroy(QalcValue *value);
 /// The caller keeps the value alive through qalc_eval. Names must be unused calculator names.

@@ -17,6 +17,8 @@ final class E2E {
     private let clipboard = Clipboard()
     private let model: BarModel
     private let panel: SnapshotPanel
+    private var flintHold: FlintHold?
+    private var seedTasks: [Task<Answer, Never>] = []
 
     private init(recentFile: URL) {
         model = BarModel(recentFile: recentFile)
@@ -88,6 +90,10 @@ final class E2E {
         // Synthetic edit events can share AppKit's automatic undo group.
         if testsUndo { editor?.undoManager?.groupsByEvent = false }
 
+        defer {
+            flintHold?.release()
+            for task in seedTasks { task.cancel() }
+        }
         var snapshots = Set<String>()
         for (index, step) in steps.enumerated() {
             do {
@@ -103,12 +109,16 @@ final class E2E {
                     _ = clipboard.write(string)
                     try withUndoGroup(if: testsUndo) { try press("cmd-v") }
                 case ("key", let key as String):
-                    if key.contains("cmd"), key != "cmd-." {   // a shortcut acts on the settled answer (not Stop), as a person's would
+                    if key.contains("cmd"), key != "cmd-.", model.pendingForm == nil {   // a shortcut acts on the settled answer (not Stop), as a person's would
                         await model.waitForEvaluation()
                     }
                     let edits = ["cmd-x", "cmd-v", "delete", "return", "tab", "esc", "cmd-return", "cmd-enter"]
                     try withUndoGroup(if: testsUndo && edits.contains(key)) { try press(key) }
                     try await Task.sleep(for: .milliseconds(10))
+                case ("keys", let keys as [String]) where !keys.isEmpty && keys.allSatisfy({ ["tab", "shift-tab"].contains($0) }):
+                    try withUndoGroup(if: testsUndo) {
+                        for key in keys { try press(key) }
+                    }
                 case ("insertVariable", let name as String) where model.variables.contains(where: { $0.name == name }):
                     withUndoGroup(if: testsUndo) { model.insertVariable(name) }
                 case ("mark", let text as String):
@@ -128,7 +138,7 @@ final class E2E {
                         self.mismatches(expected).isEmpty
                     } otherwise: { self.mismatches(expected).joined(separator: "; ") }
                 case ("setting", let change as [String: Any]) where change.count == 1:
-                    try changeSetting(change.first!)
+                    try await changeSetting(change.first!)
                 case ("measureResize", let edit as [String: String]) where edit.count == 1:
                     try await measureResize(edit.first!, withUndo: testsUndo)
                 case ("measureViews", let probe as [String: Any]):
@@ -387,8 +397,26 @@ final class E2E {
         guard median < limit else { throw Failure("\(label) summon median must be under \(Int(limit)) ms") }
     }
 
-    private func changeSetting(_ change: (key: String, value: Any)) throws {
+    private func changeSetting(_ change: (key: String, value: Any)) async throws {
         switch (change.key, change.value) {
+        case ("holdSlots", 0 as Int):
+            guard let hold = flintHold else { throw Failure("no held FLINT jobs") }
+            hold.release()
+            guard await hold.reached(finished: true) else { throw Failure("held FLINT jobs did not finish") }
+            for task in seedTasks { _ = await task.value }
+            seedTasks.removeAll()
+            flintHold = nil
+        case ("holdSlots", 1 as Int):
+            guard flintHold == nil else { throw Failure("release the current FLINT hold first") }
+            let hold = FlintHold(1)
+            flintHold = hold
+            model.heldFormWork = (.partialFractions, hold)
+        case ("holdSlots", 2 as Int):
+            guard flintHold == nil else { throw Failure("release the current FLINT hold first") }
+            let hold = FlintHold(2)
+            flintHold = hold
+            seedTasks = hold.seedBothSlots()
+            guard await hold.reached() else { throw Failure("two FLINT jobs were not admitted") }
         case ("targetPreviewDelayMs", let delay as Int) where (0...200).contains(delay):
             model.e2eTargetPreviewDelay = .milliseconds(delay)
         case ("degrees", let value as Bool): model.math.degrees = value
@@ -609,6 +637,9 @@ final class E2E {
             "forms": { model.forms.map { model.title(for: $0) } },
             "spoken": { model.spokenAnswer },
             "status": { model.status.map { String($0.text.characters) as Any } ?? NSNull() },
+            "pendingForm": { model.pendingForm.map { model.title(for: $0) as Any } ?? NSNull() },
+            "statusKind": { model.status?.kind ?? "none" },
+            "statusAction": { model.statusAction as Any? ?? NSNull() },
             "factoring": { model.status == .working && model.isFactoring },
             "recent": { model.recent.count },
             "rows": { model.recentRows.map(\.input) },

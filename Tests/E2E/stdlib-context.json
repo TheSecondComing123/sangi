@@ -74,5 +74,5 @@
   {"expect":{"clipboard":"(pi/180)*cos(x*deg)"}},
   {"key":"cmd-a"},
   {"paste":"integrate(sin(x),x)"},
-  {"snap":{"name":"degree-integral-warning","expect":{"input":"integrate(sin(x),x)","status":"Symbolic trig calculus in degrees isn't supported yet"}}}
+  {"snap":{"name":"degree-integral-warning","expect":{"input":"integrate(sin(x),x)","status":"Symbolic trig calculus in degrees isn't supported yet","statusKind":"info","statusAction":null}}}
 ]
