@@ -69,6 +69,17 @@ private func contracts() throws -> [Contract] {
     }
 }
 
+@Test func allShippedRegistryWordsHaveContractRows() throws {
+    let covered = Set(try contracts().compactMap { row -> FormID? in
+        guard row.cliExit == 0, row.expected["copy"] is String,
+              let selected = row.expected["selectedForm"] as? String else { return nil }
+        return FormID(rawValue: selected)
+    })
+    for word in Words.forms where word.shipped {
+        #expect(covered.contains(word.id), "No successful contract selects \(word.canonical)")
+    }
+}
+
 private struct CLIResult {
     let exit: Int32
     let output: String

@@ -39,6 +39,8 @@
   {"expect":{"clipboard":"(pi/2) rad"}},
   {"key":"tab"},
   {"expect":{"answer":"90°","form":"Degrees"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"90°"}},
   {"key":"tab"},
   {"expect":{"answer":"1 ∕ 4 turn","form":"Turns"}},
   {"key":"cmd-c"},

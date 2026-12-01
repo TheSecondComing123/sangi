@@ -1,0 +1,581 @@
+[
+  {
+    "id": "factor-quartic",
+    "source": "factor(x^4-1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "(x − 1)(x + 1)(x² + 1)",
+      "copy": "(x - 1)*(x + 1)*(x^2 + 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "divrem-polynomial",
+    "source": "divrem(x^3+1,x^2+1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "[x  (−x + 1)]",
+      "copy": "[x, -x + 1]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "polynomial-gcd",
+    "source": "gcd(x^3-x,x^2-1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "x² − 1",
+      "copy": "x^2 - 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "polynomial-lcm",
+    "source": "lcm(x^2-1,x^2+x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "x³ − x",
+      "copy": "x^3 - x",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "coefficient",
+    "source": "coeff((x+1)^3,2,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "3",
+      "copy": "3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "degree",
+    "source": "degree((x+1)^3,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "3",
+      "copy": "3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "round-tie",
+    "source": "round(2.675,2)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "2.68",
+      "copy": "2.68",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "read-hex",
+    "source": "hex(FF)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "255",
+      "copy": "255",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "product-clause",
+    "source": "product(k,k=1..5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "120",
+      "copy": "120",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "radians-chip",
+    "source": "90 deg",
+    "request": {
+      "form": "radians"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "radians",
+      "selectedForm": "radians",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "π ∕ 2 rad",
+      "copy": "(pi/2) rad",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "degrees-chip",
+    "source": "90 deg",
+    "request": {
+      "form": "degrees"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "degrees",
+      "selectedForm": "degrees",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "90°",
+      "copy": "90°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "turns-chip",
+    "source": "90 deg",
+    "request": {
+      "form": "turns"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "turns",
+      "selectedForm": "turns",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "1 ∕ 4 turn",
+      "copy": "(1/4) turn",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "code",
+    "source": "1/3 as code",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "code",
+      "selectedForm": "code",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "__import__(\"fractions\").Fraction(1, 3)",
+      "copy": "__import__(\"fractions\").Fraction(1, 3)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "latex",
+    "source": "1/3 as latex",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "latex",
+      "selectedForm": "latex",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "\\frac{1}{3}",
+      "copy": "\\frac{1}{3}",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "mixed-phrase",
+    "source": "express 11/8 as a mixed number",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "mixed",
+      "selectedForm": "mixed",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "1 3⁄8",
+      "copy": "1 3/8",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "help-precision",
+    "source": "1/3 to 2 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ 0.33",
+      "copy": "0.33",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "less-than",
+    "source": "3 < 5",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "boolean",
+      "requestedForm": null,
+      "selectedForm": "boolean",
+      "rowForms": [
+        "boolean",
+        "number"
+      ],
+      "answer": "true",
+      "copy": "true",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "gauss-fixed-precision",
+    "source": "integral(exp(-x^2),0,1) to 10 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.7468241328",
+      "copy": "≈ 0.7468241328",
+      "slot": "estimated error < 10⁻¹⁰",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "exponential-in-degrees",
+    "source": "-1-i as exponential",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "complex",
+      "requestedForm": "exponential",
+      "selectedForm": "exponential",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "√2e^(−3iπ/4)",
+      "copy": "sqrt(2)*exp(-3*i*pi/4)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "fixed-width-v12",
+    "source": "-42 as signed 8-bit binary",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "invalid-input"
+      }
+    }
+  },
+  {
+    "id": "charpoly-v12",
+    "source": "charpoly([1,2;3,4])",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "invalid-input"
+      }
+    }
+  }
+]

@@ -3,7 +3,7 @@
   {"expect":{"answer":"0.375","form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code"],"selectedIndex":1,"status":null,"approximate":false}},
   {"snap":"decimal-selected"},
   {"key":"cmd-c"},
-  {"expect":{"clipboard":"0.375"}},
+  {"expect":{"clipboard":"0.375","clipboardPayload":true}},
   {"key":"shift-tab"},
   {"expect":{"answer":"3 ∕ 8","form":"Fraction","selectedIndex":0,"chipTooltip":"Fraction — type “as fraction”"}},
   {"key":"cmd-c"},

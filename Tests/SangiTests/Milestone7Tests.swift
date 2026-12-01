@@ -87,18 +87,33 @@ import Testing
     #expect(Set(selectionFills).count == 4, Comment(rawValue: String(describing: selectionFills)))
 }
 
-@Test func goldenAnswers() async throws {
+private func goldenRows() throws -> [Substring] {
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Golden/answers.tsv")
-    let lines = try String(contentsOf: fixture, encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }
+    return try String(contentsOf: fixture, encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }
+}
+
+@Test func everyLibraryExampleHasGoldenRow() throws {
+    var exactExamples = Set<String>()
+    for line in try goldenRows() {
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+        try #require(fields.count == 3)
+        if fields[1] == "exact", !fields[2].isEmpty, !fields[2].hasPrefix("! ") {
+            exactExamples.insert(String(fields[0]))
+        }
+    }
+    for entry in LibraryEntry.entries + LibraryEntry.inverseOverloads where entry.shipped {
+        #expect(exactExamples.contains(entry.example), "Missing successful Exact golden row for \(entry.template): \(entry.example)")
+    }
+}
+
+@Test func goldenAnswers() async throws {
     let engine = Engine()
-    var exactInputs = Set<String>()
-    for (index, line) in lines.enumerated() {
+    for (index, line) in try goldenRows().enumerated() {
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
         try #require(fields.count == 3, "answers.tsv row \(index + 1)")
         let input = String(fields[0]), expected = String(fields[2])
         let form = try #require(AnswerForm(idOrLegacyAlias: String(fields[1])))
-        if form == .exact { exactInputs.insert(input) }
         let answer = await engine.evaluate(input, form: form.isCode ? .exact : form)
         let shown = switch form {
         case .latex: answer.tree?.latex
@@ -112,7 +127,6 @@ import Testing
             #expect(!answer.isError && shown == expected, "\(input) [\(form.title)] → \(shown ?? "")")
         }
     }
-    #expect(Set((LibraryEntry.entries + LibraryEntry.inverseOverloads).map(\.example)).isSubset(of: exactInputs))
 }
 
 @Test(arguments: [
