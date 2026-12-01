@@ -1,0 +1,336 @@
+[
+  {
+    "id": "trigger-row",
+    "source": "x/(x^2+5x+6)-2/(x^2+4x+4)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "partial-fractions",
+        "expanded",
+        "latex"
+      ],
+      "answer": "(x² − 6) ∕ ((x + 2)² (x + 3))",
+      "copy": "(x^2 - 6)/((x + 2)^2*(x + 3))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −2",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          }
+        },
+        {
+          "text": "x ≠ −3",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-3"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": []
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "six-chip",
+    "source": "(x^4+5x^3+6x^2)/(x^2-1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "partial-fractions",
+        "long-division",
+        "expanded",
+        "latex"
+      ],
+      "answer": "(x⁴ + 5x³ + 6x²) ∕ ((x − 1)(x + 1))",
+      "copy": "(x^4 + 5*x^3 + 6*x^2)/((x - 1)*(x + 1))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        },
+        {
+          "text": "x ≠ 1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": []
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "six-chip-division",
+    "source": "(x^4+5x^3+6x^2)/(x^2-1)",
+    "request": {
+      "form": "long-division"
+    },
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "long-division",
+      "selectedForm": "long-division",
+      "rowForms": [
+        "combined",
+        "factored",
+        "partial-fractions",
+        "long-division",
+        "expanded",
+        "latex"
+      ],
+      "answer": "x² + 5x + 7 + (5x + 7) ∕ (x² − 1)",
+      "copy": "x^2 + 5*x + 7 + (5*x + 7)/(x^2 - 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        },
+        {
+          "text": "x ≠ 1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": []
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "apart-repeated",
+    "source": "apart(1/((x+1)(x+2)^2))",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "partial-fractions",
+      "selectedForm": "partial-fractions",
+      "rowForms": [
+        "combined",
+        "partial-fractions",
+        "expanded",
+        "latex"
+      ],
+      "answer": "1 ∕ (x + 1) − 1 ∕ (x + 2)² − 1 ∕ (x + 2)",
+      "copy": "1/(x + 1) - 1/((x + 2)^2) - 1/(x + 2)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        },
+        {
+          "text": "x ≠ −2",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": []
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "apart-duplicate",
+    "source": "1/(x+1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "latex"
+      ],
+      "answer": "1 ∕ (x + 1)",
+      "copy": "1/(x + 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −1",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": []
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cancel-row",
+    "source": "(x^2-1)/(x-1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "latex"
+      ],
+      "answer": "x + 1",
+      "copy": "x + 1  (x ≠ 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "requested-equal",
+    "source": "(x^2-1)/(x-1) as factored",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "factored",
+      "selectedForm": "factored",
+      "rowForms": [
+        "combined",
+        "factored",
+        "latex"
+      ],
+      "answer": "x + 1",
+      "copy": "x + 1  (x ≠ 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "divrem-constant",
+    "source": "divrem(-17,5)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "[(−17 ∕ 5)  0]",
+      "copy": "[-17/5, 0]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  }
+]

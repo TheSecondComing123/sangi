@@ -12,6 +12,8 @@ final class E2E {
     static var viewRecorder: ViewRecorder?
     static var glyphRecorder: GlyphRecorder?
     static var measuresCaret = false
+    static var formTracks: [Int: CGRect] = [:]
+    static var formSlot = CGRect.zero
     private static let caretRegions = ["caret", "input-math", "field-baseline", "math-baseline", "prompt-baseline", "answer-baseline"]
 
     private let clipboard = Clipboard()
@@ -139,6 +141,13 @@ final class E2E {
                     } otherwise: { self.mismatches(expected).joined(separator: "; ") }
                 case ("setting", let change as [String: Any]) where change.count == 1:
                     try await changeSetting(change.first!)
+                case ("chooseMore", let title as String):
+                    let forms = model.beginMoreForms()
+                    defer { model.dismissMoreForms() }
+                    guard let form = forms.first(where: { model.title(for: $0) == title }) else {
+                        throw Failure("no More item \(title)")
+                    }
+                    model.select(form)
                 case ("measureResize", let edit as [String: String]) where edit.count == 1:
                     try await measureResize(edit.first!, withUndo: testsUndo)
                 case ("measureViews", let probe as [String: Any]):
@@ -637,7 +646,28 @@ final class E2E {
             "input": { model.input },
             "answer": { model.answer },
             "form": { model.title(for: model.shownForm) },
-            "forms": { model.forms.map { model.title(for: $0) } },
+            "forms": {
+                model.forms.map { model.title(for: $0) } + (model.moreForms.isEmpty ? [] : [model.moreTitle + " ▾"])
+            },
+            "moreForms": { model.moreForms.map { model.title(for: $0) } },
+            "focusedSurface": { model.focusedSurface.rawValue },
+            "selectedIndex": { model.selectedFormIndex as Any? ?? NSNull() },
+            "chipTooltip": { model.selectedFormIndex == nil ? NSNull() : model.formTooltip(model.shownForm) as Any },
+            "formsLines": {
+                let count = model.forms.count + (model.moreForms.isEmpty ? 0 : 1)
+                return Self.formTracks.filter { $0.key < count && !$0.value.isEmpty }.count
+            },
+            "formsScrolls": {
+                let count = model.forms.count + (model.moreForms.isEmpty ? 0 : 1)
+                let width = BarController.width - Theme.textColumn + Theme.formTrackPull - Theme.barInset
+                return Self.formTracks.contains { $0.key < count && $0.value.maxX > width + 0.5 }
+            },
+            "slotBelow": {
+                guard model.slot != nil, !Self.formSlot.isEmpty else { return false }
+                let count = model.forms.count + (model.moreForms.isEmpty ? 0 : 1)
+                let bottom = Self.formTracks.filter { $0.key < count && !$0.value.isEmpty }.values.map(\.maxY).max() ?? .infinity
+                return Self.formSlot.minY >= bottom
+            },
             "spoken": { model.spokenAnswer },
             "status": { model.status.map { String($0.text.characters) as Any } ?? NSNull() },
             "pendingForm": { model.pendingForm.map { model.title(for: $0) as Any } ?? NSNull() },
@@ -767,6 +797,22 @@ final class ViewRecorder {
 }
 
 extension View {
+    @ViewBuilder func e2eFormTrack(_ line: Int) -> some View {
+        if E2E.enabled {
+            onGeometryChange(for: CGRect.self) { $0.frame(in: .named("form-flow")) } action: {
+                E2E.formTracks[line] = $0
+            }
+        } else { self }
+    }
+
+    @ViewBuilder func e2eFormSlot() -> some View {
+        if E2E.enabled {
+            onGeometryChange(for: CGRect.self) { $0.frame(in: .named("form-flow")) } action: {
+                E2E.formSlot = $0
+            }
+        } else { self }
+    }
+
     @ViewBuilder func e2eView(_ name: String) -> some View {
         if let recorder = E2E.viewRecorder { modifier(ViewProbe(name: name, recorder: recorder)) }
         else { self }

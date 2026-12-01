@@ -116,6 +116,7 @@ struct QalcValue {
 
 struct EvaluationEvidence {
     polynomial::Form preferred = polynomial::Form::automatic;
+    int outputBase = BASE_DECIMAL;
     QalcStatusCode status = QALC_STATUS_OK;
     const char *kind = nullptr;
     const char *coverage = nullptr;
@@ -3493,6 +3494,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         factor = factor || to_factors;
     }
+    if (evidence && evidence->outputBase != BASE_DECIMAL) po.base = evidence->outputBase;
 
     // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
     MathStructure parsed, target;
@@ -3686,7 +3688,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         *value = new QalcValue{std::move(retained), nullptr, nullptr, request.conditions, {}, false, true};
                     }
                     *flags = 512 | (request.approximateInput ? 1 : 0) | (answer->forms << 10) |
-                        ((answer->form == PolynomialForm::automatic ? 0 : int(answer->form) - 8) << 15);
+                        ((answer->form == PolynomialForm::automatic ? 0 : int(answer->form) - 8) << 15) |
+                        (answer->equivalentForms << 18) | (answer->deferredForms << 23);
                     c->endTemporaryStopMessages(false);
                     return strdup(output.c_str());
                 };
@@ -4259,6 +4262,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         boolean = true;
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
+    const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
     const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
     std::string sanity_warning;
     if (request.approximateInput) result.setApproximate(true, true);
@@ -4451,7 +4455,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
         po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
     if (po.base != BASE_DECIMAL && form == 0) {
-        if (po.base == BASE_ROMAN_NUMERALS && (!original_integer || !result.number().isGreaterThan(0) || result.number().isGreaterThan(9999))) {
+        if (po.base == BASE_ROMAN_NUMERALS && !roman) {
             sanity_warning = "Roman needs a whole number from 1 to 9999";
         } else if (po.base == BASE_BIJECTIVE_26 && (!original_integer || !result.number().isGreaterThan(0))) {
             sanity_warning = "Bijective needs a positive whole number";
@@ -4461,6 +4465,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (!sanity_warning.empty() && sanity_warning != "Inverted") po.base = BASE_DECIMAL;
         if (canonical || factor) po.base = BASE_DECIMAL;
     }
+    if (evidence && evidence->outputBase != BASE_DECIMAL && (!original_integer || !sanity_warning.empty()))
+        return fail(sanity_warning.empty() ? "This base needs a whole number" : sanity_warning, QALC_STATUS_UNSUPPORTED);
     if (form == 8 && po.base == BASE_DECIMAL) form = 0;
     if (form == 0 && hasUnit(result)) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
     if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
@@ -4643,7 +4649,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     if (c->aborted()) return nullptr;
     if (!error.empty()) result_flags |= 4;
-    *flags = result_flags;
+    *flags = result_flags | (roman ? 1 << 28 : 0);
     if (!request.conditions.empty() && polynomialZeros < 0) {
         c->beginTemporaryStopMessages();
         domain.visibility(display, request.conditions);
@@ -4782,7 +4788,12 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
             }
             break;
         case QALC_FORM_SCIENTIFIC: form = 5; break;
-        case QALC_FORM_BASE: form = 8; break;
+        case QALC_FORM_BASE:
+            form = 8;
+            if (options.parameter.kind == QALC_PARAMETER_BASE) evidence.outputBase = options.parameter.value;
+            break;
+        case QALC_FORM_OCTAL: evidence.outputBase = BASE_OCTAL; break;
+        case QALC_FORM_ROMAN: evidence.outputBase = BASE_ROMAN_NUMERALS; break;
         case QALC_FORM_COMBINED: evidence.preferred = PolynomialForm::combined; break;
         case QALC_FORM_EXPANDED: evidence.preferred = PolynomialForm::expanded; break;
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
@@ -4899,12 +4910,13 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     offer("canFactor", flags & 64);
     offer("hasDistinctDecimal", flags & 128);
     offer("isAlgebra", flags & 512);
+    offer("roman", flags & (1 << 28));
     const char *algebraForms[] = {"combined", "factored", "expanded", "partial-fractions", "long-division"};
     const char *displayed = nullptr;
     json += "\"algebraForms\":[";
     bool first = true;
     for (unsigned i = 0; i < std::size(algebraForms); ++i) {
-        if (unsigned(flags >> 15) == i + 1) displayed = algebraForms[i];
+        if (unsigned((flags >> 15) & 7) == i + 1) displayed = algebraForms[i];
         if (!(flags & (1 << (10 + i)))) continue;
         if (!first) json += ',';
         quote(json, algebraForms[i]);
@@ -4913,6 +4925,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     json += "],\"algebraForm\":";
     if (displayed) quote(json, displayed);
     else json += "null";
+    json += ",\"equivalentAlgebra\":" + std::to_string((flags >> 18) & 31);
+    json += ",\"deferredAlgebra\":" + std::to_string((flags >> 23) & 31);
     json += "},\"note\":";
     if (note) quote(json, note);
     else json += "null";
@@ -4937,7 +4951,9 @@ void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalO
 void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result) {
     const bool algebraForm = options->form_id == QALC_FORM_COMBINED || options->form_id == QALC_FORM_EXPANDED ||
         options->form_id == QALC_FORM_PARTIAL_FRACTIONS || options->form_id == QALC_FORM_LONG_DIVISION;
-    if ((algebraForm && !value->algebra) || options->form_id == QALC_FORM_BASE) {
+    const bool invalidBase = options->form_id == QALC_FORM_BASE &&
+        (options->parameter.kind != QALC_PARAMETER_BASE || options->parameter.value < 2 || options->parameter.value > 36);
+    if ((algebraForm && !value->algebra) || invalidBase) {
         qalc_eval_result_clear(result);
         result->status_code = QALC_STATUS_UNSUPPORTED;
         result->message = strdup("This form cannot format a retained value");

@@ -25,7 +25,7 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
         let flintJobs = qalc_flint_started()
         for _ in 0..<101 {
             let code = Resolver.availableCode(for: answer, language: .python)
-            #expect(!Resolver.offers(for: answer, code: code).isEmpty)
+            #expect(!Resolver.offers(for: answer, code: code).row.isEmpty)
         }
         #expect(calls.withLock { $0 } == calculatorCalls)
         #expect(qalc_flint_started() == flintJobs)

@@ -171,7 +171,7 @@ enum Bench {
                 let code = Resolver.availableCode(for: answer, language: .python)
                 let forms = Resolver.offers(for: answer, code: code)
                 samples.append(now() - start)
-                guard !forms.isEmpty else { throw Failure(description: "no forms for \(source)") }
+                guard !forms.row.isEmpty else { throw Failure(description: "no forms for \(source)") }
             }
             scores.append(Sample(name, samples, nativeJobs: qalc_flint_started() - before))
         }

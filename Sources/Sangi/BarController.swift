@@ -2,11 +2,29 @@ import AppKit
 import Carbon
 import SwiftUI
 
+enum BarFocus: String, CaseIterable {
+    case input, forms, suggestions, copy, help, menu
+}
+
+enum BarKeyAction: Equatable {
+    case pass, swallow, acceptOrCycle, cycle(Int), moveFocus(Int)
+
+    static func tab(modifiers: NSEvent.ModifierFlags, focus: BarFocus, nativeNavigation: Bool) -> Self {
+        if focus == .menu { return .pass }
+        let direction = modifiers.contains(.shift) ? -1 : 1
+        if focus == .help, modifiers.subtracting([.shift, .control]).isEmpty { return .swallow }
+        if modifiers == .control { return focus == .input ? .moveFocus(1) : .pass }
+        guard modifiers.subtracting(.shift).isEmpty else { return .pass }
+        if nativeNavigation || focus != .input { return .moveFocus(direction) }
+        return direction < 0 ? .cycle(-1) : .acceptOrCycle
+    }
+}
+
 /// Owns the bar's window: shows it under the menu bar, hides it on esc, a click elsewhere, or ⌥Space again.
 @MainActor
 final class BarController {
     static let shared = BarController()
-    static let width: CGFloat = 680
+    nonisolated static let width: CGFloat = 680
 
     let model = BarModel(recentFile: BarModel.supportDirectory.appending(path: "recent.json"), defaults: .standard)
     private lazy var panel = BarPanel(model: model)
@@ -130,6 +148,7 @@ class BarPanel: NSPanel {
         installBar()
         model.dismissRecentSelection()
         model.helpIsOpen = false
+        model.keyboardFocus = .input
         model.isComposing = false
         if let visible {
             let target = NSRect(origin: NSPoint(x: point.x, y: point.y - frame.height), size: frame.size)
@@ -191,8 +210,59 @@ class BarPanel: NSPanel {
         let editor = firstResponder as? NSTextView
         if event.type == .keyDown, editor?.hasMarkedText() != true {
             let modifiers = event.modifierFlags.intersection(Self.shortcutModifiers)
+            let focus: BarFocus = if model.helpIsOpen { .help }
+                else if model.menuInitiator != nil { .menu }
+                else if editor?.isFieldEditor == true { .input }
+                else { model.keyboardFocus }
             if event.keyCode == kVK_Escape, modifiers.isEmpty {
-                model.escape { orderOut(nil) }
+                switch focus {
+                case .forms, .copy, .suggestions:
+                    model.dismissCompletionSurface()
+                    moveFocus(to: .input)
+                case .menu: break // AppKit dismisses its own tracking loop.
+                default: model.escape { orderOut(nil) }
+                }
+                return
+            }
+            if event.keyCode == kVK_Tab {
+                switch BarKeyAction.tab(modifiers: modifiers, focus: focus, nativeNavigation: model.nativeKeyboardNavigation) {
+                case .pass: break
+                case .swallow: return
+                case .acceptOrCycle:
+                    if !model.acceptTabSuggestion() { _ = model.cycleForm(by: 1) }
+                    return
+                case .cycle(let direction):
+                    _ = model.cycleForm(by: direction)
+                    return
+                case .moveFocus(let direction):
+                    moveFocus(to: model.nextKeyboardFocus(from: focus, by: direction))
+                    return
+                }
+            }
+            if focus == .forms, modifiers.isEmpty {
+                switch Int(event.keyCode) {
+                case kVK_LeftArrow: _ = model.cycleForm(by: -1); return
+                case kVK_RightArrow: _ = model.cycleForm(by: 1); return
+                case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
+                    model.openMoreForms?()
+                    return
+                default: break
+                }
+            }
+            if focus == .suggestions, modifiers.isEmpty {
+                switch Int(event.keyCode) {
+                case kVK_UpArrow: _ = model.moveSuggestion(by: -1); return
+                case kVK_DownArrow: _ = model.moveSuggestion(by: 1); return
+                case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
+                    _ = model.acceptSuggestion(model.highlightedSuggestion)
+                    moveFocus(to: .input)
+                    return
+                default: break
+                }
+            }
+            if focus == .copy, modifiers.isEmpty,
+               [kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
+                model.copyAnswer()
                 return
             }
             if modifiers.isEmpty, let scroll = helpScrollView {
@@ -216,10 +286,6 @@ class BarPanel: NSPanel {
                (modifiers.isEmpty && [kVK_UpArrow, kVK_DownArrow, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))
                 || event.keyCode == kVK_Tab && modifiers.subtracting(.shift).isEmpty) { return }
             if editor?.isFieldEditor == true {
-                if event.keyCode == kVK_Tab, modifiers.subtracting(.shift).isEmpty {
-                    if !model.acceptSuggestion() { _ = model.cycleForm(by: modifiers.contains(.shift) ? -1 : 1) }
-                    return
-                }
                 if modifiers.isEmpty {
                     switch Int(event.keyCode) {
                     case kVK_Return, kVK_ANSI_KeypadEnter: model.submit(); return
@@ -239,6 +305,11 @@ class BarPanel: NSPanel {
         if let replaced, editor?.string != replaced { model.discardPreviousAnswer() }
         let composing = (firstResponder as? NSTextView)?.hasMarkedText() == true
         if model.isComposing != composing { model.isComposing = composing }
+    }
+
+    private func moveFocus(to surface: BarFocus) {
+        model.keyboardFocus = surface
+        if surface == .input { _ = focusInputEditor() }
     }
 
     /// Development: keeps the bar up when it loses focus (set by `--show`).

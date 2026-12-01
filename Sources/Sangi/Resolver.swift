@@ -38,6 +38,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .factored: QALC_FORM_FACTORED
         case .scientific: QALC_FORM_SCIENTIFIC
         case .base: QALC_FORM_BASE
+        case .octal: QALC_FORM_OCTAL
+        case .roman: QALC_FORM_ROMAN
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
         case .partialFractions: QALC_FORM_PARTIAL_FRACTIONS
@@ -217,8 +219,41 @@ struct Resolution: Sendable {
     fileprivate let sourceAnswer: Answer
     fileprivate let input: EvaluationInput
     fileprivate var defaultView: RenderedView?
-    fileprivate var availableForms: (row: [FormID], named: [FormID])
+    fileprivate var availableForms: FormOffers
     fileprivate let defaultStatus: ResultStatus
+
+    var presentationOffers: FormOffers { availableForms }
+
+    func copyText(style: ExactCopy) -> String? {
+        guard let view else { return nil }
+        return Resolver.copy(view.text, tree: view.tree, form: view.form, style: style,
+                             caretIsXOR: input.math.caretIsXOR, algebra: sourceAnswer.isPolynomial,
+                             conditions: view.visibleConditions, estimate: sourceAnswer.isEstimate,
+                             searchRange: sourceAnswer.searchRange)
+    }
+}
+
+struct FormOffers: Sendable {
+    var row: [AnswerForm] = []
+    var named: [AnswerForm] = []
+    var equivalent: [AnswerForm] = []
+    var order: [AnswerForm] = []
+    var deferred: [AnswerForm] = []
+
+    func selecting(_ form: AnswerForm?) -> Self {
+        var result = self
+        if let form, equivalent.contains(form) {
+            result.row = order.filter { $0 == form || row.contains($0) }
+        }
+        let overflow = result.row.dropFirst(6)
+        result.named.insert(contentsOf: overflow, at: 0)
+        result.row = Array(result.row.prefix(6))
+        return result
+    }
+
+    func contains(_ form: AnswerForm) -> Bool {
+        row.contains(form) || named.contains(form) || equivalent.contains(form)
+    }
 }
 
 struct Resolver: Sendable {
@@ -230,37 +265,27 @@ struct Resolver: Sendable {
     func evaluate(_ input: EvaluationInput) async -> Resolution {
         let answer = await engine.evaluateRetaining(input)
         let language = answer.codeLanguage ?? input.codeLanguage
-        let requested = input.request ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
+        let requested = input.request ?? answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
         let metadata = ResultMetadata(kind: answer.native?.kind ?? .other,
                                       retainedFidelity: answer.native?.retainedFidelity ?? .exact,
                                       conditions: answer.native?.conditions ?? [], coverage: Coverage.from(answer.native, answer: answer.text))
         let offersAnswer = status.validity == .valid && status.request == .completed && !answer.text.isEmpty
-        let available = offersAnswer ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language)) : []
-        let sourceForm = answer.polynomialForm?.id ?? (answer.baseTitle != nil && available.contains(.base) ? .base : .exact)
+        let available = offersAnswer
+            ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language), requested: requested?.form)
+            : FormOffers()
+        let sourceForm = answer.polynomialForm?.id ??
+            (answer.authoredForm.flatMap { $0.isRadix && available.contains($0) ? $0.id : nil } ?? .exact)
         let defaultView = offersAnswer
             ? Self.render(answer, as: sourceForm, in: input, metadata: metadata, original: answer, language: language) : nil
         var resolution = Resolution(value: answer.value, checkpoint: answer.checkpoint, metadata: metadata,
                                     requested: requested, selected: defaultView?.form, selectedBy: .canonical,
-                                    rowForms: available.map(\.id), namedForms: [], view: defaultView,
+                                    rowForms: available.selecting(nil).row.map(\.id),
+                                    namedForms: available.selecting(nil).named.map(\.id), view: defaultView,
                                     status: status, sourceAnswer: answer, input: input,
-                                    defaultView: defaultView, availableForms: (available.map(\.id), []), defaultStatus: status)
+                                    defaultView: defaultView, availableForms: available, defaultStatus: status)
         guard defaultView != nil else { return resolution }
-        if answer.isReal && !answer.isPolynomial && answer.value != nil && !answer.text.contains("∞") {
-            resolution.namedForms.append(.scientific)
-        }
-        if !answer.isPolynomial, !available.isEmpty { resolution.namedForms.append(.decimal) }
-        if answer.isPolynomial, !answer.conditions.isEmpty, Self.availableCode(for: answer, language: language) != nil {
-            resolution.namedForms.append(.code)
-        }
-        if answer.isInteger {
-            if answer.tree != nil { resolution.namedForms.append(.latex) }
-            if answer.tree?.code(language) != nil { resolution.namedForms.append(.code) }
-        }
-        resolution.namedForms.removeAll { resolution.rowForms.contains($0) }
-        resolution.availableForms.named = resolution.namedForms
-
-        if !resolution.rowForms.contains(sourceForm), let first = resolution.rowForms.first {
+        if sourceForm == .exact, !resolution.rowForms.contains(sourceForm), let first = resolution.rowForms.first {
             resolution = await select(FormRequest(first), of: resolution, explicit: false)
             resolution.defaultView = resolution.view
         }
@@ -278,6 +303,22 @@ struct Resolver: Sendable {
         await select(request, of: resolution, explicit: true)
     }
 
+    /// Build the same presentation from the bar's already scheduled work.
+    static func presentation(source: Answer, shown: Answer, form: AnswerForm, offers: FormOffers,
+                             input: EvaluationInput) -> Resolution {
+        let metadata = ResultMetadata(kind: source.native?.kind ?? .other,
+                                      retainedFidelity: source.retainedFidelity,
+                                      conditions: source.conditions, coverage: Coverage.from(source.native, answer: source.text))
+        let view = RenderedView(form: form.id, text: shown.text, tree: shown.tree,
+                                displayFidelity: shown.approximate ? .rounded : metadata.retainedFidelity,
+                                visibleConditions: shown.visibleConditions, copyText: nil, latex: nil, code: nil)
+        let status = Self.status(for: shown)
+        return Resolution(value: source.value, checkpoint: shown.checkpoint, metadata: metadata,
+                          requested: input.request, selected: form.id, selectedBy: input.request == nil ? .canonical : .explicit,
+                          rowForms: offers.row.map(\.id), namedForms: offers.named.map(\.id), view: view, status: status,
+                          sourceAnswer: source, input: input, defaultView: nil, availableForms: offers, defaultStatus: status)
+    }
+
     private func select(_ request: FormRequest, of resolution: Resolution, explicit: Bool) async -> Resolution {
         var next = resolution
         if explicit { next.requested = request }
@@ -291,11 +332,15 @@ struct Resolver: Sendable {
             return next
         }
         guard resolution.defaultView != nil else { return next }
-        let offered = resolution.availableForms
-        let eligible = offered.row.contains(form) || offered.named.contains(form)
+        var offered = Self.offers(for: source, code: Self.availableCode(for: source, language: language), requested: form)
+        if form == .base, case .base(let base) = request.parameter, (2...36).contains(base),
+           source.isInteger, !offered.contains(.base) { offered.named.append(.base) }
+        let choice = offered.order.first { $0.id == form } ?? offered.named.first { $0.id == form }
+        let eligible = choice.map { offered.contains($0) } ?? false
         var shown: RenderedView?
         if eligible {
-            if request.parameter == nil, form == resolution.defaultView?.form {
+            if form == resolution.defaultView?.form,
+               request.parameter == nil || request == source.radixRequest {
                 shown = resolution.defaultView
             } else if form == .decimal, !source.isInteger, !source.hasDecimal, !source.approximate,
                       request.parameter == nil {
@@ -308,9 +353,11 @@ struct Resolver: Sendable {
             } else if form == .code, let code = source.tree?.code(language) {
                 shown = Self.render(Answer(text: code), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
-            } else if let value = resolution.value,
-                      ![.base, .latex, .code].contains(form), source.isPolynomial || !form.isAlgebra || form == .factored {
-                let formatted = await engine.format(request, value: value, math: resolution.input.math)
+            } else if let value = resolution.value, ![.latex, .code].contains(form),
+                      form != .base || request.parameter != nil || source.radixRequest?.parameter != nil,
+                      source.isPolynomial || !form.isAlgebra || form == .factored {
+                let concrete = form == .base && request.parameter == nil ? source.radixRequest ?? request : request
+                let formatted = await engine.format(concrete, value: value, math: resolution.input.math)
                 let status = Self.status(for: formatted)
                 if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT {
                     next.status = status
@@ -330,8 +377,9 @@ struct Resolver: Sendable {
             return next
         }
         guard let shown else {
-            next.rowForms = offered.row
-            next.namedForms = offered.named
+            let fallback = resolution.availableForms.selecting(nil)
+            next.rowForms = fallback.row.map(\.id)
+            next.namedForms = fallback.named.map(\.id)
             next.view = resolution.defaultView
             next.selected = next.view?.form
             next.selectedBy = .fallback
@@ -341,15 +389,9 @@ struct Resolver: Sendable {
         next.view = shown
         next.selected = form
         next.selectedBy = explicit ? .explicit : .canonical
-        next.rowForms = offered.row
-        next.namedForms = offered.named
-        // The current bar admits these shortcuts when explicitly requested.
-        if explicit, offered.named.contains(form) {
-            let before = form == .decimal && !source.isInteger
-                ? next.rowForms.firstIndex(where: { $0 == .latex || $0 == .code }) : nil
-            next.rowForms.insert(form, at: before ?? next.rowForms.endIndex)
-            next.namedForms.removeAll { $0 == form }
-        }
+        let selected = offered.selecting(explicit && choice.map(offered.equivalent.contains) == true ? choice : source.authoredForm)
+        next.rowForms = selected.row.map(\.id)
+        next.namedForms = selected.named.map(\.id)
         return next
     }
 
@@ -422,6 +464,10 @@ struct Resolver: Sendable {
             "\(form.label) needs a whole number"
         case .scientific:
             "Scientific needs a real number"
+        case .octal:
+            "Octal needs a whole number"
+        case .roman:
+            "Roman needs a whole number from 1 to 9999"
         case .latex:
             "This answer has no LaTeX form"
         case .code:
@@ -437,29 +483,60 @@ struct Resolver: Sendable {
         answer.codeViews[language]
     }
 
-    /// Keep the existing forms and order until the forms row migrates to the typed resolver.
-    static func offers(for exact: Answer, code: String?) -> [AnswerForm] {
+    static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
-        if case .plot = exact.tree { return [] }
+        if case .plot = exact.tree { return FormOffers() }
+        let authored = exact.authoredForm
         if exact.isPolynomial {
-            if case .text? = exact.tree { return [.exact] }
-            let forms = (exact.polynomialForms.isEmpty ? [.exact] : exact.polynomialForms) + [.latex]
-            return exact.typed == .code && code != nil ? forms + [.code] : forms
+            if case .text? = exact.tree { return FormOffers(row: [.exact], order: [.exact]) }
+            let rational = exact.polynomialForms.contains(.combined)
+            let order: [AnswerForm] = exact.polynomialForms.isEmpty ? [.exact, .latex] : rational
+                ? [.combined, .factored, .partialFractions, .division, .expanded, .latex]
+                : [.expanded, .factored, .latex]
+            var offers = FormOffers(order: order)
+            for form in order where !form.isPolynomial || exact.polynomialForms.contains(form) {
+                let bit = form.isPolynomial ? 1 << (form.rawValue - AnswerForm.combined.rawValue) : 0
+                if exact.equivalentAlgebra & bit != 0 {
+                    offers.equivalent.append(form)
+                } else if exact.deferredAlgebra & bit != 0 {
+                    offers.named.append(form)
+                    offers.deferred.append(form)
+                } else {
+                    offers.row.append(form)
+                }
+            }
+            if code != nil, requested == .code || authored == .code || exact.conditions.contains(where: \.vanished) {
+                offers.named.append(.code)
+            }
+            return offers
         }
-        var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
-        if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
-        if exact.isInteger, let typed = exact.typed, typed.isCode || typed == .decimal { forms.append(typed) }
-        if exact.typed == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
-        if exact.typed == .base, exact.baseTitle != nil, exact.message?.contains("needs") != true { forms.append(.base) }
+        let solution = exact.native?.kind == .solutions || exact.isSolve
+        let matrix = if case .vector(let rows) = exact.tree { rows.first?.isVector == true } else { false }
+        var forms: [AnswerForm] = exact.isInteger ? AnswerForm.integer : (matrix || solution ? [.exact, .decimal, .latex] : AnswerForm.result)
+        var named: [AnswerForm] = []
+        if matrix, code != nil { named.append(.code) }
+        if exact.isInteger {
+            if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
+            named.append(.octal)
+            if exact.supportsRoman { named.append(.roman) }
+            if requested == .latex || authored == .latex, exact.tree != nil { named.append(.latex) }
+            if (requested == .code || authored == .code), code != nil || exact.tree?.code(.python) != nil { named.append(.code) }
+            if requested == .decimal || authored == .decimal { named.append(.decimal) }
+        }
+        if exact.isReal, !exact.text.contains("∞"), !forms.contains(.scientific),
+           requested == .scientific || authored == .scientific { named.append(.scientific) }
+        if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
+        if authored == .base, exact.radixRequest != nil, exact.message?.contains("needs") != true { named.append(.base) }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
         if code == nil { forms.removeAll { $0 == .code } }
         if exact.approximate, exact.note != nil {
             forms.removeAll { $0 == .exact }
-        } else if !exact.hasDecimal && exact.typed != .decimal {
+        } else if !exact.hasDecimal && authored != .decimal && requested != .decimal && !solution {
             forms.removeAll { $0 == .decimal }
         }
-        return forms
+        if !exact.isInteger, !forms.isEmpty, !forms.contains(.decimal), requested == .decimal { named.append(.decimal) }
+        return FormOffers(row: forms, named: named, order: forms)
     }
 
     static func copy(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,

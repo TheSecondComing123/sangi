@@ -37,8 +37,8 @@
       "requestedForm": null,
       "selectedForm": "expanded",
       "rowForms": [
-        "factored",
         "expanded",
+        "factored",
         "latex"
       ],
       "answer": "x³ + 3x² + 3x + 1",

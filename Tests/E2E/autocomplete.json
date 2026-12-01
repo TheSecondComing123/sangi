@@ -119,7 +119,7 @@
   {"wait":"idle"},
   {"expect":{"answer":"x² + x","suggestions":[],"ghost":"","unfinished":false}},
   {"key":"tab"},
-  {"expect":{"input":"x^2 + x","form":"LaTeX"}},
+  {"expect":{"input":"x^2 + x","form":"Factored"}},
   {"key":"esc"},
   {"type":"3 * fac"},
   {"wait":"idle"},
@@ -159,6 +159,9 @@
 
   {"type":"fac"},
   {"expect":{"suggestion":"factor(n)"}},
+  {"key":"tab"},
+  {"expect":{"input":"fac"}},
+  {"key":"up"},
   {"key":"tab"},
   {"type":"360"},
   {"expect":{"input":"factor(360","answer":"2³ ⋅ 3² ⋅ 5","argument":"Argument 1: n"}},

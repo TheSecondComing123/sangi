@@ -26,6 +26,7 @@ struct Result {
     std::string display, value, note, error, rootVariable;
     std::vector<Condition> conditions;
     unsigned forms = 0;
+    unsigned equivalentForms = 0, deferredForms = 0;
     int realZeros = -1;
     Form form = Form::automatic;
 };

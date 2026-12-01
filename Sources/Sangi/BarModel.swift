@@ -73,9 +73,12 @@ final class BarModel {
         var tree: MathNode?
         var form: AnswerForm
         var forms: [AnswerForm]
+        var moreForms: [AnswerForm]
+        var deferredForms: [AnswerForm]
         var long: String?
         var summary: String?
         var note: String?
+        var slotCondition: String?
         var baseTitle: String?
         var plotNote: String?
         var status: Status?
@@ -111,8 +114,9 @@ final class BarModel {
             input[$0.operand].trimmingCharacters(in: .whitespaces)
         } : nil
         return Shown(answer: summary ?? answer, approximate: approximate, tree: summary == nil ? tree : nil,
-                     form: shownForm, forms: forms, long: nil,
-                     summary: summary, note: slot, baseTitle: exact?.baseTitle, plotNote: plotNote,
+                     form: shownForm, forms: forms, moreForms: moreForms,
+                     deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
+                     summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle, plotNote: plotNote,
                      status: message, fix: fix,
                      footer: footer, showsResult: message != nil || plot != nil || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
@@ -138,7 +142,7 @@ final class BarModel {
         if !rows.isEmpty {
             let source: String? = if case .target(let left, _)? = targetQuery { left } else { exampleExpression }
             return .suggestions(rows: rows, selected: highlighted(in: rows)?.id, source: source,
-                                answer: exampleAnswer, acceptsTab: isUnfinished)
+                                answer: exampleAnswer, acceptsTab: tabSuggestion(in: rows) != nil)
         }
         return input.isEmpty ? .recent : .none
     }
@@ -146,7 +150,14 @@ final class BarModel {
     private(set) var approximate = false
     private(set) var tree: MathNode?    // nil for LaTeX and Code, which are shown as source
     private(set) var shownForm = AnswerForm.exact
-    private(set) var forms: [AnswerForm] = []
+    private var resolution: Resolution?
+    var forms: [AnswerForm] { resolution?.presentationOffers.row ?? [] }
+    var moreForms: [AnswerForm] { resolution?.presentationOffers.named ?? [] }
+    func isDeferredForm(_ form: AnswerForm) -> Bool { resolution?.presentationOffers.deferred.contains(form) == true }
+    var moreTitle: String { moreForms.contains(shownForm) ? title(for: shownForm) : "More" }
+    var selectedFormIndex: Int? {
+        forms.firstIndex(of: shownForm) ?? (moreForms.contains(shownForm) ? forms.count : nil)
+    }
     var status: Status? { statusInput == input ? evaluationStatus : nil }
     var diagnostic: InputDiagnostic? { status == nil ? nil : layoutDiagnostic }
     var layoutDiagnostic: InputDiagnostic? {
@@ -233,6 +244,42 @@ final class BarModel {
         didSet { defaults?.set(textSize.rawValue, forKey: "textSize") }
     }
     var helpIsOpen = false
+    var keyboardFocus = BarFocus.input
+    private(set) var menuInitiator: BarFocus?
+    @ObservationIgnored var openMoreForms: (() -> Void)?
+
+    var nativeKeyboardNavigation: Bool {
+        #if DEBUG
+        if E2E.enabled { return false }
+        #endif
+        return NSApp?.isFullKeyboardAccessEnabled == true
+    }
+
+    var focusedSurface: BarFocus {
+        if menuInitiator != nil { return .menu }
+        if helpIsOpen { return .help }
+        return keyboardFocus
+    }
+
+    func nextKeyboardFocus(from focus: BarFocus, by direction: Int) -> BarFocus {
+        var loop: [BarFocus] = [.input]
+        if held == nil, !forms.isEmpty || !moreForms.isEmpty { loop.append(.forms) }
+        if held == nil, !suggestions.isEmpty { loop.append(.suggestions) }
+        if held == nil, canCopyResult { loop.append(.copy) }
+        let index = loop.firstIndex(of: focus) ?? 0
+        return loop[(index + direction + loop.count) % loop.count]
+    }
+
+    func dismissMoreForms() {
+        if let menuInitiator { keyboardFocus = menuInitiator }
+        menuInitiator = nil
+    }
+
+    func beginMoreForms() -> [AnswerForm] {
+        guard held == nil, !helpIsOpen, menuInitiator == nil, !moreForms.isEmpty else { return [] }
+        menuInitiator = keyboardFocus
+        return moreForms
+    }
     private(set) var helpExamples: [String: Answer] = [:]
 
     func loadHelpExamples() async {
@@ -264,7 +311,6 @@ final class BarModel {
     private var evaluation: Task<Void, Never>?
     private var progress: Task<Void, Never>?
     private var copyReset: Task<Void, Never>?
-    private var typedForm: AnswerForm?
     private struct WorkKey: Equatable {
         let input: String
         let form: AnswerForm
@@ -622,6 +668,18 @@ final class BarModel {
         return true
     }
 
+    func acceptTabSuggestion() -> Bool {
+        guard let suggestion = tabSuggestion(in: suggestions) else { return false }
+        return acceptSuggestion(suggestion)
+    }
+
+    private func tabSuggestion(in rows: [Suggestion]) -> Suggestion? {
+        if let explicit = selected(in: rows) { return explicit }
+        guard rows.count == 1, let only = rows.first, let completion, isUnfinished,
+              !only.ghost(after: completion.prefix).isEmpty else { return nil }
+        return only
+    }
+
     private func suggestionEdit(_ row: Suggestion) -> String? {
         guard let completion else { return nil }
         let updated = row.edit(input, prefix: completion.prefix)
@@ -896,6 +954,16 @@ final class BarModel {
 
     func title(for form: AnswerForm) -> String { form == .base ? exact?.baseTitle ?? form.title : form.title }
 
+    func formPhrase(_ form: AnswerForm, baseTitle: String? = nil) -> String {
+        if form == .base, let title = baseTitle ?? exact?.baseTitle { return "as " + title.lowercased() }
+        return form.phrase
+    }
+
+    func formTooltip(_ form: AnswerForm, baseTitle: String? = nil) -> String {
+        let label = form == .base ? baseTitle ?? title(for: form) : form.title
+        return "\(label) — type “\(formPhrase(form, baseTitle: baseTitle))”"
+    }
+
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
         if shownForm.isCode { return answer }
@@ -905,7 +973,7 @@ final class BarModel {
         return nil
     }
 
-    /// The one quiet fact on the right of the forms line.
+    /// The existing form note, also used independently of the right slot.
     var note: String? {
         if case let .assign(name, _)? = exact?.intent, presentedInput == input { return "↩ sets \(name)" }
         if answerTooLarge != nil { return nil }
@@ -933,19 +1001,27 @@ final class BarModel {
     }
 
     var slot: String? {
-        if case .assign? = exact?.intent, presentedInput == input { return note }
-        let condition = lastGood?.answer.conditionText
-        guard !answerStale, answerTooLarge == nil, let condition else { return note }
-        if shownForm == .code, let note { return "\(note) · without \(condition)" }
-        return condition
+        let condition = slotCondition
+        if shownForm == .code, let condition, let shownLanguage {
+            return "in \(shownLanguage.rawValue)  ·  without \(condition)"
+        }
+        let details = [condition, note == condition ? nil : note].compactMap { $0 }
+        return details.isEmpty ? nil : details.joined(separator: "  ·  ")
+    }
+
+    private var slotCondition: String? {
+        !answerStale && answerTooLarge == nil ? lastGood?.answer.conditionText : nil
     }
 
     private var spokenSlotCondition: String? {
-        guard let visible = lastGood?.answer.conditionText, !answerStale, answerTooLarge == nil else { return nil }
-        if case .assign? = exact?.intent, presentedInput == input { return nil }
+        guard let visible = slotCondition else { return nil }
         let spoken = visible == "Original denominators must be nonzero"
             ? visible : visibleConditions.map(\.spoken).joined(separator: ", ")
         if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), without \(spoken)" }
+        if let note, note != visible {
+            if note.hasPrefix("↩ ") { return spoken + ", Return " + note.dropFirst(2) }
+            return spoken + ", " + note
+        }
         return spoken
     }
 
@@ -991,7 +1067,7 @@ final class BarModel {
     private var pendingConversionSource: String? { Reading.pendingConversionSource(in: input) }
 
     /// Re-evaluates on every edit; a newer edit cancels the one still running.
-    func evaluate(continuing: Bool = false) {
+    func evaluate(continuing: Bool = false, preservingSelection: Bool = false) {
         revision &+= 1
         let generation = revision
         evaluation?.cancel()
@@ -1018,7 +1094,6 @@ final class BarModel {
             clear()
             if expression.allSatisfy(\.isWhitespace) { lastGood = nil }
             requestedForm = .exact
-            typedForm = nil
             evaluationStatus = nil
             return
         }
@@ -1147,38 +1222,43 @@ final class BarModel {
                     pendingDefinitions = updated
                 }
             } else { source = evaluationSource }
-            if exact.typed != typedForm || (newExpression && exact.typed?.isPolynomial == true) {
-                if let typed = exact.typed { requestedForm = typed }
-                else if typedForm == requestedForm { requestedForm = .exact }
-                typedForm = exact.typed
+            let authored = exact.authoredForm
+            if newExpression, !continuing, !preservingSelection {
+                requestedForm = authored ?? exact.polynomialForm ?? .exact
             }
             if restoredFullLine, let pasted, let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue) {
                 requestedForm = exact.isInteger && form == .factored ? .factors : form
             }
             let language = exact.codeLanguage ?? codeLanguage
             let code = Resolver.availableCode(for: exact, language: language)
-            var available = Resolver.offers(for: exact, code: code)
+            var available = Resolver.offers(for: exact, code: code, requested: requestedForm.id)
             if let pasted, restoredFullLine || expression == presentedInput,
                let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue), !available.contains(form) {
                 switch form {
                 case .decimal where exact.isReal, .latex where exact.tree != nil, .code where code != nil,
-                     .scientific where exact.isReal: available.append(form)
+                     .scientific where exact.isReal: available.named.append(form)
                 default: break
                 }
             }
             #if DEBUG
             if let launchForm {
-                if let form = available.first(where: { $0.id == launchForm }) { requestedForm = form }
+                let launchOffers = Resolver.offers(for: exact, code: code, requested: launchForm)
+                if let form = (launchOffers.row + launchOffers.named + launchOffers.equivalent).first(where: { $0.id == launchForm }) {
+                    requestedForm = form
+                    available = launchOffers
+                }
                 self.launchForm = nil
             }
             #endif
-            let selected = available.contains(requestedForm) ? requestedForm : exact.polynomialForm ?? available.first ?? .exact
-            if selected != requestedForm, exact.typed == requestedForm, requestedForm != .decimal, next == nil {
+            let selected = available.contains(requestedForm) ? requestedForm : exact.polynomialForm ?? available.row.first ?? .exact
+            if !available.contains(requestedForm), authored == requestedForm, requestedForm != .decimal, next == nil {
                 let plainNumber = !exact.isQuantity && !exact.isSolve && exact.tree?.isVector != true
                 let message = switch requestedForm {
                 case .scientific: "Scientific needs a real number"
                 case .code: "This answer has no \(language.rawValue) form"
                 case .latex: "This answer has no LaTeX form"
+                case .roman: "Roman needs a whole number from 1 to 9999"
+                case .octal: "Octal needs a whole number"
                 case .hex where !plainNumber, .binary where !plainNumber:
                     "\(requestedForm.title) needs a plain number"
                 default: "\(requestedForm.title) needs a whole number"
@@ -1211,7 +1291,11 @@ final class BarModel {
                     else if other == .base, let title = exact.baseTitle { "0 to " + title.lowercased() }
                     else { "" }
                 let formatMath = other == .decimal ? math : options
-                if other.isPolynomial, exact.isPolynomial, let value = exact.value {
+                if other.isRadix, let value = exact.value, exact.isInteger,
+                   other != .base || exact.radixRequest?.parameter != nil {
+                    let request = other == .base ? exact.radixRequest ?? FormRequest(.base) : FormRequest(other.id)
+                    shown = await engine.format(request, value: value, math: formatMath)
+                } else if other.isPolynomial, exact.isPolynomial, let value = exact.value {
                     shown = await engine.format(FormRequest(other.id), value: value, math: formatMath,
                                                 resuming: resume?.key == key ? resume?.checkpoint : nil, hold: hold)
                 } else if !pastes.isEmpty, let value = exact.value, other != .base {
@@ -1251,7 +1335,11 @@ final class BarModel {
             shownLanguage = shown.codeLanguage
             presentedInput = expression
             shownForm = selected
-            forms = available
+            let explicitEquivalent = available.equivalent.contains(selected) ? selected : authored
+            resolution = Resolver.presentation(source: exact, shown: shown, form: selected,
+                                               offers: available.selecting(explicitEquivalent),
+                                               input: EvaluationInput(expression, request: authored.map { FormRequest($0.id) },
+                                                                      math: options))
             answer = shown.text
             approximate = shown.approximate
             tree = shown.tree
@@ -1298,6 +1386,8 @@ final class BarModel {
             approximate = partial.approximate
             tree = partial.tree
             presentedInput = source
+            resolution = Resolver.presentation(source: partial, shown: partial, form: .exact, offers: FormOffers(),
+                                               input: EvaluationInput(source, math: key.math))
         }
         statusInput = input
         evaluationDiagnostic = nil
@@ -1355,7 +1445,7 @@ final class BarModel {
         presentedInput = nil
         answer = ""
         shownForm = .exact
-        forms = []
+        resolution = nil
         approximate = false
         tree = nil
         copied = false
@@ -1399,9 +1489,13 @@ final class BarModel {
 
     /// ⇥ and ⇧⇥ step through the forms, wrapping around.
     func cycleForm(by step: Int) -> Bool {
-        let current = forms.contains(requestedForm) ? requestedForm : shownForm
-        guard !isUnfinished, input == presentedInput, let i = forms.firstIndex(of: current) else { return false }
-        select(forms[(i + step + forms.count) % forms.count])
+        guard !isUnfinished, input == presentedInput, !forms.isEmpty else { return false }
+        let current = forms.contains(requestedForm) || moreForms.contains(requestedForm) ? requestedForm : shownForm
+        if let index = forms.firstIndex(of: current) {
+            select(forms[(index + step + forms.count) % forms.count])
+        } else {
+            select(step > 0 ? forms[0] : forms[forms.count - 1])
+        }
         return true
     }
 
@@ -1413,23 +1507,30 @@ final class BarModel {
     #endif
 
     func select(_ form: AnswerForm) {
-        guard pendingForm != form else { return }
+        guard pendingForm != form, shownForm != form || requestedForm != form else { return }
         if pendingForm == nil, form != .factors, !form.isPolynomial { holdPresentation() }
         requestedForm = form
-        evaluate()
+        evaluate(preservingSelection: true)
     }
 
     /// Esc steps down from a choice to the input to the panel.
     func escape(close: () -> Void) {
-        if helpIsOpen { helpIsOpen = false }
-        else if highlightedSuggestion != nil || argumentHint != nil {
+        if helpIsOpen { helpIsOpen = false; return }
+        if dismissCompletionSurface() { return }
+        if recentSelection != nil { dismissRecentSelection() }
+        else if input.isEmpty { close() }
+        else { replaceInput(input.startIndex..<input.endIndex, with: "") }
+    }
+
+    @discardableResult
+    func dismissCompletionSurface() -> Bool {
+        if highlightedSuggestion != nil || argumentHint != nil {
             if exact == nil { holdPresentation() }
             dismissSuggestions()
             if exact == nil { evaluate() }
+            return true
         }
-        else if recentSelection != nil { dismissRecentSelection() }
-        else if input.isEmpty { close() }
-        else { replaceInput(input.startIndex..<input.endIndex, with: "") }
+        return false
     }
 
     private func dismissSuggestions() {
@@ -1520,9 +1621,7 @@ final class BarModel {
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
         guard canCopy else { return nil }
-        return Resolver.copy(answer, tree: tree, form: shownForm.id, style: exactCopy,
-                             caretIsXOR: math.caretIsXOR, algebra: exact?.isPolynomial == true, conditions: visibleConditions,
-                             estimate: exact?.isEstimate == true, searchRange: exact?.searchRange)
+        return resolution?.copyText(style: exactCopy)
     }
 
     /// Divisor count from a prime factorisation: the product of each exponent plus one.

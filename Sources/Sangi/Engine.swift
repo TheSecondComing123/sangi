@@ -38,6 +38,26 @@ struct Answer: Sendable {
     var checkpoint: EngineValue?
     var intent: LineIntent = .evaluate
     var codeViews: [CodeLanguage: String] = [:]
+    var equivalentAlgebra: Int = 0
+    var deferredAlgebra: Int = 0
+    var supportsRoman = false
+
+    var authoredForm: AnswerForm? {
+        guard typed == .base else { return typed }
+        if baseTitle == "Octal" { return .octal }
+        if baseTitle == "Roman" { return .roman }
+        return .base
+    }
+
+    var radixRequest: FormRequest? {
+        guard let baseTitle else { return nil }
+        if baseTitle == "Octal" { return FormRequest(.octal) }
+        if baseTitle == "Roman" { return FormRequest(.roman) }
+        if baseTitle.hasPrefix("Base "), let base = Int(baseTitle.dropFirst(5)), (2...36).contains(base) {
+            return FormRequest(.base, parameter: .base(base))
+        }
+        return FormRequest(.base)
+    }
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
     var visibleConditions: [Condition] { conditions.filter(\.vanished) }
     var conditionText: String? {
@@ -104,6 +124,8 @@ struct NativeResultMetadata: Decodable, Sendable {
         let integer, hasUnits, isReal, canFactor, hasDistinctDecimal, isAlgebra: Bool
         let algebraForms: [FormID]
         let algebraForm: FormID?
+        let equivalentAlgebra, deferredAlgebra: Int
+        let roman: Bool
     }
     let offers: Offers
     let decimalDigits: Int
@@ -115,6 +137,8 @@ private struct LegacyFlags {
     let approximate, integer, error, stopped, units, real, factored, distinctDecimal, resumable, polynomial: Bool
     let algebraForms: [AnswerForm]
     let algebraForm: AnswerForm?
+    var equivalentAlgebra = 0, deferredAlgebra = 0
+    var roman = false
 
     static func decode(_ bits: Int32) -> Self {
         let forms = AnswerForm.allCases.filter {
@@ -124,7 +148,9 @@ private struct LegacyFlags {
                     stopped: bits & 8 != 0, units: bits & 16 != 0, real: bits & 32 != 0,
                     factored: bits & 64 != 0, distinctDecimal: bits & 128 != 0,
                     resumable: bits & 256 != 0, polynomial: bits & 512 != 0,
-                    algebraForms: forms, algebraForm: forms.first { $0.rawValue - 8 == Int(bits >> 15) })
+                    algebraForms: forms, algebraForm: forms.first { $0.rawValue - 8 == Int((bits >> 15) & 7) },
+                    equivalentAlgebra: Int((bits >> 18) & 31), deferredAlgebra: Int((bits >> 23) & 31),
+                    roman: bits & (1 << 28) != 0)
     }
 }
 
@@ -436,7 +462,9 @@ final class Engine: Sendable {
                             units: offers.hasUnits, real: offers.isReal, factored: offers.canFactor,
                             distinctDecimal: offers.hasDistinctDecimal, resumable: checkpoint != nil, polynomial: offers.isAlgebra,
                             algebraForms: offers.algebraForms.compactMap { AnswerForm(idOrLegacyAlias: $0.rawValue) },
-                            algebraForm: offers.algebraForm.flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) })
+                            algebraForm: offers.algebraForm.flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) },
+                            equivalentAlgebra: offers.equivalentAlgebra, deferredAlgebra: offers.deferredAlgebra,
+                            roman: offers.roman)
                     } else {
                         flagsDecoded = LegacyFlags.decode(flags)
                     }
@@ -544,7 +572,9 @@ final class Engine: Sendable {
                                                           retainedFidelity: metadata?.retainedFidelity ?? (flagsDecoded.approximate ? .rounded : .exact),
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
                                                           writtenForm: reading.writtenForm, formConflict: reading.formConflict,
-                                                          checkpoint: checkpoint, intent: intent, codeViews: codeViews))
+                                                          checkpoint: checkpoint, intent: intent, codeViews: codeViews,
+                                                          equivalentAlgebra: flagsDecoded.equivalentAlgebra,
+                                                          deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman))
                 }
             }
         } onCancel: {
@@ -565,6 +595,8 @@ final class Engine: Sendable {
         options.max_decimals = Int32(clamping: math.decimalPlaces)
         if case .places(let count) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_PLACES, value: Int32(clamping: count))
+        } else if case .base(let base) = form.parameter {
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base))
         }
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }

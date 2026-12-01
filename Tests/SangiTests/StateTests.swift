@@ -80,7 +80,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     model.input = "5 to scientific"
     model.evaluate()
     try #require(await waitUntil { model.shownForm == .scientific })
-    #expect(model.forms.contains(.scientific))
+    #expect(model.moreForms.contains(.scientific))
 
     model.input = "10^15 to scientific"
     model.evaluate()
@@ -299,7 +299,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
         ("255 as binary", .binary, "1111 1111"),
         ("255 to decimal", .decimal, "255"),
         ("5 m to decimal", .decimal, "5 m"),
-        ("255 to oct", .base, "0o377"),
+        ("255 to oct", .octal, "0o377"),
         ("255 to hex as code", .code, "255"),
         ("0.000001234 to sci", .scientific, "1.234E−6"),
     ] {
@@ -311,7 +311,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
     model.input = "solve x^2=4"
     await model.waitForEvaluation()
-    #expect(model.forms == [.exact, .latex])
+    #expect(model.forms == [.exact, .decimal, .latex])
 
     model.input = "1/0 + x"
     await model.waitForEvaluation()

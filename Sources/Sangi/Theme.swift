@@ -46,6 +46,12 @@ enum Theme {
     static let bodySize: CGFloat = 15
     static let buttonSize: CGFloat = 13
     static let formSize: CGFloat = 12
+    static let formTrackPull: CGFloat = 12
+    static let formTrackInset: CGFloat = 2
+    static let formTrackRadius: CGFloat = 8
+    static let formThumbRadius: CGFloat = 6
+    static let formDuration = 0.12
+    static let conditionSize: CGFloat = 13
     static let hintSize: CGFloat = 11
     static let scriptScale: CGFloat = 0.7
     static let binarySpace: CGFloat = 0.2222

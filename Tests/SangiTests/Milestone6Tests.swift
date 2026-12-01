@@ -81,6 +81,9 @@ import Testing
     #expect(model.copyText == #"2*math.sqrt(2) + __import__("fractions").Fraction(1, 3)"#)
     model.input = "sqrt(8)"
     await model.waitForEvaluation()
+    #expect(model.shownForm == .exact)
+    model.select(.code)
+    await model.waitForEvaluation()
     model.codeLanguage = .cpp
     await model.waitForEvaluation()
     #expect(model.copyText == "2.0*std::sqrt(2.0)" && model.note == "in C++")

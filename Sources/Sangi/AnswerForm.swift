@@ -5,13 +5,14 @@ import Foundation
 enum AnswerForm: Int, CaseIterable {
     case exact, decimal, hex, binary, factors, scientific, latex, code, base
     case combined, factored, expanded, partialFractions, division
+    case octal, roman
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
 
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
-         .combined, .factored, .expanded, .partialFractions, .longDivision][rawValue]
+         .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman][rawValue]
     }
 
     var title: String { id.label }
@@ -28,7 +29,17 @@ enum AnswerForm: Int, CaseIterable {
         }
     }
     var isCode: Bool { self == .latex || self == .code }
-    var isPolynomial: Bool { rawValue >= Self.combined.rawValue }
+    var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
+    var isRadix: Bool { self == .octal || self == .roman || self == .base }
+
+    var phrase: String {
+        switch self {
+        case .exact: "as exact"
+        case .factors, .factored: "as factored"
+        case .division: "as division"
+        default: "as " + title.lowercased()
+        }
+    }
 
     static func conditionedLatex(_ text: String) -> String {
         text.replacingOccurrences(of: " + ", with: "+").replacingOccurrences(of: " - ", with: "-")

@@ -9,11 +9,39 @@ private let alan = "x/(x^2+5x+6)-2/(x^2+4x+4)"
     let combined = await engine.evaluate(alan)
     #expect(combined.text == "(x² − 6) ∕ ((x + 2)² (x + 3))")
     #expect(combined.polynomialForm == .combined)
-    #expect(combined.polynomialForms == [.combined, .factored, .expanded, .partialFractions])
+    #expect(Resolver.offers(for: combined, code: nil).row == [.combined, .partialFractions, .expanded, .latex])
     #expect(combined.note == nil && combined.conditions.count == 2)
     if case .divide = combined.tree {} else { Issue.record("Expected one structured fraction") }
     #expect(await engine.evaluate(alan, form: .expanded).text == "(x² − 6) ∕ (x³ + 7x² + 16x + 12)")
     #expect(await engine.evaluate(alan, form: .partialFractions).text == "3 ∕ (x + 3) − 2 ∕ (x + 2)² − 2 ∕ (x + 2)")
+}
+
+@Test func longDivisionRecomposesWithLowerDegreeRemainder() async throws {
+    let engine = Engine()
+    let numerator = "x^4+5x^3+6x^2", denominator = "x^2-1"
+    let division = await engine.evaluate("(\(numerator))/(\(denominator))", form: .division)
+    #expect(division.text == "x² + 5x + 7 + (5x + 7) ∕ (x² − 1)")
+    let tree = try #require(division.tree)
+    let source = try #require(tree.exactCopy(.plain))
+    #expect(await engine.evaluate("together((\(source))*(\(denominator))-(\(numerator)))").text == "0")
+    guard case .add(let terms) = tree, case .divide(let remainder, _)? = terms.last else {
+        Issue.record("Expected a polynomial quotient plus a proper fraction")
+        return
+    }
+    let remainderSource = try #require(remainder.exactCopy(.plain))
+    #expect(await engine.evaluate("degree(\(remainderSource),x)").text == "1")
+}
+
+@Test func partialFractionsRecomposeWithRepeatedAndIrreduciblePoles() async throws {
+    let engine = Engine()
+    for denominator in ["(x+1)*(x+2)^2", "(x^2+1)^2*(x-1)"] {
+        let answer = await engine.evaluate("apart(1/(\(denominator)))")
+        let tree = try #require(answer.tree)
+        guard case .add(let terms) = tree else { Issue.record("Expected several fractions"); continue }
+        #expect(terms.count == 3)
+        let source = try #require(tree.exactCopy(.plain))
+        #expect(await engine.evaluate("together((\(source))*(\(denominator))-1)").text == "0")
+    }
 }
 
 @Test(arguments: [

@@ -3,7 +3,8 @@ import SwiftUI
 /// The bar: gutter at 18 pt, text at 52 pt, answer and copy on the right edge; the status and forms lines under them.
 struct BarView: View {
     @Bindable var model: BarModel
-    @FocusState private var focused: Bool
+    @FocusState private var focus: BarFocus?
+    @Namespace private var formThumb
     @State private var answerSize = CGSize.zero
     @State private var fieldWidth: CGFloat = 0
     @State private var previewFits = false
@@ -35,7 +36,7 @@ struct BarView: View {
                                 .allowsHitTesting(!hidden)
                                 .accessibilityHidden(hidden)
                         }
-                        if !shown.forms.isEmpty { formsLine(shown).e2eView("forms") }
+                        if !shown.forms.isEmpty || !shown.moreForms.isEmpty { formsLine(shown).e2eView("forms") }
                     }
                     if let warning = model.recentWarning { statusLine(.warning(AttributedString(warning))) }
                     if !shown.variables.isEmpty && !shown.footer.showsSuggestions {
@@ -59,6 +60,12 @@ struct BarView: View {
         #if DEBUG
         .transformEnvironment(\.displayScale) { if E2E.enabled { $0 = E2E.snapshotScale } }
         #endif
+        .onChange(of: model.focusedSurface) { _, surface in
+            if surface != .help && surface != .menu { focus = surface }
+        }
+        .onChange(of: focus) { _, surface in
+            if let surface, !model.helpIsOpen, model.menuInitiator == nil { model.keyboardFocus = surface }
+        }
         .background {
             if shown.showsResult, !model.helpIsOpen, !shown.answer.isEmpty, shown.plot == nil {
                 answerView(shown, inline: true).hidden().accessibilityHidden(true)
@@ -292,9 +299,9 @@ struct BarView: View {
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
         #if DEBUG
-        let drawCaret = focused || E2E.measuresCaret
+        let drawCaret = focus == .input || E2E.measuresCaret
         #else
-        let drawCaret = focused
+        let drawCaret = focus == .input
         #endif
         return InputLine(held: held) {
             ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
@@ -304,9 +311,9 @@ struct BarView: View {
                     .font(Theme.math(inputSize))
                     .foregroundStyle(visible ? Color.clear : Theme.ink2)
                     .tint(Theme.accent)
-                    .focused($focused)
+                    .focused($focus, equals: .input)
                     .e2eBaseline("field-baseline")
-                    .onChange(of: visible && focused, initial: true) { _, hidden in model.hideCaret?(hidden) }
+                    .onChange(of: visible && focus == .input, initial: true) { _, hidden in model.hideCaret?(hidden) }
                     .onChange(of: isLong) { model.keepCaretVisible?() }
                     .onChange(of: model.reservedCardHeight != nil) { _, reserved in
                         if !reserved { model.keepCaretVisible?() }
@@ -424,7 +431,9 @@ struct BarView: View {
                 .accessibilityHidden(liveIDs?.contains(row.id) == false)
             }
             if !rows.isEmpty {
-                Text(acceptsTab ? "⇥ accept · ↑↓ choose · esc dismiss" : "↑↓ choose · esc dismiss")
+                Text(model.keyboardFocus == .suggestions ? "↩ accept · ↑↓ choose · esc dismiss"
+                     : acceptsTab && !model.nativeKeyboardNavigation ? "⇥ accept · ↑↓ choose · esc dismiss"
+                     : "↑↓ choose · esc dismiss")
                     .font(.system(size: hintSize))
                     .foregroundStyle(Theme.ink3)
                     .frame(minHeight: Theme.hit)
@@ -437,6 +446,8 @@ struct BarView: View {
         .padding(.horizontal, Theme.recentListInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Suggestions")
+        .focusable(!rows.isEmpty && model.held == nil)
+        .focused($focus, equals: .suggestions)
         .accessibilityHidden(rows.isEmpty)
         .e2eView("suggestions")
         .transaction { $0.animation = nil; $0.disablesAnimations = true }
@@ -452,7 +463,7 @@ struct BarView: View {
     private func suggestionOption(_ row: Suggestion, selected: Bool, source: String?, answer: Answer?) -> some View {
         Button {
             model.acceptSuggestion(row)
-            focused = true
+            focus = .input
         } label: {
             let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
@@ -633,7 +644,7 @@ struct BarView: View {
     private func recentOption(_ row: RecentEntry, selected: Bool, accept: (() -> Void)? = nil) -> some View {
         Button {
             if let accept { accept() } else { model.reuse(row) }
-            focused = true
+            focus = .input
         } label: {
             HStack(spacing: 16) {
                 ViewThatFits {
@@ -708,7 +719,7 @@ struct BarView: View {
             if let fix {
                 Button {
                     model.applyFix()
-                    focused = true
+                    focus = .input
                 } label: {
                     HStack(spacing: 6) {
                         HStack(spacing: 4) {
@@ -732,7 +743,7 @@ struct BarView: View {
                 let key = continuing ? "⌘↩" : "⌘."
                 Button {
                     if continuing { model.applyFix() } else { _ = model.stop() }
-                    focused = true
+                    focus = .input
                 } label: {
                     HStack(spacing: 6) {
                         Text(label).font(.system(size: buttonSize)).foregroundStyle(Theme.ink2)
@@ -759,7 +770,7 @@ struct BarView: View {
                 ForEach(variables, id: \.name) { variable in
                     Button {
                         model.insertVariable(variable.name)
-                        focused = true
+                        focus = .input
                     } label: {
                         HStack(spacing: bodySize * Theme.relationSpace) {
                             Text(MathView.mathItalic(variable.name)).font(Theme.math(bodySize)).e2eGlyph(variable.name)
@@ -795,77 +806,123 @@ struct BarView: View {
 
     /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
     private func formsLine(_ shown: BarModel.Shown) -> some View {
-        let polynomial = shown.forms.contains(where: \.isPolynomial)
-        let inlineNote = scale < 1.5 && (!polynomial || shown.spokenConditions != nil && (shown.note?.count ?? 0) <= 32)
-        let segments = HStack(spacing: 0) {
-                ForEach(shown.forms, id: \.self) { form in
-                    let on = form == shown.form
-                    Button { model.select(form) } label: {
-                        Text(form == .base ? shown.baseTitle ?? form.title : form.title)
-                            .font(.system(size: formSize, weight: on ? .medium : .regular))
-                            .foregroundStyle(on ? Theme.ink : form == model.pendingForm ? Theme.accent : Theme.ink3)
-                            .padding(.vertical, 4)
-                            .padding(.horizontal, scale == 1 ? 10 : 6)
-                            .background {
-                                if on { RoundedRectangle(cornerRadius: 6).fill(Theme.seg).shadow(color: Theme.segShadow, radius: 1, y: 1) }
-                            }
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(ParkedButtonStyle())
-                    .disabled(model.held != nil)
-                    .accessibilityHidden(model.held != nil)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                    .accessibilityValue(form == model.pendingForm ? "Pending" : "")
-                    .id(form)
-                }
+        let count = shown.forms.count + (shown.moreForms.isEmpty ? 0 : 1)
+        let pickedMore = shown.moreForms.contains(shown.form)
+        let pendingMore = model.pendingForm.map(shown.moreForms.contains) ?? false
+        let formFocus = model.keyboardFocus == .forms
+        let hint = formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
+        return FormsLayout(slotOnOwnLine: scale >= 1.5) {
+            ForEach(0..<count, id: \.self) { line in
+                RoundedRectangle(cornerRadius: Theme.formTrackRadius).fill(Theme.wash)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .e2eFormTrack(line)
+                    .layoutValue(key: FormsLayoutRole.self, value: .track(line))
             }
-            .padding(2)
-            .background(Theme.wash, in: .rect(cornerRadius: 8))
-            .padding(.leading, polynomial ? 0 : -12)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Answer form")
-        return HStack(spacing: Theme.rowGap) {
-            if polynomial {
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal) { segments.fixedSize(horizontal: true, vertical: false) }
-                        .scrollIndicators(.never)
-                        .onChange(of: model.pendingForm ?? shown.form, initial: true) {
-                            scroll.scrollTo(model.pendingForm ?? shown.form)
-                        }
+            ForEach(shown.forms, id: \.self) { form in
+                Button { model.select(form) } label: {
+                    formChip(form.title, selected: form == shown.form, pending: form == model.pendingForm)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-                segments
+                .buttonStyle(ParkedButtonStyle())
+                .focusable(false)
+                .disabled(model.held != nil)
+                .accessibilityHidden(model.held != nil)
+                .help(model.formTooltip(form, baseTitle: shown.baseTitle))
+                .accessibilityAddTraits(form == shown.form ? .isSelected : [])
+                .accessibilityValue(form == model.pendingForm ? "Pending" : "")
             }
-            Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
-                .accessibilityLabel("Tab for next form")
-            Spacer(minLength: 0)
-            if inlineNote { formNote(shown.note, readWithAnswer: shown.spokenConditions != nil) }
+            if !shown.moreForms.isEmpty {
+                let label = if pickedMore { shown.form == .base ? shown.baseTitle ?? shown.form.title : shown.form.title }
+                    else if pendingMore, let pending = model.pendingForm { model.title(for: pending) }
+                    else { "More" }
+                Button { model.openMoreForms?() } label: {
+                    formChip(label, selected: pickedMore, pending: pendingMore, disclosure: true)
+                }
+                .buttonStyle(ParkedButtonStyle())
+                .focusable(false)
+                .disabled(model.held != nil)
+                .help(pickedMore ? model.formTooltip(shown.form, baseTitle: shown.baseTitle) : "More forms")
+                .accessibilityHidden(true)
+                .background(MoreFormsAnchor(model: model))
+            }
+            Text(hint).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
+                .accessibilityLabel(formFocus ? "Left or right arrow for forms" : "Tab for next form")
+                .accessibilityHidden(hint.isEmpty)
+                .layoutValue(key: FormsLayoutRole.self, value: .hint)
+            // Keep a layout subview even when the slot is empty.
+            ZStack(alignment: .leading) {
+                formNote(shown.note, condition: shown.slotCondition, readWithAnswer: shown.spokenConditions != nil)
+            }
+            .e2eFormSlot()
+            .layoutValue(key: FormsLayoutRole.self, value: .slot)
         }
-        .frame(minHeight: Theme.hit)
-        .padding(.leading, Theme.textColumn)
+        .coordinateSpace(name: "form-flow")
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.formDuration), value: shown.form)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Answer form")
+        .focusable()
+        .focused($focus, equals: .forms)
+        .focusEffectDisabled()
+        .padding(.leading, Theme.textColumn - Theme.formTrackPull)
         .padding(.trailing, Theme.barInset)
-        .padding(.bottom, inlineNote || shown.note == nil ? Theme.rowInset : 4)
-        .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
-            if !inlineNote, shown.note != nil {
-                formNote(shown.note, readWithAnswer: shown.spokenConditions != nil).padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
-                    .padding(.bottom, Theme.rowInset)
-            }
-        }
+        .padding(.bottom, Theme.rowInset)
     }
 
-    @ViewBuilder private func formNote(_ note: String?, readWithAnswer: Bool) -> some View {
+    private func formChip(_ title: String, selected: Bool, pending: Bool, disclosure: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: formSize, weight: selected ? .medium : .regular))
+                .foregroundStyle(selected ? Theme.ink : pending ? Theme.accent : Theme.ink3)
+            if disclosure {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9 * scale))
+                    .foregroundStyle(Theme.ink3)
+                    .accessibilityHidden(true)
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, Theme.formTrackPull - Theme.formTrackInset)
+        .padding(.vertical, 4)
+        .frame(minWidth: Theme.hit, minHeight: Theme.hit)
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: Theme.formThumbRadius)
+                    .fill(Theme.seg)
+                    .shadow(color: Theme.segShadow, radius: 1, y: 1)
+                    .padding(.vertical, 3)
+                    .matchedGeometryEffect(id: "form-thumb", in: formThumb)
+            }
+        }
+        .overlay {
+            if selected && model.keyboardFocus == .forms {
+                RoundedRectangle(cornerRadius: Theme.formThumbRadius)
+                    .strokeBorder(Theme.accent, lineWidth: 1)
+                    .padding(.vertical, 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(.rect)
+    }
+
+    @ViewBuilder private func formNote(_ note: String?, condition: String?, readWithAnswer: Bool) -> some View {
         if let note {
             let spoken = if note.hasPrefix("↩ ") { "Return " + note.dropFirst(2) }
                 else if note.hasPrefix("≈ ") { "approximately " + note.dropFirst(2) }
                 else { note }
-            Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
+            Text(styledSlot(note, condition: condition)).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .lineLimit(note.hasPrefix("↩ ") ? 1 : nil)
                 .accessibilityLabel(spoken)
                 .accessibilityHidden(readWithAnswer)
                 .e2eGlyph(note).e2eGlyphs("note")
                 .e2eView("note")
         }
+    }
+
+    private func styledSlot(_ text: String, condition: String?) -> AttributedString {
+        var label = AttributedString(text)
+        if let condition, let range = label.range(of: condition) { label[range].font = Theme.math(Theme.conditionSize * scale) }
+        return label
     }
 
     /// Washi: paper over a blur, grain behind the content. Reduce Transparency makes it solid; Increase Contrast drops the grain.
@@ -912,6 +969,7 @@ struct BarView: View {
             .contentShape(.rect)
         }
         .buttonStyle(ParkedButtonStyle(parked: model.held != nil))
+        .focused($focus, equals: .copy)
         .padding(.trailing, -6)   // pulled right by its inset so the icon's edge meets the right line
         .help("\(label) (⌘C)")
         .accessibilityLabel(label)
@@ -1032,6 +1090,8 @@ private struct ParkedButtonStyle: ButtonStyle {
 #if !DEBUG
 extension View {
     func e2eView(_ name: String) -> some View { self }
+    func e2eFormTrack(_ line: Int) -> some View { self }
+    func e2eFormSlot() -> some View { self }
     func e2eGlyphs(_ region: String) -> some View { self }
     func e2eGlyph(_ text: String, region: String? = nil, active: Bool = true) -> some View { self }
     func e2eBaseline(_ name: String, active: Bool = true) -> some View { self }

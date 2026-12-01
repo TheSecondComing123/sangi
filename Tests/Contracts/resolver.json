@@ -161,9 +161,8 @@
       "selectedForm": "combined",
       "rowForms": [
         "combined",
-        "factored",
-        "expanded",
         "partial-fractions",
+        "expanded",
         "latex"
       ],
       "answer": "(x² − 6) ∕ ((x + 2)² (x + 3))",
@@ -174,12 +173,20 @@
         {
           "text": "x ≠ −2",
           "vanished": false,
-          "predicate": {"kind": "notEqual", "symbol": "x", "value": "-2"}
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          }
         },
         {
           "text": "x ≠ −3",
           "vanished": false,
-          "predicate": {"kind": "notEqual", "symbol": "x", "value": "-3"}
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-3"
+          }
         }
       ],
       "visibleConditions": [],
@@ -205,7 +212,6 @@
       "rowForms": [
         "combined",
         "factored",
-        "expanded",
         "partial-fractions",
         "long-division",
         "latex"
@@ -218,7 +224,11 @@
         {
           "text": "x ≠ 1",
           "vanished": false,
-          "predicate": {"kind": "notEqual", "symbol": "x", "value": "1"}
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
         }
       ],
       "visibleConditions": [],

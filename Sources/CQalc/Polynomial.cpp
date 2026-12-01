@@ -72,6 +72,8 @@ static void appendSum(std::string &sum, const std::string &term) {
     sum += term;
 }
 
+static unsigned offer(Form form) { return 1u << (int(form) - int(Form::combined)); }
+
 class Algebra {
     const std::vector<std::string> &variables;
     Context context;
@@ -255,6 +257,38 @@ class Algebra {
         return out;
     }
 
+    // For primitive linear polynomials and irreducible primitive quadratics,
+    // factored() emits exactly the expanded text. Check only bounded cases.
+    bool unchangedByFactoring(const fmpz_mpoly_struct *p) const {
+        if (constant(p)) return true;
+        const auto d = degree(p);
+        if (d > 2 || (d == 2 && variables.size() != 1) ||
+            fmpz_sgn(fmpz_mpoly_leadcoeff(p)) <= 0) return false;
+        fmpz_t content;
+        fmpz_init(content);
+        for (slong i = 0; i < p->length && !fmpz_is_one(content); ++i)
+            fmpz_gcd(content, content, p->coeffs + i);
+        const bool primitive = fmpz_is_one(content);
+        fmpz_clear(content);
+        if (!primitive || d == 1) return primitive;
+        fmpz_poly_t z;
+        fmpz_poly_init(z);
+        const bool univariate = fmpz_mpoly_get_fmpz_poly(z, p, 0, context.value);
+        fmpz_t discriminant;
+        fmpz_init(discriminant);
+        if (univariate) {
+            fmpz_mul(discriminant, z->coeffs + 2, z->coeffs);
+            fmpz_mul_2exp(discriminant, discriminant, 2);
+            fmpz_neg(discriminant, discriminant);
+            fmpz_addmul(discriminant, z->coeffs + 1, z->coeffs + 1);
+        }
+        const bool irreducible = univariate &&
+            (fmpz_sgn(discriminant) < 0 || !fmpz_is_square(discriminant));
+        fmpz_clear(discriminant);
+        fmpz_poly_clear(z);
+        return irreducible;
+    }
+
     void univariate(Univariate &q, const fmpz_mpoly_struct *p) const {
         fmpz_poly_t z;
         fmpz_poly_init(z);
@@ -423,20 +457,34 @@ public:
                 if (!rational && degree(r.num()) < 2) return {};
                 form = rational ? Form::combined : Form::expanded;
             }
-            if (rational) result.forms |= 1u << (int(Form::combined) - 9);
+            if (rational) result.forms |= offer(Form::combined);
             if (rational || degree(r.num()) >= 2 || form == Form::factored || form == Form::expanded) {
-                result.forms |= 1u << (int(Form::factored) - 9);
-                result.forms |= 1u << (int(Form::expanded) - 9);
+                result.forms |= offer(Form::factored) | offer(Form::expanded);
             }
+            const bool improper = degree(r.num()) >= degree(r.den());
             if (fraction && variables.size() == 1) {
-                result.forms |= 1u << (int(Form::apart) - 9);
-                if (degree(r.num()) >= degree(r.den())) result.forms |= 1u << (int(Form::division) - 9);
+                result.forms |= offer(Form::apart);
+                if (improper) result.forms |= offer(Form::division);
             }
-            if (preferred != Form::automatic && (result.forms & (1u << (int(preferred) - 9)))) form = preferred;
-            result.forms |= 1u << (int(form) - 9);
+            if (preferred != Form::automatic && (result.forms & offer(preferred))) form = preferred;
+            result.forms |= offer(form);
             result.form = form;
-            if (form == Form::combined) result.display = ratio(print(r.num()), factored(r.den()));
-            if (form == Form::factored) result.display = ratio(factored(r.num()), factored(r.den()));
+            const bool sameNumerator = unchangedByFactoring(r.num());
+            const bool sameDenominator = unchangedByFactoring(r.den());
+            if (sameNumerator) result.equivalentForms |= offer(Form::factored);
+            if (rational && sameDenominator) result.equivalentForms |= offer(Form::expanded);
+            if (fraction && !improper && sameDenominator && variables.size() == 1 &&
+                !zero(r) && fmpz_sgn(fmpz_mpoly_leadcoeff(r.num())) > 0)
+                result.equivalentForms |= offer(Form::apart);
+            if (degree(r.num()) > (variables.size() == 1 ? 16 : 8))
+                result.deferredForms |= offer(Form::factored);
+            if (degree(r.den()) > 16) result.deferredForms |= offer(Form::apart);
+            if (form == Form::combined || form == Form::factored) {
+                const auto numerator = print(r.num());
+                const auto denominator = print(r.den());
+                const auto shownDenominator = sameDenominator ? denominator : factored(r.den());
+                result.display = ratio(form == Form::combined || sameNumerator ? numerator : factored(r.num()), shownDenominator);
+            }
             if (form == Form::expanded) result.display = result.value;
             if (form == Form::apart || form == Form::division) {
                 if (variables.size() > 1) throw std::runtime_error("This form needs one variable");

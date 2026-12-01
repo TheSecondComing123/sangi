@@ -685,7 +685,7 @@ struct Reading: Equatable {
                     if form == .factors { form = .exact }
                     expand = true
                 } else if let title = Self.baseName(key) {
-                    record(.base)
+                    record(title == "Octal" ? .octal : title == "Roman" ? .roman : .base)
                     form = .base
                     baseTitle = title
                     baseTarget = word
