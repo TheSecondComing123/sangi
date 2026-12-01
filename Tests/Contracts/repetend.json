@@ -1,0 +1,333 @@
+[
+  {
+    "id": "repeat-third",
+    "source": "0.(3)",
+    "request": {
+      "form": "fraction"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "1 ∕ 3",
+      "copy": "1/3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-sixth",
+    "source": "0.1(6)",
+    "request": {
+      "form": "fraction"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "1 ∕ 6",
+      "copy": "1/6",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-space",
+    "source": "0.1 (6)",
+    "request": {
+      "form": "fraction"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "3 ∕ 5",
+      "copy": "3/5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-star",
+    "source": "0.1*6",
+    "request": {
+      "form": "fraction"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "3 ∕ 5",
+      "copy": "3/5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-zeroes",
+    "source": "0.(03)",
+    "request": {
+      "form": "fraction"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "fraction",
+      "selectedForm": "fraction",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "1 ∕ 33",
+      "copy": "1/33",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-list",
+    "source": "[0.(3), 0.5]",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "[(1 ∕ 3)  (1 ∕ 2)]",
+      "copy": "[1/3, 1/2]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-copy",
+    "source": "1/6",
+    "request": {
+      "form": "decimal"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "0.1¯6",
+      "copy": "0.1(6)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-unicode-copy",
+    "source": "1/6",
+    "request": {
+      "form": "decimal",
+      "copyStyle": "unicode"
+    },
+    "cliExit": 0,
+    "swiftOnly": true,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "0.1¯6",
+      "copy": "0.1¯6",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-default",
+    "source": "0.1(6)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "notation-decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "0.1¯6",
+      "copy": "0.1(6)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "repeat-ellipsis",
+    "source": "0.1666...",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "invalid-input",
+        "message": "Mark the repeating digits, e.g. 0.1(6)"
+      }
+    }
+  }
+]

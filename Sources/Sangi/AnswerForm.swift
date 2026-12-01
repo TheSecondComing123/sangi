@@ -119,6 +119,11 @@ extension MathNode {
     @MainActor static let repeatingNumber = /([−-]?[0-9]*\.[0-9]*)¯([0-9]+)/
     @MainActor static let scientificNumber = /([−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))[Ee]([+−-]?[0-9]+)/
     @MainActor static let fractionNumber = #/([−-]?)([0-9]+)\s*[/∕]\s*([0-9]+)/#
+    static func plainRepetends(_ text: String) -> String {
+        guard text.contains("¯") else { return text }
+        return text.replacing(/¯([0-9]+)/) { "(\($0.1))" }
+    }
+
     @MainActor var spoken: String {
         switch self {
         case .number(let v):
@@ -321,7 +326,7 @@ extension MathNode {
                 let node = MathNode.variable(unsigned)
                 return (negative ? MathNode.negate(node) : node).source(style, quoteAlgebraSymbols: quoteAlgebraSymbols)
             }
-            guard style.isCode else { return style == .unicode ? value : n }
+            guard style.isCode else { return style == .unicode ? value : Self.plainRepetends(n) }
             if style == .code(.python), let scientific = Self.scientificParts(n), !scientific.0.contains("."),
                let power = Int(scientific.1), power >= 0 {
                 return scientific.0 == "1" ? "10**\(power)" : "(\(scientific.0)*10**\(power))"

@@ -790,6 +790,6 @@ struct Resolver: Sendable {
         }
         guard form == .decimal else { return text }
         if let tree, tree.hasAngleConvention { return tree.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
-        return text.replacing(/¯([0-9]+)/) { "(\($0.1))" }
+        return style == .unicode ? text : MathNode.plainRepetends(text)
     }
 }

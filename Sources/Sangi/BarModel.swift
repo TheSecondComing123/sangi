@@ -13,6 +13,18 @@ struct RecentEntry: Codable, Identifiable {
     let logReading: String?
     let retained: ResultClipboard.Payload?
     let pastedValues: [BarModel.PastedValue]?
+    let usesRepetendGrammar: Bool?
+
+    var needsRepetendReplay: Bool {
+        // Earlier Recent entries may have saved implicit multiplication for
+        // a spelling that now denotes a repeating decimal.
+        guard usesRepetendGrammar != true, retained != nil else { return false }
+        let normalized = Reading.normalizedCharacters(input)
+        guard Reading.mayContainRepetend(normalized) else { return false }
+        return Reading.numbers(normalized, display: true).0.matches(of: Reading.token).contains {
+            Reading.repetendParts($0.0) != nil
+        }
+    }
 
     @MainActor var spoken: String {
         let value = Answer(text: text, approximate: approximate, tree: tree).spoken
@@ -31,6 +43,7 @@ struct RecentEntry: Codable, Identifiable {
         logReading = answer.logReading
         self.retained = retained
         self.pastedValues = pastedValues
+        usesRepetendGrammar = true
     }
 }
 
@@ -807,7 +820,7 @@ final class BarModel {
 
     func reuse(_ row: RecentEntry) {
         replaceInput(input.startIndex..<input.endIndex, with: row.input) {
-            let restored = row.retained.map {
+            let restored = (row.needsRepetendReplay ? nil : row.retained).map {
                 PastedValue(range: NSRange(location: 0, length: row.input.utf16.count), payload: $0, fallback: row.input)
             }
             presetPasteState = PasteState(input: input, values: pastedValues)

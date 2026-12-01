@@ -44,6 +44,13 @@ struct HelpView: View {
 
     static let keysFooter = "⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"
 
+    private var visibleScreenHeight: CGFloat {
+        #if DEBUG
+        if E2E.enabled { return E2E.helpScreenHeight }
+        #endif
+        return NSScreen.main?.visibleFrame.height ?? 800
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.line).frame(height: Theme.hairline).accessibilityHidden(true)
@@ -51,7 +58,7 @@ struct HelpView: View {
             else {
                 ScrollView { reference }
                     .scrollIndicators(.visible)
-                    .frame(maxHeight: max(240, (NSScreen.main?.visibleFrame.height ?? 800) * 0.8 - Theme.inputSize * scale - 48))
+                    .frame(maxHeight: max(240, visibleScreenHeight * 0.8 - Theme.inputSize * scale - 48))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

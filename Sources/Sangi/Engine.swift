@@ -755,7 +755,8 @@ final class Engine: Sendable {
     private static func bind(_ expression: String, scopes: [ScopeRegion], angles: [Range<String.Index>: String] = [:],
                              values: [String: EngineValue],
                              request: Request?, aliases: [String: String] = [:], collectReferences: Bool = false) -> BoundSource {
-        guard !scopes.isEmpty || !angles.isEmpty || !values.isEmpty || collectReferences else {
+        let hasRepetendSyntax = Reading.mayContainRepetend(expression)
+        guard !scopes.isEmpty || !angles.isEmpty || !values.isEmpty || collectReferences || hasRepetendSyntax else {
             return BoundSource(source: expression, aliases: aliases)
         }
         var bound = BoundSource(source: "", aliases: aliases)
@@ -818,6 +819,19 @@ final class Engine: Sendable {
             }
             let contextual = scope.contextual > 0
             let explicitUnit = unitContext.consume(tokens, at: i, contextual: contextual, valueKind: kind)
+            if hasRepetendSyntax, let rational = Reading.exactRepetend(token.0) {
+                // A bare function takes an adjacent power, postfix or unit with
+                // a numeric argument. Keep that grammar when the ratio adds parentheses.
+                if i > 0 {
+                    let previous = tokens[i - 1]
+                    if ["√", "∛"].contains(previous.0) || previous.range.upperBound < index
+                        && previous.0.wholeMatch(of: Reading.name) != nil && qalc_is_function(String(previous.0)) != 0 {
+                        bound.source += "+"
+                    }
+                }
+                bound.source += rational
+                continue
+            }
             if let angle = angles[token.range] {
                 if name == "°" {
                     if i > 0, tokens[i - 1].0.wholeMatch(of: Reading.name) != nil { bound.source += "*deg" }

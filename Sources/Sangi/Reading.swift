@@ -83,7 +83,74 @@ struct Reading: Equatable {
     }
 
     static let previewLimit = 512
-    static var token: Regex<Substring> { #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./# }
+    static var token: Regex<Substring> {
+        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./#
+            .wordBoundaryKind(.simple)
+    }
+    private static let repetendLimit = 1_000
+
+    // Both public copy spellings are single tokens. Keep the authored decimal
+    // through intent and notation selection, then expand it at the engine boundary.
+    static func repetendParts(_ token: Substring) -> (head: Substring, period: Substring)? {
+        guard token.first?.isNumber == true || token.first == ".",
+              let mark = token.firstIndex(where: { $0 == "(" || $0 == "¯" }),
+              token[..<mark].contains(".") else { return nil }
+        let tail = token[token.index(after: mark)...]
+        return (token[..<mark], token[mark] == "(" ? tail.dropLast() : tail)
+    }
+
+    static func mayContainRepetend(_ source: String) -> Bool {
+        source.contains(".") && (source.contains(")") || source.contains("¯"))
+    }
+
+    static func exactRepetend(_ token: Substring) -> String? {
+        guard let (head, period) = repetendParts(token), let dot = head.firstIndex(of: ".") else { return nil }
+        let fractionalDigits = head[head.index(after: dot)...].utf8.count
+        let prefix = head.utf8.filter { $0 != 46 }
+        var digits = prefix + period.utf8
+        // Subtract the nonrepeating prefix from the digits through one full period.
+        // Pass a numeric ratio so a unit denominator does not look like symbolic algebra.
+        var subtrahend = prefix.reversed().makeIterator()
+        var borrow = 0
+        for index in digits.indices.reversed() {
+            let difference = Int(digits[index]) - Int(subtrahend.next() ?? 48) - borrow
+            borrow = difference < 0 ? 1 : 0
+            digits[index] = UInt8(48 + difference + 10 * borrow)
+        }
+        let numerator = String(decoding: digits.drop(while: { $0 == 48 }), as: UTF8.self)
+        let denominator = String(repeating: "9", count: period.utf8.count) + String(repeating: "0", count: fractionalDigits)
+        return "(\(numerator.isEmpty ? "0" : numerator)/\(denominator))"
+    }
+
+    private static func repetendIssue(in source: String, tokens: [Regex<Substring>.Match],
+                                      context: ((String.Index) -> Character?)? = nil) -> InputDiagnostic? {
+        let checkEllipsis = source.contains("...") || source.contains("…")
+        for (i, token) in tokens.enumerated() {
+            if let (head, period) = repetendParts(token.0) {
+                if head.utf8.count - 1 + period.utf8.count > repetendLimit {
+                    return .issue("Use at most \(repetendLimit) digits in a repeating decimal", in: source, on: token.range)
+                }
+                if let context, i + 2 < tokens.count, context(token.range.lowerBound) != "[",
+                   tokens[i + 1].0.allSatisfy(\.isWhitespace), tokens[i + 2].0.first?.isNumber == true {
+                    let gap = tokens[i + 1].range
+                    return .issue("Missing operator", in: source, on: gap, replacing: gap,
+                                  with: " × ", label: "Add an operator", example: "×")
+                }
+            }
+            if checkEllipsis, token.0.wholeMatch(of: /(?:[0-9]+)?\.[0-9]+/) != nil {
+                let suffix = source[token.range.upperBound...].drop(while: \.isWhitespace)
+                let length = suffix.hasPrefix("...") ? 3 : suffix.hasPrefix("…") ? 1 : 0
+                guard length > 0 else { continue }
+                let end = suffix.index(suffix.startIndex, offsetBy: length)
+                let tail = suffix[end...].drop(while: \.isWhitespace)
+                // An explicit right endpoint is the calculator's range syntax.
+                guard tail.isEmpty || tail.first.map({ "),];}".contains($0) }) == true
+                        || tail.prefixMatch(of: /(?:to|in|as|into)\b/.ignoresCase()) != nil else { continue }
+                return .issue("Mark the repeating digits, e.g. 0.1(6)", in: source, on: suffix.startIndex..<end)
+            }
+        }
+        return nil
+    }
     static var name: Regex<Substring> { /[\p{L}_][\p{L}\p{Nd}_]*/ }
     static var derivative: Regex<(Substring, Substring?, Substring?, Substring?, Substring?, Substring?)> {
         /(?:d([¹²³⁴⁵⁶⁷⁸⁹]*)\/d(\p{L})[¹²³⁴⁵⁶⁷⁸⁹]*|∂\/∂(\p{L}))(?:(?:\s+|(?=\())(.+?)(?:\s+at\s+(?:\p{L}\s*=\s*)?(.+))?)?/
@@ -473,6 +540,7 @@ struct Reading: Equatable {
             $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
         }.map(\.range)
         let context = separatorContexts(in: source, tokens: tokens)
+        if let issue = repetendIssue(in: source, tokens: tokens, context: context) { return (source, issue) }
         if source.contains(" "),
            let split = source.matches(of: /(\d)([  ]* [  ]*)(?=\d)/).first(where: {
                !overlaps($0.range, in: protected)
@@ -533,6 +601,11 @@ struct Reading: Equatable {
                     guard fraction.allSatisfy(\.isNumber), integer.dropFirst().allSatisfy({ $0.count == 3 }) else {
                         return (source, .issue("Group digits before the decimal separator", in: source, on: m.range))
                     }
+                    if source[m.range.upperBound...].prefixMatch(of: /\([0-9]+\)|¯[0-9]+/) != nil {
+                        let mark = comma..<source.index(after: comma)
+                        return (source, .issue("Use a decimal point for repeating decimals", in: source,
+                                               on: mark, replacing: mark, with: "."))
+                    }
                     decimalEdits[m.range] = integer.joined() + "." + fraction
                     continue
                 }
@@ -563,7 +636,11 @@ struct Reading: Equatable {
             head = range.upperBound
         }
         result += source[head...]
-        let literal = result.matches(of: token).filter {
+        let resultTokens = edits.isEmpty ? tokens : result.matches(of: token)
+        if !edits.isEmpty, let issue = repetendIssue(in: result, tokens: resultTokens) {
+            return (source, .issue(issue.message ?? "Invalid repeating decimal", in: source))
+        }
+        let literal = resultTokens.filter {
             $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
         }.map(\.range)
         result = result.replacing(/(?<left>\d)[ \t]*[xX][ \t]*(?=\d)/) { m in
@@ -1159,6 +1236,10 @@ struct Reading: Equatable {
             return
         }
         let operators = expression.matches(of: Self.token)
+        if (acceptsSpacedArguments || boundedIntegral), let issue = Self.repetendIssue(in: expression, tokens: operators) {
+            diagnostic = .issue(issue.message ?? "Invalid repeating decimal", in: typed)
+            return
+        }
         scalarNotation = Self.scalarNotation(in: operators, isFunction: isFunction, caretIsXOR: math.caretIsXOR)
         validateXOR = operators.contains {
             $0.0 == "⊕" || $0.0.lowercased() == "xor" || math.caretIsXOR && $0.0 == "^"
@@ -1448,7 +1529,11 @@ struct Reading: Equatable {
     static func spacedArguments(_ source: String, isFunction: (String) -> Bool) -> (name: Substring, values: [Substring])? {
         guard let m = source.wholeMatch(of: /([A-Za-z]\w*)\s+(.+)/), isFunction(String(m.1)) else { return nil }
         let args = m.2.split(whereSeparator: \.isWhitespace).map { $0.last == "," ? $0.dropLast() : $0 }
-        guard args.allSatisfy({ $0.wholeMatch(of: /[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?/) != nil }) else { return nil }
+        guard args.allSatisfy({ argument in
+            if argument.wholeMatch(of: /[+\-−]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?/) != nil { return true }
+            let unsigned = argument.first.map { "+-−".contains($0) } == true ? argument.dropFirst() : argument
+            return unsigned.wholeMatch(of: token).flatMap { repetendParts($0.0) } != nil
+        }) else { return nil }
         return (m.1, args)
     }
 
@@ -1490,10 +1575,10 @@ struct Reading: Equatable {
         s.replacing(#/
             "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*'
             | (?<root>[²³⁴]√|∜)
-            | (?<degrees>\d)(?!\d)\s*deg(?:rees?)?\b
+            | (?<degrees>(?:\b[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\d)(?!\d)\s*deg(?:rees?)?\b
             | (?<percent>%\s*of\b)
-            | (?<left>\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+(?<choice>choose|perm)\s+
-              (?<right>\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
+            | (?<left>(?:\b[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+(?<choice>choose|perm)\s+
+              (?<right>[+\-−]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
             | (?<overload>\b(?:inv|pow))\s*(?=\()
             | (?<divisor>\b(?:σ|sigma|tau|d))\s*(?=\()
             | (?<prefix>\b|\d)factor(?:s|ize|ise)?\s*\(

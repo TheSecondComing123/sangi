@@ -2,6 +2,138 @@ import Foundation
 import Testing
 @testable import Sangi
 
+@Test func repetendRequiresLiteralAdjacency() async {
+    let engine = Engine()
+    for (source, expected) in [
+        ("0.(3)", "1 ∕ 3"), ("0.1(6)", "1 ∕ 6"), ("0.(03)", "1 ∕ 33"),
+        ("0.1 (6)", "3 ∕ 5"), ("0.1*6", "3 ∕ 5"), ("0.1( 6 )", "3 ∕ 5"),
+        ("0.1(6+1)", "7 ∕ 10"), ("2(3)", "6"), ("0x1.8(2)", "3"),
+        ("0o10.4(9)", "153 ∕ 2"), ("0b10.1(6)", "15"), ("0x1p2.1(6)", "12 ∕ 5"),
+        ("-2.0(3)", "−61 ∕ 30"), (".1(6)", "1 ∕ 6"), ("0.(9)", "1"),
+        ("1.25(0)", "5 ∕ 4"), ("0.(0)", "0")
+    ] {
+        #expect(await engine.evaluate(source).text == expected, Comment(rawValue: source))
+    }
+    var math = MathOptions()
+    math.implicitMultiplication = false
+    #expect(await engine.evaluate("0.1(6)", math: math).text == "1 ∕ 6")
+    #expect(await engine.evaluate("0.1 (6)", math: math).message == "Use * for multiplication")
+    #expect(await engine.evaluate("0.4(9) 2").message == "Missing operator")
+    #expect(Reading.numbers("0,16(6)", decimalComma: true).1?.fix?.replacement == ".")
+    #expect(Reading.numbers("[0,(3), 0.5]", decimalComma: true).0 == "[0,(3), 0.5]")
+}
+
+@Test func repetendCopyRoundTripsExactly() async {
+    let resolver = Resolver()
+    let engine = Engine()
+    for (source, expected, unicode, fraction) in [
+        ("1/6", "0.1(6)", "0.1¯6", "1 ∕ 6"), ("10/21", "0.(476190)", "0.¯476190", "10 ∕ 21"),
+        ("-1/33", "−0.(03)", "−0.¯03", "−1 ∕ 33")
+    ] {
+        let result = await resolver.evaluate(EvaluationInput(source, request: FormRequest(.decimal)))
+        #expect(result.view?.displayFidelity == .exact)
+        #expect(result.copyText(style: .plain) == expected)
+        #expect(result.copyText(style: .unicode) == unicode)
+        for copy in [expected, unicode] {
+            #expect(await engine.evaluate(copy).text == fraction)
+        }
+    }
+}
+
+@Test func repetendReadingDistinguishesNestedListsAndWhitespace() async {
+    let engine = Engine()
+    let list = await engine.evaluate("[[0.(3), 0.5], [0.1 (6), 0.1(6)]]")
+    #expect(list.tree == (await engine.evaluate("[[1/3, 1/2], [3/5, 1/6]]")).tree)
+    #expect(await engine.evaluate("2*0.(3) + 1/3").text == "1")
+    #expect(await engine.evaluate("2/0.(3)").text == "6")
+    #expect(await engine.evaluate("27^0.(3)").text == "3")
+    #expect(await engine.evaluate("total([0.1(6),0.(3),0.5])").text == "1")
+    #expect(await engine.evaluate("total([0,0.4(9)])").text == "1 ∕ 2")
+    #expect(await engine.evaluate("integral(x,0,0.4(9),x)").text == "1 ∕ 8")
+    #expect(await engine.evaluate("0.(3) == 1/3").text == "true")
+    #expect(await engine.evaluate(#""0.1(6)""#).text == #""0.1(6)""#)
+}
+
+@Test func repetendOperandsPreserveUnitsAndBareFunctionPrecedence() async {
+    let engine = Engine()
+    for (source, ordinary) in [
+        ("round 0.4(9) 2", "round(1/2,2)"),
+        ("sin 0.4(9)°", "sin 0.5°"), ("sin 0.4(9) degrees", "sin 0.5 degrees"),
+        ("sin 0.4(9)^2", "sin 0.5^2"), ("cos 0.4(9)pi", "cos 0.5pi"),
+        ("sin -0.4(9)%", "sin -0.5%"), ("√0.4(9)m", "√0.5m"),
+        ("1/0.4(9)m", "1/0.5m"), ("3 choose 0.(9)", "3 choose 1"),
+        ("0.(9) choose 1", "1 choose 1")
+    ] {
+        let result = await engine.evaluate(source)
+        let reference = await engine.evaluate(ordinary)
+        #expect(!result.isError && !reference.isError && result.tree == reference.tree, Comment(rawValue: source))
+    }
+}
+
+@Test @MainActor func spokenAndTypesetRepetendMatchRetainedRational() async {
+    let input = "0.1(6)"
+    let syntax = InputSyntax(input)
+    #expect(syntax.hasFormatting && syntax.hasRepetend)
+    #expect(syntax.nodes == [.number("0.1¯6")])
+    #expect(syntax.spoken == "0.1, then 6 repeating")
+    #expect(!InputSyntax("0.1 (6)").hasRepetend)
+    #expect(InputSyntax("[0.(3), 0.5]").spoken.contains("0.3 repeating"))
+    let resolver = Resolver()
+    let result = await resolver.evaluate(EvaluationInput(input))
+    #expect(result.selected == .decimal && result.selectedBy == .notationDecimal)
+    #expect(result.view?.tree?.spoken == syntax.spoken)
+    #expect(result.metadata.retainedFidelity == .exact)
+    let fraction = await resolver.view(FormRequest(.fraction), of: result)
+    #expect(fraction.view?.text == "1 ∕ 6")
+}
+
+@Test @MainActor func oldRecentRepetendSpellingUsesCurrentGrammar() async throws {
+    let model = barWithTestEditor()
+    let oldAnswer = await Engine().evaluate("0.1 (6)", captureValue: true, canonical: true)
+    let snapshot = try #require(oldAnswer.value?.snapshot)
+    let retained = ResultClipboard.Payload(v: 1, value: snapshot, conditions: [], fidelity: .exact,
+                                          interpretation: .init(expression: "3/5", degrees: false, caretIsXOR: false),
+                                          form: .decimal)
+    for (source, payload, fraction) in [
+        ("0.1(6)", nil, "1 ∕ 6"), ("1_234.1(6)", retained, "7405 ∕ 6"), ("0.1(6)", retained, "1 ∕ 6")
+    ] {
+        let old = RecentEntry(source, oldAnswer, retained: payload)
+        let data = try JSONEncoder().encode(old)
+        var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "usesRepetendGrammar")
+        let saved = try JSONDecoder().decode(RecentEntry.self, from: JSONSerialization.data(withJSONObject: legacy))
+        model.input = ""
+        model.reuse(saved)
+        await model.waitForEvaluation()
+        #expect(model.input == source && model.shownForm == .decimal && model.answer.hasSuffix(".1¯6"))
+        model.select(.fraction)
+        await model.waitForEvaluation()
+        #expect(model.answer == fraction)
+    }
+    model.submit()
+    await model.waitForEvaluation()
+    let current = try #require(model.recent.first)
+    model.reuse(current)
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .fraction && model.answer == "1 ∕ 6")
+}
+
+@Test func repetendSizeAndEllipsisDiagnostics() async {
+    let engine = Engine()
+    let boundary = String(repeating: "3", count: 999)
+    #expect(await engine.evaluate("0.(\(boundary))").text == "1 ∕ 3")
+    let tooLong = await engine.evaluate("0.(\(boundary)3)")
+    #expect(tooLong.isError && tooLong.message == "Use at most 1000 digits in a repeating decimal")
+    for source in ["0.1666...", "0.1666…", "0.1666 ...", "0.1666 …", "abs(0.1666...)"] {
+        let answer = await engine.evaluate(source)
+        #expect(answer.isError && answer.message == "Mark the repeating digits, e.g. 0.1(6)")
+    }
+    #expect(await engine.evaluate("0.5...2.5").text == "[(1 ∕ 2)  (3 ∕ 2)  (5 ∕ 2)]")
+    #expect(await engine.evaluate("0.5…1.5").text == "[(1 ∕ 2)  (3 ∕ 2)]")
+    #expect(await engine.evaluate("1.5 ... -1.5").text == "[(3 ∕ 2)  (1 ∕ 2)  (−1 ∕ 2)  (−3 ∕ 2)]")
+    #expect(await engine.evaluate("[0.5...2.5,3]").text == "[(1 ∕ 2)  (3 ∕ 2)  (5 ∕ 2)  3]")
+}
+
 @Test func lineIntentRoutesExplicitComparisonBeforeAssignment() async {
     let engine = Engine()
     for (input, answer) in [

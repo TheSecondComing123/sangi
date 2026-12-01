@@ -75,6 +75,7 @@ struct SpokenLabel: View {
 
 @MainActor struct InputSyntax {
     let nodes: [MathNode]
+    let hasRepetend: Bool
     var spoken: String {
         MathNode.spokenProduct(nodes, written: true)
             .replacingOccurrences(of: "times open parenthesis", with: "times the quantity")
@@ -85,7 +86,7 @@ struct SpokenLabel: View {
     private static func isFormatted(_ node: MathNode) -> Bool {
         switch node {
         case .function, .divide, .power, .vector, .formWord, .filler: true
-        case .number(let text): text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
+        case .number(let text): text.contains("¯") || text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
         case .variable(let name): MathView.mathItalic(name) != name
         case .text(let text): binary.values.contains(text)
         case .parens(.multiply(let items)): items.contains(where: isFormatted)
@@ -101,7 +102,12 @@ struct SpokenLabel: View {
 
     init(_ source: String, logReading: String? = nil, variables: Set<String> = [], caretIsXOR: Bool = false,
          wordSpans: [Reading.WordSpan] = []) {
-        guard source.utf16.count <= Reading.previewLimit else { nodes = [.text(source)]; normalized = false; return }
+        guard source.utf16.count <= Reading.previewLimit else {
+            nodes = [.text(source)]
+            hasRepetend = false
+            normalized = false
+            return
+        }
         let read = Reading.numbers(Reading.normalizedCharacters(source), display: true).0
         func tokens(in text: Substring) -> [String] {
             text.matches(of: Reading.token).map { caretIsXOR && $0.0 == "^" ? "xor" : String($0.0) }
@@ -111,16 +117,17 @@ struct SpokenLabel: View {
             return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices))
         }
         func calculus(_ math: String) -> [MathNode]? {
-            if let derivative = math.wholeMatch(of: Reading.derivative), let operand = derivative.4 {
-                let symbol = derivative.3 == nil ? "d" : "∂"
-                let variable = String(derivative.2 ?? derivative.3 ?? "x")
-                let order = String(derivative.1 ?? "")
+            if let derivative = math.wholeMatch(of: Reading.derivative)?.output, let operand = derivative.4 {
+                let (_, superscript, ordinaryVariable, partialVariable, _, evaluationPoint) = derivative
+                let symbol = partialVariable == nil ? "d" : "∂"
+                let variable = String(ordinaryVariable ?? partialVariable ?? "x")
+                let order = String(superscript ?? "")
                 let numerator = MathNode.function(symbol, [])
                 let denominator = MathNode.multiply([.function(symbol, []), .variable(variable)])
                 let ratio = order.isEmpty ? MathNode.divide(numerator, denominator) : .divide(
                     .multiply([numerator, .text(order)]), .multiply([denominator, .text(order)]))
                 var expression: [MathNode] = [ratio, .text(" "), parse(operand)]
-                if let at = derivative.5 { expression += [.text(" at "), parse(at)] }
+                if let at = evaluationPoint { expression += [.text(" at "), parse(at)] }
                 return expression
             } else if let integral = math.wholeMatch(of: Reading.integralBounds) {
                 let (integrand, variable) = Reading.differential(integral.3)
@@ -163,6 +170,9 @@ struct SpokenLabel: View {
         } else {
             let tokens = tokens(in: read[...])
             nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+        }
+        hasRepetend = Reading.mayContainRepetend(read) && read.matches(of: Reading.token).contains {
+            Reading.repetendParts($0.0) != nil
         }
         normalized = source != read
     }
@@ -257,6 +267,7 @@ struct SpokenLabel: View {
             }
             if text.first?.isNumber == true || text.first == "." && text.count > 1 {
                 index += 1
+                if let (head, period) = Reading.repetendParts(text[...]) { return .number("\(head)¯\(period)") }
                 if text.lowercased().hasPrefix("0x") || text.lowercased().hasPrefix("0b") { return .text(text) }
                 return .number(text)
             }

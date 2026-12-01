@@ -9,6 +9,8 @@ import SwiftUI
 final class E2E {
     nonisolated static let enabled = CommandLine.arguments.dropFirst().first == "--e2e"
     nonisolated static let snapshotScale: CGFloat = 2
+    // Visible height of the reference display used for the large-text Help snapshots.
+    static let helpScreenHeight: CGFloat = 1073
     static var viewRecorder: ViewRecorder?
     static var glyphRecorder: GlyphRecorder?
     static var measuresCaret = false

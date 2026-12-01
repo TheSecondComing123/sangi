@@ -303,9 +303,13 @@ struct BarView: View {
         let source = model.input
         let wordSpans = model.wordSpans
         let names = Set(model.variables.map(\.name))
-        let candidate = !source.isEmpty && source.utf16.count <= Reading.previewLimit && model.isAppending && !model.isComposing
-            && (wave != nil || !ghost.isEmpty || InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
-                wordSpans: wordSpans).hasFormatting)
+        let shortInput = !source.isEmpty && source.utf16.count <= Reading.previewLimit && !model.isComposing
+        let syntax = shortInput && (model.isAppending && wave == nil && ghost.isEmpty || Reading.mayContainRepetend(source)
+                                   || source.contains(where: { "．٫）".contains($0) }))
+            ? InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
+                          wordSpans: wordSpans) : nil
+        let candidate = shortInput && model.isAppending && (wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
+        let spokenReading = syntax.flatMap { $0.hasRepetend ? Text(verbatim: $0.spoken) : nil }
         let held = model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
@@ -318,6 +322,7 @@ struct BarView: View {
             ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                 TextField("", text: $model.input, selection: $model.inputSelection)
                     .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
+                    .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), spokenReading)
                     .textFieldStyle(.plain)
                     .font(Theme.math(inputSize))
                     .foregroundStyle(visible ? Color.clear : Theme.ink2)

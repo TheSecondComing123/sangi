@@ -38,7 +38,7 @@
   {"expect":{"input":"","variables":["interest = 1 ∕ 20"]}},
   {"type":"i"},
   {"expect":{"suggestions":["inv(a, m)","integral(f, a, b)","isprime(n)","im(z)","interest"]}},
-  {"snap":"word-with-variable"},
+  {"snap":{"name":"word-with-variable","expect":{"minBarHeight":339,"maxBarHeight":339.5}}},
   {"key":"down"},
   {"key":"down"},
   {"key":"down"},
