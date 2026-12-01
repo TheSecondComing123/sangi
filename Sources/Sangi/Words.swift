@@ -104,7 +104,7 @@ enum Words {
         .init(.engineering, "power of ten in multiples of three", aliases: ["eng"], kinds: real),
         .init(.hex, "hexadecimal, base 16", aliases: ["hexadecimal"], kinds: rational),
         .init(.binary, "binary, base 2", aliases: ["bin"], kinds: rational),
-        .init(.octal, "octal, base 8", aliases: ["oct"], kinds: [.integer]),
+        .init(.octal, "octal, base 8", aliases: ["oct"], kinds: rational),
         .init(.base, "digits in another radix", kinds: rational.union(quantity)),
         .init(.roman, "roman numerals", kinds: [.integer]),
         .init(.factored, "product of factors", aliases: ["factor", "factors", "factorization", "factorisation",
@@ -149,7 +149,8 @@ enum Words {
         let forms: [FormWord]
         var id: FormID? { forms.first?.id }
         var baseTitle: String? {
-            if key.hasPrefix("base ") { return "Base " + key.dropFirst(5) }
+            if key == "duodecimal" { return "Base 12" }
+            if key.hasPrefix("base ") || key.hasPrefix("radix ") { return "Base " + key.split(separator: " ", maxSplits: 1)[1] }
             return legacyBases[key]
         }
         var nativeUnit: Bool { [.degrees, .radians, .turns].contains(id) }
@@ -161,7 +162,7 @@ enum Words {
     }
 
     private static let legacyBases = ["oct": "Octal", "octal": "Octal", "roman": "Roman",
-                                      "duodecimal": "Duodecimal", "bijective": "Bijective", "sexagesimal": "Sexagesimal"]
+                                      "bijective": "Bijective", "sexagesimal": "Sexagesimal"]
     private static let rewriteWords: Set<String> = ["simplified", "rationalized", "rounded", "simplest", "simplify", "rationalize", "rationalised", "rationalise"]
     static func spelling(_ phrase: Substring) -> String {
         phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
@@ -179,7 +180,7 @@ enum Words {
         func match(_ phrase: Substring, filler: [Substring]) -> Target? {
             let key = spelling(phrase)
             let forms = bySpelling[key] ?? []
-            let base = key.hasPrefix("base ") || legacyBases[key] != nil
+            let base = key.hasPrefix("base ") || key.hasPrefix("radix ") || key == "duodecimal" || legacyBases[key] != nil
             guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || rewriteWords.contains(key) else { return nil }
             return Target(phrase: phrase, filler: filler, key: key,
                           forms: forms.isEmpty && base ? [byID[.base]!] : forms)

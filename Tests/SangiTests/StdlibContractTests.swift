@@ -184,7 +184,7 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     let exact = await resolver.evaluate(EvaluationInput("255"))
     let value = try #require(exact.value)
     var resolution = exact
-    for (form, expected) in [(FormID.hex, "0xFF"), (.binary, "1111 1111"), (.decimal, "255")] {
+    for (form, expected) in [(FormID.hex, "0xFF"), (.binary, "0b11111111"), (.decimal, "255")] {
         resolution = await resolver.view(FormRequest(form), of: resolution)
         #expect(resolution.value === value)
         #expect(resolution.view?.text == expected)

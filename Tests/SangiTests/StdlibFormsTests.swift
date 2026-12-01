@@ -50,7 +50,7 @@ private let sixChipForms: [FormID] = [.combined, .factored, .partialFractions, .
     #expect(model.forms == AnswerForm.integer)
     #expect(model.moreTitle == "Base 36" && model.selectedFormIndex == 4)
     #expect(model.beginMoreForms() == [.octal, .roman, .base])
-    #expect(model.copyText == "73₃₆" && model.shownForm == .base && model.pendingForm == nil)
+    #expect(model.copyText == #"base("73", 36)"# && model.shownForm == .base && model.pendingForm == nil)
     model.dismissMoreForms()
     #expect(calls.withLock { $0 } == before)
     model.select(.roman)

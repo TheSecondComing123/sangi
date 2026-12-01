@@ -339,7 +339,7 @@ cos x = x	decimal	x ≈ 0.7390851332
 5 ft in cm	decimal	152.4 cm
 inv([1 2; 3 4])	decimal	[−2  1; 1.5  −0.5]
 255	hex	0xFF
-11	binary	1011
+11	binary	0b1011
 360	factors	2³ ⋅ 3² ⋅ 5
 2^200	scientific	1.607E60
 255 in base 36	base	73₃₆
@@ -403,3 +403,7 @@ clip(9,1,5)	exact	5
 0.1 (6)	exact	3 ∕ 5
 0.1*6	exact	3 ∕ 5
 0.(03)	exact	1 ∕ 33
+-42 in binary	binary	−0b101010
+0b10.11	exact	11 ∕ 4
+5 xor 3	exact	6
+-5 >> 1	exact	−3

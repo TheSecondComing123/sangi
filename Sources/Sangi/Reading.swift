@@ -84,7 +84,7 @@ struct Reading: Equatable {
 
     static let previewLimit = 512
     static var token: Regex<Substring> {
-        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?(?:[pP][+-]?\d+)?|0[bB][01]+|0[oO][0-7]+|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./#
+        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./#
             .wordBoundaryKind(.simple)
     }
     private static let repetendLimit = 1_000
@@ -537,7 +537,7 @@ struct Reading: Equatable {
         } : source
         let tokens = source.matches(of: token)
         let protected = tokens.filter {
-            $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
+            $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.prefixMatch(of: /0[xXbBoO]/) != nil
         }.map(\.range)
         let context = separatorContexts(in: source, tokens: tokens)
         if let issue = repetendIssue(in: source, tokens: tokens, context: context) { return (source, issue) }
@@ -641,7 +641,7 @@ struct Reading: Equatable {
             return (source, .issue(issue.message ?? "Invalid repeating decimal", in: source))
         }
         let literal = resultTokens.filter {
-            $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.lowercased().hasPrefix("0x")
+            $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.prefixMatch(of: /0[xXbBoO]/) != nil
         }.map(\.range)
         result = result.replacing(/(?<left>\d)[ \t]*[xX][ \t]*(?=\d)/) { m in
             overlaps(m.range, in: literal) ? String(m.0) : "\(m.left) \(display ? "✕" : "×") "
@@ -754,6 +754,10 @@ struct Reading: Equatable {
         if s.utf8.count > 4096, s.utf8.dropFirst(s.hasPrefix("-") || s.hasPrefix("−") ? s.first!.utf8.count : 0)
             .allSatisfy({ (48...57).contains($0) }) { return }
         if let issue = InputDiagnostic.pastedText(in: s, isKnown: { variables.contains($0) || isFunction($0) || valueKind($0) != 0 }) {
+            diagnostic = issue
+            return
+        }
+        if let issue = Radix.diagnostic(in: typed) {
             diagnostic = issue
             return
         }
@@ -881,7 +885,7 @@ struct Reading: Equatable {
                 nativeView = mixedUnit ? "mixed" : target.key
                 record(nil, name: target.conflictName, clause: clause)
             } else if let baseTitle {
-                baseTarget = target.phrase
+                baseTarget = baseTitle[...]
                 form = .base
                 record(baseTitle == "Octal" ? .octal : baseTitle == "Roman" ? .roman : .base,
                        name: target.conflictName, clause: clause)
@@ -1115,12 +1119,15 @@ struct Reading: Equatable {
         writtenForm = written.first?.id
         if let externalForm {
             let authored = written.first
-            if authored?.id != externalForm || authored?.name != Words.byID[externalForm]!.canonical {
+            if (externalForm != .base || authored?.id != .base),
+               authored?.id != externalForm || authored?.name != Words.byID[externalForm]!.canonical {
                 record(externalForm)
             }
         }
+        let radixAliases = ["base 2": "binary", "base 8": "octal", "base 16": "hex"]
         var seen: Set<String> = []
-        let names = written.map(\.name).filter { seen.insert($0).inserted }
+        let names = written.map(\.name).filter { seen.insert(radixAliases[$0] ?? $0).inserted }
+        if names.count == 1, externalForm == nil { writtenForm = written.last?.id }
         if names.count <= 1, let unitAfterForm {
             diagnostic = .issue("Put unit conversions before the form", in: typed, on: unitAfterForm.indicesRange)
             return
@@ -1199,6 +1206,10 @@ struct Reading: Equatable {
         }
         if let args = Self.spacedArguments(s, isFunction: isFunction) {
             s = "\(args.name)(\(args.values.joined(separator: ", ")))"
+            if let issue = Radix.diagnostic(in: s) {
+                diagnostic = .issue(issue.message ?? "Invalid radix digits", in: typed)
+                return
+            }
         }
         if let mod = InputDiagnostic.modulus(in: s) {
             let operand = s[mod.operand].trimmingCharacters(in: .whitespaces)
@@ -1214,7 +1225,11 @@ struct Reading: Equatable {
         }
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
         let source = Self.rewriteCalls(s).replacing(Self.token) {
-            $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) ? "∞" : String($0.0)
+            if $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) { return "∞" }
+            if let start = $0.0.prefixMatch(of: /0[bBoO](?=\.)/) {
+                return String(start.0) + "0" + $0.0[start.range.upperBound...]
+            }
+            return String($0.0)
         }
         var usesCommonLog = false
         expression = source.replacing(Self.token) { match in
@@ -1303,7 +1318,10 @@ struct Reading: Equatable {
             }
             startsArguments = word.first?.isLetter == true && isFunction(String(word))
             if word.first?.isNumber == true || word.first == "." {
-                if word.prefixMatch(of: /0[xXbBoO]/) != nil { continue }
+                if word.prefixMatch(of: /0[xXbBoO]/) != nil {
+                    if notation == .none, word.contains(".") { notation = .decimal }
+                    continue
+                }
                 if word.firstMatch(of: /[eE][+−-]?[0-9]+$/) != nil { notation = .scientific }
                 else if notation == .none, word.count > 1, word.contains(".") { notation = .decimal }
             }

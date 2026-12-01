@@ -25,8 +25,10 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 static void registerMathFunctions(Calculator *c);
@@ -118,6 +120,7 @@ struct QalcValue {
 struct EvaluationEvidence {
     polynomial::Form preferred = polynomial::Form::automatic;
     int outputBase = BASE_DECIMAL;
+    int radix = 0;
     QalcStatusCode status = QALC_STATUS_OK;
     const char *kind = nullptr;
     const char *coverage = nullptr;
@@ -573,8 +576,6 @@ static bool partialConversion(const MathStructure &parsed, const MathStructure &
 }
 
 static std::string markedBase(const std::string &digits, int base) {
-    if (base == BASE_OCTAL) return digits[0] == '-' ? "-0o" + digits.substr(1)
-        : digits.rfind("−", 0) == 0 ? "−0o" + digits.substr(strlen("−")) : "0o" + digits;
     if (base < 2 || base > 36) return digits;
     const char *subscript[] = {"₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"};
     std::string marked = digits;
@@ -586,8 +587,75 @@ static bool isCall(const MathStructure &expression, int id) {
     return expression.isFunction() && expression.function()->id() == id;
 }
 
+static bool useBoundedShift(MathStructure &expression, MathFunction *shift) {
+    bool changed = false;
+    if (isCall(expression, FUNCTION_ID_SHIFT) && expression.function() != shift) {
+        expression.setFunction(shift);
+        changed = true;
+    }
+    for (size_t i = 0; i < expression.size(); ++i) {
+        if (useBoundedShift(expression[i], shift)) {
+            expression.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 static mpz_srcptr integer(const Number &n) {
     return mpq_numref(n.internalRational());
+}
+
+static size_t radixPlaces(mpz_srcptr denominator, int base) {
+    const unsigned group = base == 2 ? 1 : base == 8 ? 3 : 4;
+    return (mpz_scan1(denominator, 0) + group - 1) / group;
+}
+
+static bool radixFractionFits(mpz_srcptr numerator, mpz_srcptr denominator, int base) {
+    const auto places = radixPlaces(denominator, base);
+    const unsigned group = base == 2 ? 1 : base == 8 ? 3 : 4;
+    const auto padding = group * places - mpz_scan1(denominator, 0);
+    const auto digits = (mpz_sizeinbase(numerator, 2) + padding + group - 1) / group;
+    return std::max(places + 1, digits) + 1 + (base == 16 ? 6 : 3) + (mpz_sgn(numerator) < 0 ? 3 : 0) <= 20'000;
+}
+
+static std::string radixText(const Number &value, int base, std::string &refusal) {
+    const auto &rational = value.internalRational();
+    const auto numerator = mpq_numref(rational);
+    const auto denominator = mpq_denref(rational);
+    const bool fraction = mpz_cmp_ui(denominator, 1) != 0;
+    const char *prefix = base == 2 ? "0b" : base == 8 ? "0o" : base == 16 ? "0x" : nullptr;
+    mpz_class magnitude = abs(mpz_class(numerator));
+    size_t places = 0;
+    if (fraction) {
+        if (!prefix) {
+            refusal = "Fractional radix views need base 2, 8 or 16";
+            return {};
+        }
+        // A reduced denominator must be a power of two in all three radices.
+        if (mpz_popcount(denominator) != 1) {
+            refusal = "No terminating base-" + std::to_string(base) + " representation";
+            return {};
+        }
+        if (!radixFractionFits(numerator, denominator, base)) {
+            refusal = "Radix fraction is too large to display";
+            return {};
+        }
+        places = radixPlaces(denominator, base);
+        const unsigned group = base == 2 ? 1 : base == 8 ? 3 : 4;
+        mpz_mul_2exp(magnitude.get_mpz_t(), magnitude.get_mpz_t(), group * places - mpz_scan1(denominator, 0));
+    } else if (mpz_sizeinbase(magnitude.get_mpz_t(), base) > 2'000'001) {
+        refusal = "Answer has too many digits to format";
+        return {};
+    }
+    std::string digits = magnitude.get_str(-base);
+    if (places) {
+        if (digits.size() <= places) digits.insert(0, places + 1 - digits.size(), '0');
+        digits.insert(digits.size() - places, 1, '.');
+    }
+    std::string shown = !fraction && prefix ? prefix + digits : markedBase(digits, base);
+    if (mpz_sgn(numerator) < 0) shown.insert(0, "−");
+    return shown;
 }
 
 int qalc_lock_instance(int descriptor) {
@@ -1318,7 +1386,34 @@ static constexpr const char *matrixSizeLimit = "Matrix size limit is 32×32";
 static constexpr const char *matrixEntryLimit = "Exact matrix entries are limited to 512 bits";
 static constexpr const char *datasetSizeLimit = "Dataset size limit is 4,096 values";
 static constexpr const char *finiteRangeLimit = "Finite sums and products are limited to 10,000 terms";
-static thread_local const char *runtimeLimit;
+struct RuntimeFailure {
+    const char *message = nullptr;
+    QalcStatusCode status = QALC_STATUS_ERROR;
+};
+static thread_local RuntimeFailure runtimeFailure;
+
+static bool validBaseDigits(const std::string &text, int base) {
+    std::string_view digits(text);
+    if (digits.substr(0, 3) == "−") digits.remove_prefix(3);
+    else if (!digits.empty() && (digits.front() == '-' || digits.front() == '+')) digits.remove_prefix(1);
+    const auto prefix = digits.substr(0, 2);
+    if ((base == 2 && (prefix == "0b" || prefix == "0B")) ||
+        (base == 8 && (prefix == "0o" || prefix == "0O")) ||
+        (base == 16 && (prefix == "0x" || prefix == "0X"))) digits.remove_prefix(2);
+    bool point = false, digit = false;
+    for (const unsigned char c : digits) {
+        if (c == '.' && !point) { point = true; continue; }
+        if (digit && (c == '+' || c == '-' || c == '*' || c == '/' || c == '^')) {
+            point = digit = false; // legacy unquoted arithmetic
+            continue;
+        }
+        const int value = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'Z' ? c - 'A' + 10 :
+            c >= 'a' && c <= 'z' ? c - 'a' + 10 : 36;
+        if (value >= base) return false;
+        digit = true;
+    }
+    return digit;
+}
 
 static bool exceedsRange(const MathStructure &from, const MathStructure &to) {
     return exactInteger(from) && exactInteger(to) &&
@@ -1368,6 +1463,15 @@ static bool exceedsVectorRange(const MathStructure &from, const MathStructure &t
 // libqalculate has already validated function arguments at this boundary. Check
 // values computed by nested calls as well as the literal shapes checked at parse time.
 static const char *boundFunctionArguments(int id, MathStructure &args, const EvaluationOptions &eo) {
+    if (id == FUNCTION_ID_SHIFT) {
+        const auto &count = args[1].number();
+        if (count.isPositive() && (count.isGreaterThan(2'000'000) ||
+            mpz_sizeinbase(integer(args[0].number()), 2) + count.uintValue() > 2'000'001))
+            return "Shift result is limited to 2,000,001 bits";
+        if (!args[2].number().getBoolean() && count.isLessThan(-2'000'000))
+            return "Truncating right shift is limited to 2,000,000 bits";
+        return nullptr;
+    }
     if (id >= FUNCTION_ID_TOTAL && id <= FUNCTION_ID_MODE) {
         for (size_t i = 0; i < args.size(); ++i)
             if (args[i].isVector() && args[i].size() > 4096) return datasetSizeLimit;
@@ -1433,10 +1537,50 @@ public:
     ExpressionItem *copy() const override { return new BoundedFunction(this); }
 
     int calculate(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) override {
-        if (runtimeLimit) return 0;
+        if (runtimeFailure.message) return 0;
+        if constexpr (std::is_same_v<Builtin, BitCmpFunction>) {
+            if (arguments[2].number().getBoolean()) return Builtin::calculate(result, arguments, eo);
+            const auto operand = integer(arguments[0].number());
+            mpz_class complement;
+            mpz_com(complement.get_mpz_t(), operand);
+            unsigned long width = arguments[1].number().uintValue();
+            const bool negative = mpz_sgn(operand) < 0;
+            const auto magnitude = negative ? complement.get_mpz_t() : operand;
+            const auto bits = mpz_sgn(magnitude) == 0 ? 0 : mpz_sizeinbase(magnitude, 2);
+            const auto needed = bits + negative;
+            if (!width) {
+                width = 8;
+                while (width < needed && width <= 2'000'000) width *= 2;
+            } else if (needed > width) {
+                runtimeFailure = {"bitcmp needs an integer that fits the bit width"};
+                return 0;
+            }
+            if (width > 2'000'000) {
+                runtimeFailure = {"Bit width is limited to 2,000,000 bits", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            mpz_fdiv_r_2exp(complement.get_mpz_t(), complement.get_mpz_t(), width);
+            result.set(number(complement));
+            return 1;
+        }
         MathStructure checked(arguments);
+        if constexpr (std::is_same_v<Builtin, BaseFunction>) {
+            if (arguments[0].isSymbolic() && arguments[2].isSymbolic() &&
+                arguments[2].symbol() == "0" && !arguments[3].number().getBoolean()) {
+                const auto radix = evaluated(arguments[1], eo);
+                if (exactInteger(radix) && !radix.number().isLessThan(2) && !radix.number().isGreaterThan(36)) {
+                    if (!validBaseDigits(arguments[0].symbol(), radix.number().intValue())) {
+                        runtimeFailure = {"Digits don’t fit the requested base"};
+                        return 0;
+                    }
+                    checked[1] = radix;
+                    checked.childUpdated(2);
+                }
+            }
+            return Builtin::calculate(result, checked, eo);
+        }
         if (const char *limit = boundFunctionArguments(this->id(), checked, eo)) {
-            runtimeLimit = limit;
+            runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
             return 0;
         }
         return Builtin::calculate(result, checked, eo);
@@ -1451,6 +1595,9 @@ public:
 };
 
 static void installBoundedFunctions(Calculator *c) {
+    BoundedFunction<BaseFunction>::install(c, FUNCTION_ID_BASE);
+    BoundedFunction<BitCmpFunction>::install(c, FUNCTION_ID_BIT_CMP);
+    BoundedFunction<ShiftFunction>::install(c, FUNCTION_ID_SHIFT);
     BoundedFunction<SumFunction>::install(c, FUNCTION_ID_SUM);
     BoundedFunction<ProductFunction>::install(c, FUNCTION_ID_PRODUCT);
     BoundedFunction<IdentityMatrixFunction>::install(c, FUNCTION_ID_IDENTITY);
@@ -1667,7 +1814,7 @@ public:
         }
         if (a.isMatrix()) {
             if (const char *limit = admissionLimit(a, eo)) {
-                runtimeLimit = limit;
+                runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
                 return 0;
             }
         }
@@ -2702,6 +2849,16 @@ static bool invalidXOR(const MathStructure &parsed, const EvaluationOptions &eo)
     return false;
 }
 
+static bool invalidBitwise(const MathStructure &parsed, const EvaluationOptions &eo) {
+    const auto type = parsed.type();
+    const bool bitwise = type == STRUCT_BITWISE_AND || type == STRUCT_BITWISE_OR || type == STRUCT_BITWISE_NOT;
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        if (invalidBitwise(parsed[i], eo)) return true;
+        if (bitwise && !exactInteger(parsed[i]) && !exactInteger(evaluated(parsed[i], eo))) return true;
+    }
+    return false;
+}
+
 static PrintOptions decimalOptions(const Number &part, PrintOptions options) {
     Number magnitude(part);
     const auto places = options.max_decimals;
@@ -3725,6 +3882,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         factor = factor || to_factors;
     }
+    if (canonical && po.base >= 2 && po.base <= 36) po.base = BASE_DECIMAL;
     if (evidence && evidence->outputBase != BASE_DECIMAL) po.base = evidence->outputBase;
 
     // Exact first: 2√2 + 1/3, 10/21, π/2. If that leaves a function unevaluated (sin(1)), give the number instead.
@@ -3742,6 +3900,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             start = end + 1;
         } while (start < from.size());
     } else c->parse(&parsed, from, eo.parse_options);
+    // The operator parser caches the original builtin independently of its named replacement.
+    auto *guardedShift = !request.formatted && (from.find("<<") != std::string::npos || from.find(">>") != std::string::npos)
+        ? c->getActiveFunction("shift") : nullptr;
+    const bool guardedOperator = guardedShift && useBoundedShift(parsed, guardedShift);
     const char *limit = admissionLimit(parsed, eo);
     for (const auto &[name, bound] : request.bindings) {
         if (limit) break;
@@ -3758,6 +3920,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (validate_xor && invalidXOR(parsed, eo)) {
         c->endTemporaryStopMessages(false);
         return c->aborted() ? nullptr : fail("XOR needs whole numbers");
+    }
+    if (from.find_first_of("&|~") != std::string::npos && invalidBitwise(parsed, eo)) {
+        c->endTemporaryStopMessages(false);
+        return c->aborted() ? nullptr : fail("Bitwise operators need whole numbers");
     }
     if (check_xor) {
         c->endTemporaryStopMessages(false);
@@ -4039,6 +4205,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         prepared.containsFunction(c->getFunctionById(FUNCTION_ID_REPLACE)))
         changed |= prepareRetainedSubstitutions(prepared, c, request);
     changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo)) || changed;
+    if (guardedShift) changed = useBoundedShift(prepared, guardedShift) || guardedOperator || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
         const auto target = c->getActiveUnit(units);
@@ -4687,7 +4854,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (c->aborted()) return nullptr;
     if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
         po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
-    if (po.base != BASE_DECIMAL && form == 0) {
+    const int explicitRadix = form == 2 ? 16 : form == 3 ? 2 : evidence ? evidence->radix : 0;
+    const bool legacyQuantityBase = explicitRadix && form == 8 && hasUnit(exact);
+    if (legacyQuantityBase) po.base = explicitRadix;
+    const int radix = legacyQuantityBase ? 0 : explicitRadix ? explicitRadix : (form == 0 || form == 8) &&
+        !factor && po.base >= 2 && po.base <= 36 && po.base != BASE_DECIMAL && exact.isNumber() ? po.base : 0;
+    if (!radix && po.base != BASE_DECIMAL && form == 0) {
         if (po.base == BASE_ROMAN_NUMERALS && !roman) {
             sanity_warning = "Roman needs a whole number from 1 to 9999";
         } else if (po.base == BASE_BIJECTIVE_26 && (!original_integer || !result.number().isGreaterThan(0))) {
@@ -4729,7 +4901,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const int retainedPrecision = c->getPrecision();
     if ((precisionSetting || engineering) && !numericMagnitude(result) && !result.isApproximate())
         c->setPrecision(std::max(retainedPrecision, (fixed ? setting.value : evidence->significantFigures) + 32));
-    if (numberForm == QALC_FORM_MIXED) {
+    if (radix) {
+        std::string refusal;
+        if (!boolean && solve_variable.empty() && exact.isNumber() && exact.number().isRational() && !exact.isApproximate())
+            automaticNumber = radixText(exact.number(), radix, refusal);
+        else refusal = "This base needs an exact rational number";
+        if (c->aborted()) return nullptr;
+        if (automaticNumber.empty()) {
+            if (explicitRadix) return fail(refusal, QALC_STATUS_UNSUPPORTED);
+            sanity_warning = refusal;
+        } else {
+            numberTree = "[\"x\",";
+            quote(numberTree, automaticNumber);
+            numberTree += ']';
+        }
+        po.base = BASE_DECIMAL;
+    } else if (numberForm == QALC_FORM_MIXED) {
         if (!mixedEligible(exact)) return fail("Mixed needs a fraction larger than 1", QALC_STATUS_UNSUPPORTED);
         automaticNumber = mixedNumber(exact.number(), numberTree);
         if (automaticNumber.empty()) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
@@ -4818,13 +5005,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         po.number_fraction_format = FRACTION_DECIMAL;
         po.indicate_infinite_series = REPEATING_DECIMALS_OVERLINE;
         if (result.isNumber() && !result.number().isComplex()) po = decimalOptions(result.number(), po);
-    } else if (form == 2 || form == 3) {
-        po.base = form == 2 ? BASE_HEXADECIMAL : BASE_BINARY;
-        po.base_display = BASE_DISPLAY_NORMAL;   // 0x168, 1 0110 1000
-        if (form == 3 && result.isInteger()) {
-            po.twos_complement = false;
-            po.binary_bits = result.number().integerLength();
-        }
     } else if (form == 4) {
         po.base = BASE_DECIMAL;
     } else if (form == 5) {
@@ -4853,8 +5033,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             std::string digits = mpz_class(n).get_str(po.base == 16 ? -16 : po.base);
             const bool negative = digits.front() == '-';
             if (negative) digits.erase(0, 1);
-            if (form == 2) digits = "0x" + digits;
-            if (form == 3) digits = "0b" + digits;
             if (negative) digits = "−" + digits;
             if (form == 8 || (form == 0 && po.base != BASE_DECIMAL)) digits = markedBase(digits, po.base);
             if (tree) {
@@ -4994,7 +5172,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (precise_display) c->setPrecision(precision);
     if (decimal_digits && (result_flags & 2) && form == 0) {
         std::string decimal = answer;
-        if (po.base != BASE_DECIMAL || factored) {
+        if (radix || po.base != BASE_DECIMAL || factored) {
             PrintOptions plain;
             plain.min_exp = EXP_NONE;
             if (result.isNumber()) decimal = result.number().print(plain);
@@ -5039,7 +5217,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     }
     request->deadline = Clock::now() + 30s;
     Calculator *c = shared();
-    runtimeLimit = nullptr;
+    runtimeFailure = {};
     char *answer;
     {
         CalculatorSession session(c, *request);
@@ -5051,7 +5229,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     }
     const bool discarded = request->status == QALC_STATUS_STOPPED ||
         (request->status == QALC_STATUS_TIMEOUT && !(*flags & 256));
-    if (discarded || runtimeLimit) {
+    if (discarded || runtimeFailure.message) {
         free(answer);
         answer = nullptr;
         for (char **field : {tree, message, note}) {
@@ -5061,12 +5239,12 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
         if (discarded) *flags = 8;
         else {
             *flags = 4;
-            request->status = QALC_STATUS_SIZE_LIMIT;
+            request->status = runtimeFailure.status;
             if (evidence) {
                 *evidence = {};
                 evidence->status = request->status;
             }
-            if (message) *message = strdup(runtimeLimit);
+            if (message) *message = strdup(runtimeFailure.message);
         }
     }
     return answer;
@@ -5147,9 +5325,10 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_SCIENTIFIC: form = 5; break;
         case QALC_FORM_BASE:
             form = 8;
-            if (options.parameter.kind == QALC_PARAMETER_BASE) evidence.outputBase = options.parameter.value;
+            if (options.parameter.kind == QALC_PARAMETER_BASE && options.parameter.value >= 2 && options.parameter.value <= 36)
+                evidence.radix = options.parameter.value;
             break;
-        case QALC_FORM_OCTAL: evidence.outputBase = BASE_OCTAL; break;
+        case QALC_FORM_OCTAL: evidence.radix = 8; break;
         case QALC_FORM_ROMAN: evidence.outputBase = BASE_ROMAN_NUMERALS; break;
         case QALC_FORM_MIXED:
         case QALC_FORM_PERCENT:
@@ -5285,6 +5464,14 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     offer("isAlgebra", flags & 512);
     offer("roman", flags & (1 << 28));
     offer("mixed", retained && mixedEligible(retained->exact));
+    if (std::strcmp(kind, "rational") == 0 && retained && retained->exact.isNumber()) {
+        const auto &n = retained->exact.number().internalRational();
+        if (mpz_popcount(mpq_denref(n)) == 1) {
+            offer("binaryFraction", radixFractionFits(mpq_numref(n), mpq_denref(n), 2));
+            offer("octalFraction", radixFractionFits(mpq_numref(n), mpq_denref(n), 8));
+            offer("hexFraction", radixFractionFits(mpq_numref(n), mpq_denref(n), 16));
+        }
+    }
     const char *algebraForms[] = {"combined", "factored", "expanded", "partial-fractions", "long-division"};
     const char *displayed = nullptr;
     json += "\"algebraForms\":[";

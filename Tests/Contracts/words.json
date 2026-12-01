@@ -104,8 +104,8 @@
         "binary",
         "factored"
       ],
-      "answer": "1111 1111",
-      "copy": "1111 1111",
+      "answer": "0b11111111",
+      "copy": "0b11111111",
       "retainedFidelity": "exact",
       "displayFidelity": "exact",
       "conditions": [],

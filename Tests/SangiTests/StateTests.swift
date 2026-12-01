@@ -296,7 +296,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     for (input, form, value) in [
         ("360 to factors", AnswerForm.factors, "2³ ⋅ 3² ⋅ 5"),
         ("255 in hex", .hex, "0xFF"),
-        ("255 as binary", .binary, "1111 1111"),
+        ("255 as binary", .binary, "0b11111111"),
         ("255 to decimal", .decimal, "255"),
         ("5 m to decimal", .decimal, "5 m"),
         ("255 to oct", .octal, "0o377"),

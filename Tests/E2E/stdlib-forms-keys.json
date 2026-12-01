@@ -9,7 +9,7 @@
   {"paste":"255 to base 36"},
   {"expect":{"form":"Base 36","forms":["Exact","Hex","Binary","Factored","Base 36 ▾"],"moreForms":["Octal","Roman","Base 36"],"selectedIndex":4,"chipTooltip":"Base 36 — type “as base 36”","answer":"73₃₆"}},
   {"key":"cmd-c"},
-  {"expect":{"clipboard":"73₃₆"}},
+  {"expect":{"clipboard":"base(\"73\", 36)"}},
   {"key":"cmd-a"},
   {"paste":"49 to roman"},
   {"expect":{"form":"Roman","forms":["Exact","Hex","Binary","Factored","Roman ▾"],"moreForms":["Octal","Roman"],"selectedIndex":4,"answer":"XLIX"}},

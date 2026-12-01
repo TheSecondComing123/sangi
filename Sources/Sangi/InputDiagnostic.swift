@@ -88,7 +88,7 @@ struct InputDiagnostic: Equatable, Sendable {
         for (i, cut) in cuts.enumerated() {
             let target = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : body.upperBound)])
             let form = Words.target(target)
-            if let base = (form?.phrase ?? target).wholeMatch(of: /base\s+(.+)/.ignoresCase()) {
+            if let base = (form?.phrase ?? target).wholeMatch(of: /(?:base|radix)\s+(.+)/.ignoresCase()) {
                 if let n = Int(base.1), (2...36).contains(n) { continue }
                 if ["pi", "π", "e"].contains(base.1.lowercased()) { continue }
                 return issue("Base needs a whole number from 2 to 36", in: input, on: base.1.indicesRange,
@@ -162,19 +162,6 @@ struct InputDiagnostic: Equatable, Sendable {
                              replacing: previous == "%" ? t.range : nil, label: "Remove", example: "%")
             }
         }
-        for (pattern, label) in [(#/0[xX][0-9a-fA-F]*(?:\.[0-9a-fA-F]+)?(?:[pP][+-]?\d+)?/#, "hex"),
-                                       (#/0[bB][01]*/#, "binary"), (#/0[oO][0-7]*/#, "octal")] {
-            for t in tokens where t.0.first?.isNumber == true {
-                guard let base = source[t.range.lowerBound...].prefixMatch(of: pattern),
-                      base.range.upperBound < source.endIndex else { continue }
-                let i = base.range.upperBound, ch = source[i]
-                if ch.isLetter || ch.isNumber {
-                    let edit = ch.isLetter && base.0.count > 2 ? i..<i : nil
-                    return issue("`\(ch)` isn’t \(label == "octal" ? "an" : "a") \(label) digit", in: input, on: i..<input.index(after: i),
-                                 replacing: edit, with: " ", label: "Add a space", example: "")
-                }
-            }
-        }
         if let m = source.firstMatch(of: /\*{3,}/) {
             let extra = m.0.dropFirst(2)
             return issue("Extra `\(extra)`", in: input, on: extra.indicesRange,
@@ -191,8 +178,11 @@ struct InputDiagnostic: Equatable, Sendable {
                              replacing: integral ? nil : m.bounds.indicesRange, with: m.bounds.replacingOccurrences(of: "..", with: "..."))
             }
         }
-        if let m = source.firstMatch(of: /\d[eE][+−-]?\d+(\.\d+)/) {
-            return issue("The exponent after `e` must be whole", in: input, on: m.1.indicesRange)
+        for (number, tail) in zip(tokens, tokens.dropFirst()) where number.range.upperBound == tail.range.lowerBound {
+            if let fraction = tail.0.prefixMatch(of: /\.[0-9]+/),
+               number.0.wholeMatch(of: /[0-9]*\.?[0-9]+[eE][+−-]?[0-9]+/) != nil {
+                return issue("The exponent after `e` must be whole", in: input, on: fraction.range)
+            }
         }
         if let m = source.firstMatch(of: /^\.(\.)\d/) {
             return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,

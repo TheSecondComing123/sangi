@@ -233,7 +233,7 @@ func unitsMismatch(_ input: String) async {
         ("2,", "Ignored the extra ,", ""), (",2", "Ignored the extra ,", ""), ("2;", "Ignored the extra ;", ""),
         ("15 % 80", "Read % as mod", "15% of 80"), ("e^ipi", "Read as (e^i)π", "e^(iπ)"),
         ("e^2pi", "Read as (e^2)π", "e^(2π)"), ("e^i pi", "Read as (e^i)π", "e^(iπ)"),
-        ("0.1 to oct", "Octal needs a whole number", nil), ("-5 to roman", "Roman needs a whole number from 1 to 9999", nil),
+        ("0.1 to oct", "No terminating base-8 representation", nil), ("-5 to roman", "Roman needs a whole number from 1 to 9999", nil),
         ("5 km to roman", "Roman needs a whole number from 1 to 9999", nil),
         ("1/3 to bijective", "Bijective needs a positive whole number", nil),
         ("360 km to factors", "Factored needs a whole number", nil), ("1/3 to factors", "Factored needs a whole number", nil),

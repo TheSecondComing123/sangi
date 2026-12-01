@@ -245,7 +245,7 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     model.input = "16 in b"
     await model.waitForTargetPreview()
     #expect(model.highlightedSuggestion?.insertion == "binary")
-    #expect(model.exampleAnswer?.text == "1 0000")
+    #expect(model.exampleAnswer?.text == "0b10000")
     release?.resume()
     await older.value
     #expect(model.input == "16 in b" && model.highlightedSuggestion?.insertion == "binary")

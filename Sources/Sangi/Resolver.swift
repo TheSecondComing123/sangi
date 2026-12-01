@@ -12,6 +12,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 
     var label: String { Words.byID[self]!.label }
 
+    var isNumericRadix: Bool { self == .hex || self == .binary || self == .octal || self == .base }
+
     var isAlgebra: Bool {
         switch self {
         case .factored, .expanded, .combined, .partialFractions, .longDivision: true
@@ -281,6 +283,9 @@ struct Resolution: Sendable {
                                          code: Resolver.availableCode(for: sourceAnswer, language: language), requested: id)
             if offers.contains(id: id) { forms.append(id) }
         }
+        for id: FormID in [.hex, .binary, .octal] where !forms.contains(id) {
+            if sourceAnswer.native?.offers.offersRadixFraction(id) == true { forms.append(id) }
+        }
         return forms
     }
 
@@ -384,7 +389,8 @@ struct Resolver: Sendable {
         let answer = await engine.evaluateRetaining(input, preview: preview)
         let language = answer.codeLanguage ?? input.codeLanguage
         let requested = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
-            input.request ?? answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
+            (input.request == FormRequest(.base) ? answer.radixRequest ?? input.request : input.request) ??
+            answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
         let metadata = ResultMetadata(kind: answer.native?.kind ?? .other,
                                       retainedFidelity: answer.native?.retainedFidelity ?? .exact,
@@ -394,7 +400,7 @@ struct Resolver: Sendable {
             ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language), requested: requested?.form)
             : FormOffers()
         let sourceForm = answer.polynomialForm?.id ??
-            (answer.authoredForm.flatMap { $0.isRadix && available.contains($0) ? $0.id : nil }
+            (answer.authoredForm.flatMap { $0.isRadix && answer.numericRadixRequest == nil && available.contains($0) ? $0.id : nil }
              ?? (Self.hasExactView(answer) ? Self.exactChoice(for: answer).id : .decimal))
         let defaultView = offersAnswer
             ? Self.render(answer, as: sourceForm, in: input, metadata: metadata, original: answer, language: language) : nil
@@ -426,12 +432,13 @@ struct Resolver: Sendable {
             }
             let explicit = await view(requested, of: resolution)
             guard explicit.status.info?.code == "form-not-applicable" else { return explicit }
+            if requested.form.isNumericRadix, answer.native?.kind == .rational { return explicit }
             resolution = await selectDefault(defaultSelection, of: resolution)
             resolution.selectedBy = .fallback
             resolution.status = explicit.status
             return resolution
         }
-        guard answer.authoredForm?.isRadix != true else { return resolution }
+        guard answer.authoredForm?.isRadix != true || answer.numericRadixRequest != nil else { return resolution }
         return await selectDefault(defaultSelection, of: resolution)
     }
 
@@ -494,7 +501,7 @@ struct Resolver: Sendable {
         }
         var offered = Self.offers(for: source, code: Self.availableCode(for: source, language: language), requested: form)
         if form == .base, case .base(let base) = request.parameter, (2...36).contains(base),
-           source.isInteger, !offered.contains(.base) { offered.named.append(.base) }
+           Self.acceptsRadix(source), !offered.contains(.base) { offered.named.append(.base) }
         let choice = offered.order.first { $0.id == form } ?? offered.named.first { $0.id == form }
         let precision = request.parameter?.precisionLabel != nil
         let eligible = choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
@@ -549,7 +556,7 @@ struct Resolver: Sendable {
         guard let shown else {
             let fallback = resolution.availableForms.selecting(nil)
             next.rowForms = fallback.row.map(\.id)
-            next.namedForms = fallback.named.map(\.id)
+            next.namedForms = fallback.named.map(\.id).filter { !form.isNumericRadix || $0 != form }
             next.view = resolution.defaultView
             next.selected = next.view?.form
             next.selectedBy = .fallback
@@ -579,7 +586,7 @@ struct Resolver: Sendable {
         }
         let tree = form == .latex || form == .code ? original.tree : answer.tree
         let conditions = (answer.native?.conditions ?? metadata.conditions).filter { form == .code || $0.vanished }
-        let display = decorate || form == .engineering || form == .percent
+        let display = decorate && !form.isNumericRadix || form == .engineering || form == .percent
         return RenderedView(form: form, text: display ? displayText(answer) : answer.text,
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
@@ -700,6 +707,10 @@ struct Resolver: Sendable {
         answer.codeViews[language]
     }
 
+    private static func acceptsRadix(_ answer: Answer) -> Bool {
+        answer.isInteger || answer.native?.kind == .rational && answer.retainedFidelity == .exact
+    }
+
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
@@ -746,6 +757,11 @@ struct Resolver: Sendable {
             if requested == .latex || authored == .latex, exact.tree != nil { named.append(.latex) }
             if (requested == .code || authored == .code), code != nil || exact.tree?.code(.python) != nil { named.append(.code) }
             if requested == .decimal || authored == .decimal || automatic == .decimal { named.append(.decimal) }
+        } else if acceptsRadix(exact) {
+            for form: AnswerForm in [.hex, .binary, .octal] where requested == form.id ||
+                authored == form && exact.native?.offers.offersRadixFraction(form.id) == true {
+                named.append(form)
+            }
         }
         if exact.isReal, !exact.text.contains("∞"), !forms.contains(.scientific),
            requested == .scientific || authored == .scientific || automatic == .scientific { named.append(.scientific) }
@@ -754,7 +770,12 @@ struct Resolver: Sendable {
             if requested == .engineering || authored == .engineering { named.append(.engineering) }
         }
         if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
-        if authored == .base, exact.radixRequest != nil, exact.message?.contains("needs") != true { named.append(.base) }
+        if let request = exact.radixRequest, request.form == .base, exact.message?.contains("needs") != true {
+            let applicable = if case .base(let base) = request.parameter, !integer && !exact.isQuantity {
+                exact.native?.offers.offersRadixFraction(base == 2 ? .binary : base == 8 ? .octal : base == 16 ? .hex : .base) == true
+            } else { true }
+            if applicable || requested == .base { named.append(.base) }
+        }
         if exact.tree == nil { forms.removeAll { $0 == .latex || $0 == .code } }
         if code == nil { forms.removeAll { $0 == .code } }
         if !hasExactView(exact) {
@@ -781,6 +802,9 @@ struct Resolver: Sendable {
 
     private static func copyExpression(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
                                        caretIsXOR: Bool, algebra: Bool) -> String {
+        if form.isNumericRadix {
+            return style == .unicode ? text : Radix.plainCopy(text)
+        }
         if [.mixed, .engineering, .percent].contains(form) {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }

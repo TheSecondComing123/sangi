@@ -268,7 +268,7 @@ struct SpokenLabel: View {
             if text.first?.isNumber == true || text.first == "." && text.count > 1 {
                 index += 1
                 if let (head, period) = Reading.repetendParts(text[...]) { return .number("\(head)¯\(period)") }
-                if text.lowercased().hasPrefix("0x") || text.lowercased().hasPrefix("0b") { return .text(text) }
+                if text.wholeMatch(of: Radix.literal) != nil { return .text(text) }
                 return .number(text)
             }
             guard text.wholeMatch(of: Reading.name) != nil || Self.commands.contains(name) else { return nil }

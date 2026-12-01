@@ -22,6 +22,7 @@ struct ResultClipboard: Sendable {
         let form: FormID
         var automaticRule: SelectionRule? = nil
         var precision: FormRequest.Parameter? = nil
+        var radix: Int? = nil
     }
 
     private struct Envelope: Codable {
@@ -140,6 +141,7 @@ private extension ResultClipboard.Payload {
                   DefaultSelection(form: choice, rule: automaticRule).formatRequest?.form == form else { return false }
         }
         if let precision, form != .decimal || !precision.isValidPrecision || automaticRule != nil { return false }
+        if let radix, form != .base || !(2...36).contains(radix) { return false }
         return conditions.allSatisfy { condition in
             let predicate = condition.predicate
             switch predicate.kind {

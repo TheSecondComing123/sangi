@@ -153,7 +153,7 @@ import Testing
 
     let engine = Engine()
     let base = await engine.evaluate("2^100000+1 to base 2")
-    #expect(!base.approximate && base.text.hasSuffix("1₂"))
+    #expect(!base.approximate && base.text.hasPrefix("0b1") && base.text.hasSuffix("1"))
     let binary = await engine.evaluate("(-2^100000-1)", form: .binary)
     #expect(!binary.approximate && binary.text.last == "1" && binary.text.filter({ "01".contains($0) }).count >= 100_001)
     let factor = await engine.evaluate("factor(2^332192)")

@@ -9,7 +9,7 @@
   {"paste":"what is 255 in binary?"},
   {"expect":{"filler":["what is","?"],"formWords":["binary"],"form":"Binary","forms":["Exact","Hex","Binary","Factored","More ▾"]}},
   {"key":"cmd-c"},
-  {"expect":{"clipboard":"1111 1111"}},
+  {"expect":{"clipboard":"0b11111111"}},
 
   {"key":"cmd-a"},
   {"paste":"255 hex"},
@@ -45,7 +45,7 @@
   {"key":"cmd-return"},
   {"expect":{"input":"255 as binary","form":"Binary","status":null}},
   {"key":"cmd-c"},
-  {"expect":{"clipboard":"1111 1111"}},
+  {"expect":{"clipboard":"0b11111111"}},
   {"key":"cmd-z"},
   {"expect":{"input":"255 as hex as binary","status":"Pick one: hex or binary"}},
 

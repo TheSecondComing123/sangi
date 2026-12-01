@@ -17,8 +17,8 @@ import Testing
     } else {
         Issue.record("Hexadecimal digits must not be interpreted as decimal notation")
     }
-    #expect(await engine.evaluate("360", form: .binary).text == "1 0110 1000")
-    #expect(await engine.evaluate("-360", form: .binary).text == "−1 0110 1000")
+    #expect(await engine.evaluate("360", form: .binary).text == "0b101101000")
+    #expect(await engine.evaluate("-360", form: .binary).text == "−0b101101000")
     #expect(await engine.evaluate("360 to roman", form: .factors).text == "2³ ⋅ 3² ⋅ 5")
     let decimal = await engine.evaluate("sqrt(8) cm to mm", form: .decimal)
     #expect(decimal.approximate && decimal.text.hasSuffix(" mm"))

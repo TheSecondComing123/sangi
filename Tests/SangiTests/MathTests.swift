@@ -69,7 +69,7 @@ struct MathTests {
         let composite = await engine.evaluate("nCr(1e6, 5e5) mod 1e9+8")
         #expect(composite.text == "959178528" && composite.message == "Composite modulus")
         #expect(await engine.evaluate("255 in hex", form: .hex).text == "0xFF")
-        #expect(await engine.evaluate("11 in bin", form: .binary).text == "1011")
+        #expect(await engine.evaluate("11 in bin", form: .binary).text == "0b1011")
         #expect(await engine.evaluate("2^200", form: .scientific).text == "1.607E60")
     }
 

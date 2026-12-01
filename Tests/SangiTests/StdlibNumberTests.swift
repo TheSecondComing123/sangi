@@ -1,3 +1,4 @@
+import Foundation
 import Synchronization
 import Testing
 @testable import Sangi
@@ -24,8 +25,8 @@ import Testing
     #expect(explicit.selected == .fraction && explicit.selectedBy == .explicit && explicit.view?.copyText == "3/8")
     let integer = await resolver.evaluate(EvaluationInput("2.0 as fraction"))
     #expect(integer.selected == .exact && integer.selectedBy == .explicit && integer.view?.copyText == "2")
-    let fallback = await resolver.evaluate(EvaluationInput("0.375", request: FormRequest(.hex)))
-    #expect(fallback.selected == .decimal && fallback.selectedBy == .fallback && fallback.view?.copyText == "0.375")
+    let fallback = await resolver.evaluate(EvaluationInput("0.2", request: FormRequest(.hex)))
+    #expect(fallback.selected == .fraction && fallback.selectedBy == .fallback && fallback.view?.copyText == "1/5")
 }
 
 @Test func shortRationalDefaultHasDefinedBoundary() async {
@@ -297,4 +298,129 @@ import Testing
         return math
     }()))
     #expect(preferences.view?.copyText == "0.143" && preferences.requested?.parameter == .places(3))
+}
+
+@Test func radixRoundTripsForTerminatingFractions() async throws {
+    let resolver = Resolver()
+    let cases: [(String, FormID, String, String, String)] = [
+        ("3/8 as binary", .binary, "0.011₂", "0b0.011", "3 ∕ 8"),
+        ("-5/16 as hex", .hex, "−0.5₁₆", "-0x0.5", "−5 ∕ 16"),
+        ("-513/512 as octal", .octal, "−1.001₈", "-0o1.001", "−513 ∕ 512"),
+        ("1/16 as oct", .octal, "0.04₈", "0o0.04", "1 ∕ 16"),
+        ("3/8 as radix 2", .base, "0.011₂", "0b0.011", "3 ∕ 8"),
+        ("24 as duodecimal", .base, "20₁₂", #"base("20", 12)"#, "24"),
+        ("-255 to base 36", .base, "−73₃₆", #"base("-73", 36)"#, "−255"),
+        ("0x1E5.1 as hex", .hex, "1E5.1₁₆", "0x1E5.1", "7761 ∕ 16"),
+    ]
+    for (source, form, display, copy, exact) in cases {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        let context = Comment(rawValue: source)
+        #expect(result.selected == form && result.view?.text == display && result.view?.copyText == copy, context)
+        #expect(result.view?.displayFidelity == .exact && result.metadata.retainedFidelity == .exact, context)
+        let roundTrip = await resolver.evaluate(EvaluationInput(copy, request: FormRequest(.exact)))
+        #expect(roundTrip.view?.text == exact, context)
+    }
+    let decimal = await resolver.evaluate(EvaluationInput("0B.11"))
+    #expect(decimal.selected == .decimal && decimal.view?.text == "0.75")
+    let fraction = await resolver.view(FormRequest(.fraction), of: decimal)
+    #expect(fraction.value === decimal.value && fraction.view?.text == "3 ∕ 4")
+    #expect(decimal.completionForms.contains(.binary))
+    let quoted = await resolver.evaluate(EvaluationInput(#"base("1E5.1",16)"#))
+    #expect(quoted.view?.text == "7761 ∕ 16")
+    let equivalent = await resolver.evaluate(EvaluationInput("255 as hex as base 16"))
+    #expect(equivalent.status.successful && equivalent.view?.text == "0xFF")
+    let throughCLIForm = await resolver.evaluate(EvaluationInput("255 as base 36", request: FormRequest(.base)))
+    #expect(throughCLIForm.view?.text == "73₃₆")
+    let unicode = await resolver.evaluate(EvaluationInput("3/8 as binary", copyStyle: .unicode))
+    #expect(unicode.view?.copyText == "0.011₂")
+}
+
+@Test func nonterminatingRadixKeepsFraction() async {
+    let engine = Engine()
+    let resolver = Resolver(engine: engine)
+    for (source, base) in [("1/3 as binary", 2), ("1/3 to oct", 8), ("1/3 in hex", 16), ("1/3 in base 16", 16)] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        let context = Comment(rawValue: source)
+        #expect(result.status.info?.code == "form-not-applicable", context)
+        #expect(result.status.info?.message == "No terminating base-\(base) representation", context)
+        #expect(result.status.validity == .valid && result.selected == .fraction && result.selectedBy == .fallback, context)
+        #expect(result.view?.text == "1 ∕ 3" && result.view?.copyText == "1/3", context)
+        #expect(result.value != nil && result.namedForms.isEmpty && !result.completionForms.contains(.binary), context)
+    }
+    let deferred = await resolver.evaluate(EvaluationInput("1/3 as base 3"))
+    #expect(deferred.selected == .fraction && deferred.status.info?.message == "Fractional radix views need base 2, 8 or 16")
+    let tooLarge = await resolver.evaluate(EvaluationInput("1/2^20000 as binary"))
+    #expect(tooLarge.selected == .fraction && tooLarge.status.info?.message == "Radix fraction is too large to display")
+}
+
+@Test func invalidDigitsNeverReachQalc() async {
+    let calls = Mutex(0)
+    let resolver = Resolver(engine: Engine(observeNative: { _ in calls.withLock { $0 += 1 } }))
+    let invalid = [
+        "0b2", "0b1.2", "0o8", "0xFG", "0x", "0x1_00", "0b1.1.1", "0b1_00",
+        #"base("ZZ",16)"#, #"base("ZZ",16"#, #"base("73",37)"#,
+        "hex(FG,0)", "hex(FG,0,0)", "bin(102,1)", "oct(8,0)", "base 21 2",
+        "1 + hex(GG)", "base(     " + String(repeating: "base(", count: 4_000),
+    ]
+    for source in invalid {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.validity == .invalidInput && result.view == nil,
+                Comment(rawValue: String(source.prefix(60))))
+    }
+    #expect(calls.withLock { $0 } == 0)
+    #expect(Reading("0b1.2").diagnostic?.range == NSRange(location: 4, length: 1))
+}
+
+@Test func signedBitOperationsAndWidthGuard() async {
+    let resolver = Resolver()
+    let cases = [
+        ("5&3", "1"), ("5|3", "7"), ("5 xor 3", "6"), ("5 ⊕ 3", "6"),
+        ("-5 & 3", "3"), ("-5 | 3", "−5"), ("-5 xor 3", "−8"),
+        ("~0", "−1"), ("~-5", "4"), ("3<<4", "48"), ("-5 >> 1", "−3"),
+        ("shift(-5,-1)", "−3"), ("popcount(255)", "8"),
+        ("clz(12,8)", "4"), ("ctz(12,8)", "2"), ("clz(0,8)", "8"), ("ctz(0,8)", "8"),
+        ("bitcmp(5,4)", "10"), ("bitcmp(15,4)", "0"), ("bitcmp(-8,4)", "7"),
+        ("bitcmp(5)", "250"), ("bitcmp(5,4,1)", "−6"),
+    ]
+    for (source, expected) in cases {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.successful && result.view?.text == expected, Comment(rawValue: source))
+        #expect(result.rowForms == [.exact, .hex, .binary, .factored])
+    }
+    for source in ["bitcmp(16,4)", "bitcmp(-9,4)", "2+bitcmp(2^4,4)", "0*bitcmp(16,4)", "1 << 2000001",
+                   "popcount(-1)", "0*(1.5&2)", "1.5|2", "~1.5"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.validity == .invalidInput && result.view == nil, Comment(rawValue: source))
+    }
+}
+
+@Test @MainActor func radixMoreAndRichPasteRetainSelectedView() async throws {
+    let model = BarModel()
+    model.input = "3/8 as binary"
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .binary && model.copyText == "0b0.011")
+    model.select(.fraction)
+    await model.waitForEvaluation()
+    #expect(model.moreForms == [.binary])
+    model.select(.binary)
+    await model.waitForEvaluation()
+    #expect(model.copyText == "0b0.011")
+
+    model.input = "1/3 as binary"
+    await model.waitForEvaluation()
+    model.select(.decimal)
+    await model.waitForEvaluation()
+    #expect(model.moreForms.isEmpty)
+
+    let resolver = Resolver()
+    let resolution = await resolver.evaluate(EvaluationInput("255"))
+    let snapshot = try #require(resolution.value?.snapshot)
+    let payload = ResultClipboard.Payload(v: 1, value: snapshot, conditions: [], fidelity: .exact,
+        interpretation: .init(expression: "255", degrees: false, caretIsXOR: false), form: .base, radix: 36)
+    let item = ResultClipboard(text: #"base("73", 36)"#, payload: payload)
+    let replacement = try #require(model.prepareResultPaste(item))
+    model.input = replacement
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .base && model.moreTitle == "Base 36")
+    #expect(model.copyText == #"base("73", 36)"#)
 }

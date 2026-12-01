@@ -148,6 +148,7 @@ extension MathNode {
         case .formWord(let v), .filler(let v): return v
         case .text(let v):
             if let operation = Self.operators[v.trimmingCharacters(in: .whitespaces)] { return operation }
+            if let speech = Radix.speech(v) { return speech }
             return v.replacing(/[≤≥<>≠=∕]/) { " " + (Self.operators[String($0.0)] ?? String($0.0)) + " " }
                 .replacing(Self.scientificNumber) { MathNode.number(String($0.0)).spoken }
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")

@@ -62,6 +62,12 @@ struct Answer: Sendable {
         }
         return FormRequest(.base)
     }
+
+    var numericRadixRequest: FormRequest? {
+        if authoredForm == .hex || authoredForm == .binary { return authoredForm.map { FormRequest($0.id) } }
+        guard let request = radixRequest, request.form == .octal || request.parameter != nil else { return nil }
+        return request
+    }
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
     var visibleConditions: [Condition] { conditions.filter(\.vanished) }
     var conditionText: String? {
@@ -130,6 +136,16 @@ struct NativeResultMetadata: Decodable, Sendable {
         let algebraForm: FormID?
         let equivalentAlgebra, deferredAlgebra: Int
         let roman, mixed: Bool
+        let binaryFraction, octalFraction, hexFraction: Bool?
+
+        func offersRadixFraction(_ form: FormID) -> Bool {
+            switch form {
+            case .binary: binaryFraction == true
+            case .octal: octalFraction == true
+            case .hex: hexFraction == true
+            default: false
+            }
+        }
     }
     let offers: Offers
     let decimalDigits: Int
@@ -278,6 +294,7 @@ final class Engine: Sendable {
                                formatting: restored, math: options, formatRequest: FormRequest(form.id))
         answer.value = restored
         answer.retainedFidelity = payload.fidelity
+        if let base = payload.radix { answer.baseTitle = "Base \(base)" }
         if let range = payload.interpretation.searchRange, case .solutions(_, _, let roots) = answer.tree {
             answer.note = "\(roots.count) real root" + (roots.count == 1 ? "" : "s") + " in " + range
         }
@@ -484,14 +501,16 @@ final class Engine: Sendable {
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
-                        let typedNumber = nativeForm.isNumberView || legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true)
+                        let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
+                            legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true)
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
-                            let authoredBase = reading.form == .base && !reading.formConflict
+                            let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
+                                reading.baseTitle.flatMap { Int($0.dropFirst(5)) } == nil
                             let baseForm = preferred ?? nativeForm.id
                             var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(baseForm),
-                                                                   reading: reading, canonical: canonical && !(typed != nil && authoredBase),
+                                                                   reading: reading, canonical: canonical && !(typed != nil && legacyBase),
                                                                    math: math)
                             var result = QalcEvalResult()
                             defer { qalc_eval_result_clear(&result) }

@@ -1459,7 +1459,10 @@ final class BarModel {
             } else { nil }
             var displayRequest = setting.map { FormRequest(.decimal, parameter: $0) }
             let automatic = automaticRule.flatMap { DefaultSelection(form: selected, rule: $0).formatRequest }
-            let retainedRequest = displayRequest ?? automatic ?? (selected.isNumberView ? FormRequest(selected.id) : nil)
+            let radix = if selected == .base { exact.numericRadixRequest }
+                else if selected.id.isNumericRadix { FormRequest(selected.id) }
+                else { nil as FormRequest? }
+            let retainedRequest = displayRequest ?? automatic ?? radix ?? (selected.isNumberView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
             case .exact, .fraction: break
@@ -1473,10 +1476,14 @@ final class BarModel {
                     if formatted.stopped { return halt(formatted, source: expression, key: key, preserve: false) }
                     if formatted.isBusy { return busy(preserve: false) }
                     if formatted.isError || formatted.text.isEmpty {
-                        selected = defaultSelection.form
+                        if radix != nil {
+                            available.named.removeAll { $0 == selected }
+                            selected = exactChoice
+                        } else { selected = defaultSelection.form }
                         displayRequest = nil
                         if let message = formatted.message { next = .warning(AttributedString(message)) }
                     } else {
+                        if radix != nil { displayRequest = radix }
                         shown = formatted
                         if shown.native?.roundedToZero == true, exact.isReal, !available.contains(.scientific) {
                             available.named.append(.scientific)
@@ -1831,11 +1838,13 @@ final class BarModel {
         else { return nil }
         let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,
                                                                      caretIsXOR: math.caretIsXOR, searchRange: exact.searchRange)
+        let radix: Int? = if shownForm == .base, case .base(let base) = resolution?.requested?.parameter { base }
+            else { nil }
         return .init(v: 1, value: snapshot, conditions: exact.conditions, fidelity: exact.isEstimate ? .estimate : exact.retainedFidelity,
                      interpretation: interpretation, form: shownForm.id,
                      automaticRule: resolution.map(\.selectedBy).flatMap { rule in
                          DefaultSelection(form: shownForm, rule: rule).formatRequest == nil ? nil : rule
-                     }, precision: displayedPrecision)
+                     }, precision: displayedPrecision, radix: radix)
     }
 
     var canCopyResult: Bool { !isUnfinished && !answerStale && input == presentedInput && !answer.isEmpty }
