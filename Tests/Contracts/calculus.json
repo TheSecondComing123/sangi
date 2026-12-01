@@ -1,0 +1,669 @@
+[
+  {
+    "id": "sum-new-constant",
+    "source": "sum(2,x,1,4)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "8",
+      "copy": "8",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-legacy-constant",
+    "source": "sum(2,1,4,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "8",
+      "copy": "8",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-new-finite",
+    "source": "sum(k^2,k,1,10)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "385",
+      "copy": "385",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-legacy-finite",
+    "source": "sum(k^2,1,10,k)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "385",
+      "copy": "385",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-clause",
+    "source": "sum(k^2,k=1..10)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "385",
+      "copy": "385",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-glyph",
+    "source": "Σ k^2, k=1..10",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "385",
+      "copy": "385",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "product",
+    "source": "product(k,k,1,5)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "120",
+      "copy": "120",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "product-glyph",
+    "source": "Π k, k=1..5",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "120",
+      "copy": "120",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-empty",
+    "source": "sum(1/(k-1),k,5,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "0",
+      "copy": "0",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "prod-empty",
+    "source": "product(1/(k-1),k,5,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-convergent",
+    "source": "integral(1/sqrt(x),0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "2",
+      "copy": "2",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-constant",
+    "source": "integral(2,-1,2)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "6",
+      "copy": "6",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "sum-new-symbolic",
+    "source": "sum(k^2,k,1,n)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "symbolic-bound",
+        "message": "Finite sums need numeric bounds",
+        "action": "Use binder clause"
+      }
+    }
+  },
+  {
+    "id": "sum-legacy-symbolic",
+    "source": "sum(k^2,a,b,k)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "symbolic-bound",
+        "message": "Finite sums need numeric bounds",
+        "action": "Use binder clause"
+      }
+    }
+  },
+  {
+    "id": "sum-ambiguous",
+    "source": "sum(2,x,1,n)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "binder-ambiguous",
+        "message": "Write sum(f, k=a..b)",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "diff",
+    "source": "diff(x^x,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "(1 + ln(x))x^x",
+      "copy": "x^x*(ln(x) + 1)",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral",
+    "source": "integral(x^2,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "1 ∕ 3",
+      "copy": "1/3",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-reversed",
+    "source": "integral(x^2,1,0)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "−1 ∕ 3",
+      "copy": "-1/3",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-divergent",
+    "source": "integral(1/x^2,0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "undefined",
+        "request": "completed",
+        "coverage": null,
+        "code": "divergent",
+        "message": "Diverges at x = 0",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-pole",
+    "source": "integral(1/x,-1,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "undefined",
+        "request": "completed",
+        "coverage": null,
+        "code": "divergent",
+        "message": "Diverges at x = 0",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-gauss",
+    "source": "integral(exp(-x^2),0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.746824132812",
+      "copy": "≈ 0.746824132812",
+      "slot": "estimated error < 10⁻¹²",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-multiple-free-variables",
+    "source": "integral(x*y,0,1)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "integral-variable",
+        "message": "Choose the variable of integration",
+        "action": null
+      }
+    }
+  }
+]

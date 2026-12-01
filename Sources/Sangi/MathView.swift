@@ -97,17 +97,20 @@ struct MathView: View {
             }
             return AnyView(row(views))
         case .function(let name, let args, _):
-            if inputLayout, name == "∫", args.count == 4 {
-                return AnyView(row([
+            if inputLayout, name == "∫", args.count == 3 || args.count == 4 {
+                var parts = [
                     AnyView(glyph("∫", s * 1.3).foregroundStyle(functionInk)),
                     axisAligned(VStack(spacing: 0) {
                         render(args[1], s * Theme.scriptScale)
                         render(args[0], s * Theme.scriptScale)
                     }.padding(.trailing, 6), size: s * 1.3),
                     render(args[2], s),
-                    AnyView(glyph("d", s).foregroundStyle(functionInk).padding(.leading, 6)),
-                    render(args[3], s),
-                ]))
+                ]
+                if args.count == 4 {
+                    parts.append(AnyView(glyph("d", s).foregroundStyle(functionInk).padding(.leading, 6)))
+                    parts.append(render(args[3], s))
+                }
+                return AnyView(row(parts))
             }
             if inputLayout, args.isEmpty { return functionHead(name, s) }
             if inputLayout, ["ncr", "binomial", "comb"].contains(name.lowercased()), args.count == 2 {

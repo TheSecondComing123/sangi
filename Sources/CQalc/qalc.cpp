@@ -146,6 +146,7 @@ struct QalcValue {
     std::string periodParameter;
     bool solutionSet = false, complexSet = false;
     const char *solutionCoverage = nullptr;
+    double integralError = -1;
 };
 
 struct EvaluationEvidence {
@@ -1533,6 +1534,18 @@ static bool exceedsRange(const MathStructure &from, const MathStructure &to) {
         mpz_class(integer(to.number())) - mpz_class(integer(from.number())) >= 10'000;
 }
 
+static bool finiteRangeCall(const MathStructure &m) {
+    return m.size() >= 3 && (isCall(m, FUNCTION_ID_SUM) || isCall(m, FUNCTION_ID_PRODUCT));
+}
+
+static bool indeterminate(const MathStructure &, const EvaluationOptions &, bool);
+static bool normalizeCalls(Calculator *, MathStructure &, const EvaluationOptions &);
+static bool exactFibonacci(MathStructure &, MathFunction *, const EvaluationOptions &, bool &);
+static MathStructure integralEndpoint(const MathStructure &, const EvaluationOptions &);
+static RuntimeFailure integralDomain(const MathStructure &, const MathStructure &, const MathStructure &,
+                                     const MathStructure &, const EvaluationOptions &);
+static std::optional<MathStructure> inferredIntegralVariable(const MathStructure &);
+
 static const char *admissionLimit(const MathStructure &m, const EvaluationOptions &eo, bool inputs = true) {
     if (m.isMatrix()) {
         if (m.rows() > 32 || m.columns() > 32) return matrixSizeLimit;
@@ -1560,7 +1573,7 @@ static const char *admissionLimit(const MathStructure &m, const EvaluationOption
             if (exceedsRange(from, to)) return finiteRangeLimit;
         }
     }
-    for (size_t i = 0; i < m.size(); ++i) {
+    for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size(); ++i) {
         if (auto limit = admissionLimit(m[i], eo, inputs)) return limit;
     }
     return nullptr;
@@ -1655,11 +1668,112 @@ public:
             this->setArgumentDefinition(3, new IntegerArgument(""));
         if constexpr (std::is_same_v<Builtin, FactorialFunction>)
             this->getArgumentDefinition(1)->setAlerts(false);
+        if constexpr (std::is_same_v<Builtin, SumFunction> || std::is_same_v<Builtin, ProductFunction>) {
+            this->setCondition("");
+            this->setArgumentDefinition(2, new Argument("", false, false));
+            this->setArgumentDefinition(3, new Argument("", false, false));
+        }
     }
     ExpressionItem *copy() const override { return new BoundedFunction(this); }
 
     int calculate(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) override {
         if (!runtimeFailure.message.empty()) return 0;
+        if constexpr (std::is_same_v<Builtin, SumFunction> || std::is_same_v<Builtin, ProductFunction>) {
+            constexpr bool product = std::is_same_v<Builtin, ProductFunction>;
+            auto exact = eo;
+            exact.approximation = APPROXIMATION_EXACT;
+            const auto from = evaluated(arguments[1], exact), to = evaluated(arguments[2], exact);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if (!exactInteger(from) || !exactInteger(to)) {
+                if (from.containsUnknowns() || to.containsUnknowns() || symbolic(from) || symbolic(to))
+                    runtimeFailure = {product ? "Finite products need numeric bounds" : "Finite sums need numeric bounds",
+                                      QALC_STATUS_SYMBOLIC_BOUND};
+                else runtimeFailure = {product ? "Product bounds must be whole numbers" : "Sum bounds must be whole numbers"};
+                return 0;
+            }
+            if (exceedsRange(from, to)) {
+                runtimeFailure = {finiteRangeLimit, QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            if (from.number().isGreaterThan(to.number())) {
+                result.set(product ? 1 : 0);
+                return 1;
+            }
+            const auto index = arguments[3].isUndefined() ? MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X))
+                                                         : arguments[3];
+            result.set(product ? 1 : 0);
+            for (Number i = from.number(); i.isLessThanOrEqualTo(to.number()); i += 1) {
+                if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+                auto term = arguments[0];
+                term.replace(index, MathStructure(i));
+                if (const auto *limit = admissionLimit(term, exact)) {
+                    runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
+                if (indeterminate(term, exact, true)) {
+                    runtimeFailure = {"Undefined", QALC_STATUS_UNDEFINED};
+                    return 0;
+                }
+                normalizeCalls(CALCULATOR, term, eo);
+                auto *fib = CALCULATOR->getActiveFunction("fibonacci");
+                bool oversized = false;
+                if (term.containsFunction(fib)) exactFibonacci(term, fib, exact, oversized);
+                if (oversized) {
+                    runtimeFailure = {"Fibonacci index is too large", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
+                term.eval(eo);
+                if (!runtimeFailure.message.empty()) return 0;
+                if (term.isUndefined() || term.isInfinity()) {
+                    runtimeFailure = {"Undefined", QALC_STATUS_UNDEFINED};
+                    return 0;
+                }
+                if (product) result.calculateMultiply(term, eo);
+                else result.calculateAdd(term, eo);
+                if (oversizedExact(result, 2'000'000)) {
+                    runtimeFailure = {"Finite range result exceeds the size limit", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
+            }
+            return 1;
+        }
+        if constexpr (std::is_same_v<Builtin, IntegrateFunction>) {
+            if (!arguments[1].isUndefined() && !arguments[2].isUndefined()) {
+                const auto variable = arguments[3].isUndefined() ? inferredIntegralVariable(arguments[0])
+                                                                : std::optional(arguments[3]);
+                if (!variable) {
+                    runtimeFailure = {"Choose the variable of integration", QALC_STATUS_UNSUPPORTED};
+                    return 0;
+                }
+                auto exact = eo;
+                exact.approximation = APPROXIMATION_EXACT;
+                const auto lo = integralEndpoint(arguments[1], exact), hi = integralEndpoint(arguments[2], exact);
+                if (!lo.isNumber() || !hi.isNumber() || lo.number().hasImaginaryPart() || hi.number().hasImaginaryPart()) {
+                    runtimeFailure = {"Integral bounds need real numbers", QALC_STATUS_UNSUPPORTED};
+                    return 0;
+                }
+                const auto failure = integralDomain(arguments[0], *variable, lo, hi, exact);
+                if (!failure.message.empty()) {
+                    runtimeFailure = failure;
+                    return 0;
+                }
+                if (!arguments[0].contains(*variable) && !lo.isInfinity() && !hi.isInfinity()) {
+                    if (indeterminate(arguments[0], exact, true)) {
+                        runtimeFailure = {"Undefined", QALC_STATUS_UNDEFINED};
+                        return 0;
+                    }
+                    auto length = arguments[2];
+                    length.calculateSubtract(arguments[1], exact);
+                    result = arguments[0];
+                    result.calculateMultiply(length, exact);
+                    return 1;
+                }
+                MathStructure checked(arguments);
+                checked[3].set(*variable);
+                checked.childUpdated(4);
+                return Builtin::calculate(result, checked, eo);
+            }
+        }
         if constexpr (std::is_same_v<Builtin, NextPrimeFunction> || std::is_same_v<Builtin, PrevPrimeFunction>)
             return adjacentPrime(result, arguments[0].number(), std::is_same_v<Builtin, NextPrimeFunction>);
         if constexpr (std::is_same_v<Builtin, NthPrimeFunction>) {
@@ -1791,6 +1905,7 @@ static void installBoundedFunctions(Calculator *c) {
     BoundedFunction<ShiftFunction>::install(c, FUNCTION_ID_SHIFT);
     BoundedFunction<SumFunction>::install(c, FUNCTION_ID_SUM);
     BoundedFunction<ProductFunction>::install(c, FUNCTION_ID_PRODUCT);
+    BoundedFunction<IntegrateFunction>::install(c, FUNCTION_ID_INTEGRATE);
     BoundedFunction<IdentityMatrixFunction>::install(c, FUNCTION_ID_IDENTITY);
     BoundedFunction<MatrixFunction>::install(c, FUNCTION_ID_MATRIX);
     BoundedFunction<GenerateVectorFunction>::install(c, FUNCTION_ID_GENERATE_VECTOR);
@@ -2557,7 +2672,8 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
 }
 
 static bool indeterminate(const MathStructure &m, const EvaluationOptions &eo, bool checkZeroDenominator = false) {
-    for (size_t i = 0; i < m.size(); ++i) if (indeterminate(m[i], eo, checkZeroDenominator)) return true;
+    for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size(); ++i)
+        if (indeterminate(m[i], eo, checkZeroDenominator)) return true;
     if (checkZeroDenominator &&
         ((m.isDivision() && m.size() == 2 && evaluated(m[1], eo).isZero()) ||
          (m.isInverse() && m.size() == 1 && evaluated(m[0], eo).isZero()))) return true;
@@ -3376,7 +3492,7 @@ static void groupAngleScale(Calculator *c, MathStructure &m) {
 
 static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOptions &eo) {
     bool changed = false;
-    for (size_t i = 0; i < m.size(); ++i) {
+    for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size(); ++i) {
         if (normalizeCalls(c, m[i], eo)) { m.childUpdated(i + 1); changed = true; }
     }
     const bool gcd = isCall(m, FUNCTION_ID_GCD);
@@ -3450,7 +3566,7 @@ static bool exactFibonacci(MathStructure &m, MathFunction *function, const Evalu
         return true;
     }
     bool changed = false;
-    for (size_t i = 0; i < m.size() && !oversized; ++i) {
+    for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size() && !oversized; ++i) {
         if (exactFibonacci(m[i], function, eo, oversized)) { m.childUpdated(i + 1); changed = true; }
     }
     return changed;
@@ -3863,7 +3979,7 @@ static std::string integrationError(double error, const std::string &shown) {
     error += 0.5 * std::pow(10., scale - decimals);
     if (!std::isfinite(error) || error <= 0) return {};
     const auto exponent = std::to_string(static_cast<int>(std::floor(std::log10(error))) + 1);
-    std::string note = "error below 10";
+    std::string note = "estimated error < 10";
     const char *digits[] = {"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"};
     for (char digit : exponent) note += digit == '-' ? "⁻" : digits[digit - '0'];
     return note;
@@ -3875,10 +3991,22 @@ static MathStructure integrationVariable(Calculator *c, const MathStructure &cal
     return MathStructure(c->getActiveVariable("x"));
 }
 
+static MathStructure integralEndpoint(const MathStructure &bound, const EvaluationOptions &eo) {
+    auto exact = evaluated(bound, eo);
+    if (exact.isNumber() || !exact.representsReal() || exact.containsUnknowns() || symbolic(exact) || hasUnit(exact))
+        return exact;
+    auto numeric = eo;
+    numeric.approximation = APPROXIMATION_APPROXIMATE;
+    auto endpoint = evaluated(exact, numeric);
+    if (endpoint.isNumber() && endpoint.isApproximate() && !endpoint.number().isInterval())
+        endpoint.number().precisionToInterval();
+    return endpoint;
+}
+
 static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo,
                             MathStructure &result, double &error, Clock::time_point deadline) {
     if (call.size() < 3) return false;
-    const auto a = evaluated(call[1], eo), b = evaluated(call[2], eo);
+    const auto a = integralEndpoint(call[1], eo), b = integralEndpoint(call[2], eo);
     if (!a.isNumber() || !b.isNumber() || a.number().hasImaginaryPart() || b.number().hasImaginaryPart()) return false;
     const MathStructure variable = integrationVariable(c, call);
     auto endpoint = [](const Number &n) {
@@ -5332,6 +5460,222 @@ static const MathStructure *divisor(const MathStructure &m) {
     return nullptr;
 }
 
+// Eliminate statically empty ranges before any traversal can inspect their operands.
+// Bounds that depend on an enclosing index are checked by the runtime function.
+static bool pruneEmptyRanges(MathStructure &m, const EvaluationOptions &eo, std::vector<MathStructure> &indices) {
+    if (CALCULATOR->aborted()) return false;
+    bool changed = false;
+    const bool range = finiteRangeCall(m);
+    for (size_t i = range ? 1 : 0; i < m.size(); ++i) {
+        if (pruneEmptyRanges(m[i], eo, indices)) { m.childUpdated(i + 1); changed = true; }
+    }
+    auto pureBound = [&](const MathStructure &bound) {
+        if (domainCanEvaluate(bound) || simpleConstant(bound)) return true;
+        if (!(isCall(bound, FUNCTION_ID_MIN) || isCall(bound, FUNCTION_ID_MAX))) return false;
+        for (size_t i = 0; i < bound.size(); ++i) if (!simpleConstant(bound[i])) return false;
+        return true;
+    };
+    if (range && pureBound(m[1]) && pureBound(m[2])) {
+        const auto from = evaluated(m[1], eo), to = evaluated(m[2], eo);
+        bool empty = exactInteger(from) && exactInteger(to) && from.number().isGreaterThan(to.number());
+        auto integerPolynomial = [&](auto &&test, const MathStructure &term) -> bool {
+            if (exactInteger(term) || std::any_of(indices.begin(), indices.end(),
+                [&](const auto &local) { return local.equals(term); })) return true;
+            if (!term.isAddition() && !term.isMultiplication() && !term.isNegate()) return false;
+            for (size_t i = 0; i < term.size(); ++i) if (!test(test, term[i])) return false;
+            return true;
+        };
+        if (!empty && !indices.empty() && integerPolynomial(integerPolynomial, m[1]) &&
+            integerPolynomial(integerPolynomial, m[2])) {
+            auto difference = from;
+            difference.calculateSubtract(to, eo);
+            empty = exactInteger(difference) && difference.number().isPositive();
+        }
+        if (empty) {
+            m.set(isCall(m, FUNCTION_ID_PRODUCT) ? 1 : 0);
+            return true;
+        }
+    }
+    if (range) {
+        indices.push_back(m.size() > 3 && !m[3].isUndefined() ? m[3] :
+                          MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X)));
+        if (pruneEmptyRanges(m[0], eo, indices)) { m.childUpdated(1); changed = true; }
+        indices.pop_back();
+    }
+    return changed;
+}
+
+static std::optional<MathStructure> inferredIntegralVariable(const MathStructure &body) {
+    std::optional<MathStructure> variable;
+    std::vector<MathStructure> locals;
+    auto visit = [&](auto &&visit, const MathStructure &m) -> bool {
+        if (CALCULATOR->aborted()) return false;
+        if (m.isSymbolic() || (m.isVariable() && !m.variable()->isKnown())) {
+            if (std::any_of(locals.begin(), locals.end(), [&](const auto &local) { return m.equals(local); }))
+                return true;
+            if (variable) return m.equals(*variable);
+            variable = m;
+        }
+        const bool binder = finiteRangeCall(m) || (isCall(m, FUNCTION_ID_INTEGRATE) &&
+            m.size() >= 3 && !m[1].isUndefined() && !m[2].isUndefined());
+        if (binder) {
+            locals.push_back(m.size() > 3 ? m[3] : MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X)));
+            const bool single = visit(visit, m[0]);
+            locals.pop_back();
+            return single && visit(visit, m[1]) && visit(visit, m[2]);
+        }
+        for (size_t i = 0; i < m.size(); ++i) if (!visit(visit, m[i])) return false;
+        return true;
+    };
+    if (!visit(visit, body)) return std::nullopt;
+    return variable.value_or(MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X)));
+}
+
+// Use an exact local model for proved improper power integrals. Interval
+// arithmetic then certifies the other denominators on the whole interval.
+static RuntimeFailure integralDomain(const MathStructure &body, const MathStructure &variable, const MathStructure &a,
+                                     const MathStructure &b, const EvaluationOptions &eo) {
+    const auto unknown = RuntimeFailure{"Couldn't verify the integral on this interval", QALC_STATUS_UNSUPPORTED};
+    if (a.number().compare(b.number()) == COMPARISON_RESULT_UNKNOWN) return unknown;
+    const auto &lo = a.number().isGreaterThan(b.number()) ? b.number() : a.number();
+    const auto &hi = a.number().isGreaterThan(b.number()) ? a.number() : b.number();
+    auto power = [&](const MathStructure &m) {
+        const MathStructure *base = &m;
+        Number exponent(1);
+        while (base->size()) {
+            if (base->isInverse()) exponent.negate();
+            else if (isCall(*base, FUNCTION_ID_SQRT) && base->size() == 1) exponent.multiply(Number(1, 2));
+            else if (base->isPower() && base->size() == 2 && simpleConstant((*base)[1])) {
+                const auto value = evaluated((*base)[1], eo);
+                if (!value.isNumber() || !value.number().isRational() || value.isApproximate()) break;
+                exponent.multiply(value.number());
+            } else break;
+            base = &(*base)[0];
+        }
+        return std::pair(base, exponent);
+    };
+    auto root = [&](const MathStructure &base, Number &point, Number &slope) {
+        if (!domainCanEvaluate(base) || !affine(base, variable, eo, slope, point)) return false;
+        point.negate();
+        return point.divide(slope);
+    };
+    const auto crosses = [&](const Number &point) {
+        return lo.isLessThanOrEqualTo(point) && hi.isGreaterThanOrEqualTo(point);
+    };
+    const bool nonempty = lo.isLessThan(hi);
+    auto enclosure = [&](const MathStructure &term) -> std::optional<Number> {
+        Number interval;
+        if (!interval.setInterval(lo, hi)) return {};
+        auto bounded = term;
+        bounded.replace(variable, MathStructure(interval));
+        auto options = eo;
+        options.approximation = APPROXIMATION_TRY_EXACT;
+        options.interval_calculation = INTERVAL_CALCULATION_INTERVAL_ARITHMETIC;
+        bounded = evaluated(bounded, options);
+        if (bounded.isNumber() && !bounded.number().hasImaginaryPart()) return bounded.number();
+        return {};
+    };
+    auto nonzero = [&](const MathStructure &term) {
+        if (!domainCanEvaluate(term)) return false;
+        const auto symbolic = evaluated(term, eo);
+        if (symbolic.representsReal() && symbolic.representsNonZero()) return true;
+        const auto range = enclosure(term);
+        return range && (range->isPositive() || range->isNegative());
+    };
+    auto nonnegative = [&](const MathStructure &term) {
+        if (!term.contains(variable) && term.representsNonNegative()) return true;
+        const auto range = enclosure(term);
+        return range && range->isNonNegative();
+    };
+    const auto coefficient = [](const MathStructure &m) {
+        return m.isNumber() && m.number().isReal() && m.number().isNonZero() && !m.isInfinity();
+    };
+    const MathStructure *principal = &body;
+    if (body.isMultiplication()) {
+        const MathStructure *nonconstant = nullptr;
+        for (size_t i = 0; i < body.size(); ++i) {
+            if (coefficient(body[i])) continue;
+            if (nonconstant) { nonconstant = nullptr; break; }
+            nonconstant = &body[i];
+        }
+        if (nonconstant) principal = nonconstant;
+    }
+    const auto [base, exponent] = power(*principal);
+    if (nonempty && exponent.isInteger() && exponent.isLessThanOrEqualTo(-1)) {
+        Number point, slope;
+        if (root(*base, point, slope) && crosses(point)) {
+            PrintOptions shown;
+            shown.use_unicode_signs = true;
+            return {"Diverges at " + domainExpression(variable) + " = " + point.print(shown), QALC_STATUS_DIVERGENT};
+        }
+    }
+
+    // sin(v)/v has a removable pole. The whole-line Fresnel/Dirichlet
+    // handling downstream still applies its existing work limits.
+    if (body.isMultiplication() && body.size() == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+            const auto [den, order] = power(body[1 - i]);
+            if (den->equals(variable) && order.equals(-1) && isCall(body[i], FUNCTION_ID_SIN) && body[i].size() == 1) {
+                auto angle = body[i][0];
+                angle.replace(MathStructure(CALCULATOR->getRadUnit()), MathStructure(1));
+                if (angle.equals(variable)) return {};
+            }
+        }
+    }
+    auto visit = [&](auto &&visit, const MathStructure &m, bool logarithmicEndpoint) -> bool {
+        if (CALCULATOR->aborted()) return false;
+        const auto [base, exponent] = power(m);
+        const auto *denominator = divisor(m);
+        if (!denominator && exponent.isNegative()) denominator = base;
+        if (denominator && denominator->contains(variable)) {
+            auto [radicand, order] = power(*denominator);
+            if (m.isPower() || m.isInverse()) { radicand = base; order = exponent; order.negate(); }
+            Number point, slope;
+            if (root(*radicand, point, slope)) {
+                if (crosses(point)) {
+                    const bool endpoint = lo.equals(point) || hi.equals(point);
+                    const bool positiveSide = (slope.isPositive() && lo.equals(point)) ||
+                        (slope.isNegative() && hi.equals(point));
+                    if (!(&m == principal && nonempty && endpoint && positiveSide && order.isPositive() && order.isLessThan(1)))
+                        return false;
+                }
+            } else if (!nonzero(*denominator)) return false;
+        }
+        if (m.isPower() && m.contains(variable)) {
+            const auto exponent = simpleConstant(m[1]) ? evaluated(m[1], eo) : m[1];
+            if (!exactInteger(exponent) && !m[0].representsPositive() &&
+                (!nonnegative(m[0]) || (!nonzero(m[0]) && !nonnegative(exponent)))) {
+                if (&m != principal || !denominator) return false;
+            }
+        }
+        if (m.isFunction() && m.contains(variable)) {
+            const auto &name = m.function()->referenceName();
+            const int id = m.function()->id();
+            if (id == FUNCTION_ID_TAN || name == "cot" || name == "sec" || name == "csc") {
+                const int trig = id == FUNCTION_ID_TAN || name == "sec" ? FUNCTION_ID_COS : FUNCTION_ID_SIN;
+                if (m.size() != 1 || !nonzero(MathStructure(CALCULATOR->getFunctionById(trig), &m[0], nullptr))) return false;
+            } else if (id == FUNCTION_ID_LOG && m.size() == 1) {
+                const auto range = enclosure(m[0]);
+                if (!range || !range->isPositive()) {
+                    Number point, slope;
+                    if (!logarithmicEndpoint || !nonempty || !root(m[0], point, slope) ||
+                        !((lo.equals(point) && slope.isPositive()) || (hi.equals(point) && slope.isNegative()))) return false;
+                }
+            } else if (id == FUNCTION_ID_SQRT && m.size() == 1) {
+                if (!nonnegative(m[0])) return false;
+            } else if (id != FUNCTION_ID_SIN && id != FUNCTION_ID_COS && id != FUNCTION_ID_EXP &&
+                       id != FUNCTION_ID_SINH && id != FUNCTION_ID_COSH && id != FUNCTION_ID_TANH &&
+                       id != FUNCTION_ID_ASINH && id != FUNCTION_ID_ATAN && id != FUNCTION_ID_ABS) {
+                return false;
+            }
+        }
+        const bool allowLog = logarithmicEndpoint && (m.isAddition() || m.isMultiplication() || m.isNegate());
+        for (size_t i = 0; i < m.size(); ++i) if (!visit(visit, m[i], allowLog)) return false;
+        return true;
+    };
+    return visit(visit, body, true) ? RuntimeFailure{} : unknown;
+}
+
 static const char *rewriteDomainFailure(Calculator *c, const MathStructure &m, const EvaluationOptions &options,
                                         bool active) {
     if (c->aborted() || rewriteScopeBoundary(m)) return nullptr;
@@ -5654,7 +5998,7 @@ class RetainedDomain {
         } else add(conditions, makeCondition(m));
     }
 
-    void collect(const MathStructure &m, Conditions &conditions, bool rewrites, bool inScope = true) {
+    void collect(const MathStructure &m, Conditions &conditions, bool rewrites, bool inScope = true, bool derivative = false) {
         if (calculator->aborted() || violated || tooLarge) return;
         inScope = inScope && !rewriteScopeBoundary(m);
         rewrites = inScope && (rewrites || isSimplifyCall(m));
@@ -5668,10 +6012,10 @@ class RetainedDomain {
         }
         if (isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3) {
             Conditions operand;
-            collect(m[0], operand, rewrites, inScope);
+            collect(m[0], operand, rewrites, inScope, derivative);
             substitute(operand, m[1], m[2]);
             for (auto &condition : operand) add(conditions, std::move(condition));
-            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
+            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope, derivative);
             return;
         }
         std::string binder;
@@ -5684,7 +6028,7 @@ class RetainedDomain {
                 binder = m.size() > 3 ? symbolName(m[3]) : "x";
             else if (id == FUNCTION_ID_DIFFERENTIATE && m.size() > 3 && !m[3].isUndefined()) {
                 Conditions operand;
-                collect(m[0], operand, rewrites, inScope);
+                collect(m[0], operand, rewrites, inScope, true);
                 substitute(operand, m[1], m[3]);
                 for (auto &condition : operand) add(conditions, std::move(condition));
                 for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
@@ -5693,13 +6037,19 @@ class RetainedDomain {
         }
         if (!binder.empty()) {
             Conditions operand;
-            collect(m[0], operand, rewrites, inScope);
+            collect(m[0], operand, rewrites, inScope, derivative);
             for (auto &condition : operand)
                 if (!containsAlgebraSymbol(parse(condition.expression), binder)) add(conditions, std::move(condition));
             for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
             return;
         }
-        for (size_t i = 0; i < m.size(); ++i) collect(m[i], conditions, rewrites, inScope);
+        for (size_t i = 0; i < m.size(); ++i)
+            collect(m[i], conditions, rewrites, inScope, derivative || (i == 0 && isCall(m, FUNCTION_ID_DIFFERENTIATE)));
+        if (derivative && isCall(m, FUNCTION_ID_TAN) && m.size() == 1 && variableDependent(m[0])) {
+            MathStructure guard(calculator->getFunctionById(FUNCTION_ID_COS), &m[0], nullptr);
+            if (degrees) applyAngleDefaults(calculator, guard, true);
+            add(conditions, makeCondition(guard));
+        }
         if (rewrites) {
             if (const auto *cosine = trigIdentity(calculator, m, degrees, true)) {
                 auto guard = *cosine;
@@ -5901,7 +6251,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     MathStructure authoredEquation, authoredVariable;
     std::vector<std::string> solveAlternatives;
     std::string periodParameter;
-    double integral_error = -1;
+    double integral_error = request.formatted ? request.formatted->integralError : -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     const bool formatOnly = evidence && request.formatted;
@@ -5961,6 +6311,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             start = end + 1;
         } while (start < from.size());
     } else c->parse(&parsed, from, eo.parse_options);
+    std::vector<MathStructure> rangeIndices;
+    const bool prunedRanges = !request.formatted &&
+        (parsed.containsFunction(c->getFunctionById(FUNCTION_ID_SUM)) ||
+         parsed.containsFunction(c->getFunctionById(FUNCTION_ID_PRODUCT))) && pruneEmptyRanges(parsed, eo, rangeIndices);
     // The operator parser caches the original builtin independently of its named replacement.
     auto *guardedShift = !request.formatted && (from.find("<<") != std::string::npos || from.find(">>") != std::string::npos)
         ? c->getActiveFunction("shift") : nullptr;
@@ -6364,7 +6718,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     }
     integral_context.active = isCall(parsed, FUNCTION_ID_INTEGRATE) && parsed.size() >= 3 &&
-        evaluated(parsed[1], eo).isNumber() && evaluated(parsed[2], eo).isNumber();
+        !parsed[1].isUndefined() && !parsed[2].isUndefined();
     if (integral_context.active) {
         c->setPrecision(12);
         c->beginTemporaryEnableIntervalArithmetic();
@@ -6443,7 +6797,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
         return nullptr;
     }
-    changed = request.formatted || (!undefined && !preserveSymbolic && normalizeCalls(c, prepared, eo)) || changed;
+    changed = request.formatted || (!undefined && !preserveSymbolic && normalizeCalls(c, prepared, eo)) || prunedRanges || changed;
     if (guardedShift) changed = useBoundedShift(prepared, guardedShift) || guardedOperator || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
@@ -6558,6 +6912,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             c->startControl(std::min(static_cast<int>(time), 300));
         }
         result = c->calculate(prepared, eo, units);
+        if (!runtimeFailure.message.empty()) {
+            c->endTemporaryStopMessages(false);
+            return nullptr;
+        }
         {
             std::lock_guard lock(request.mutex);
             const auto time = remaining();
@@ -6939,7 +7297,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (!integrate(result)) {
                 c->endTemporaryStopMessages(false);
                 if (c->aborted()) return nullptr;
-                return fail("Couldn't calculate this integral");
+                return fail("Couldn't verify the integral on this interval", QALC_STATUS_UNSUPPORTED);
             }
             error += std::numeric_limits<double>::epsilon() * std::abs(result.number().floatValue());
         } else if (result.containsFunction(c->getFunctionById(FUNCTION_ID_FRESNEL_S)) ||
@@ -6973,7 +7331,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         c->endTemporaryStopMessages(false);
         if (c->aborted()) return nullptr;
-        if (result.isNumber() && result.number().isReal() && result.isApproximate() && !result.isInfinity())
+        if (result.isInfinity() || (result.isNumber() && result.isApproximate() && !result.number().isReal()))
+            return fail("Couldn't verify a finite integral", QALC_STATUS_UNSUPPORTED);
+        if (result.isNumber() && result.number().isReal() && result.isApproximate())
             integral_error = error;
         if (integral_context.active) c->clearMessages();
     }
@@ -7677,6 +8037,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         auto *retained = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean,
                                        false, integerForm, std::move(bezoutOperands), normalTail, solveAlternatives, periodParameter};
         if (evidence && !solve_variable.empty()) retained->solutionCoverage = evidence->coverage;
+        retained->integralError = integral_error;
         *value = retained;
     }
     if (evidence) {

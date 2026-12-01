@@ -131,7 +131,14 @@ struct SpokenLabel: View {
                 return expression
             } else if let integral = math.wholeMatch(of: Reading.integralBounds) {
                 let (integrand, variable) = Reading.differential(integral.3)
-                return [.function("∫", [parse(integral.1), parse(integral.2), parse(integrand), .variable(String(variable))])]
+                let inferred = variable.isEmpty ? Reading.freeCalculusSymbols(in: String(integrand),
+                    isFunction: { LibraryEntry.byName[$0.lowercased()] != nil },
+                    valueKind: { name in UnitChoice.choices.contains { $0.symbol == name } ? 1 : 0 })
+                    .subtracting(variables) : []
+                let differential = variable.isEmpty ? (inferred.count == 1 ? inferred.first : nil) : String(variable)
+                var arguments = [parse(integral.1), parse(integral.2), parse(integrand)]
+                if let differential { arguments.append(.variable(differential)) }
+                return [.function("∫", arguments)]
             }
             return nil
         }

@@ -217,6 +217,7 @@ struct RenderedView: Sendable {
     let code: String?
     var roundedToZero = false
     var normalTailNote: String?
+    var estimateNote: String?
 }
 
 struct StatusInfo: Sendable {
@@ -267,7 +268,9 @@ struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
     var slot: String? {
         if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
-        return view?.normalTailNote ?? (view == nil ? nil : sourceAnswer.note)
+        if let note = view?.normalTailNote ?? view?.estimateNote { return note }
+        let note = sourceAnswer.note
+        return view == nil || note?.hasPrefix("estimated error < ") == true ? nil : note
     }
     var value: EngineValue?
     var checkpoint: EngineValue?
@@ -387,6 +390,7 @@ struct Resolver: Sendable {
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
         if answer.native?.offers.rectangular == true { return .rectangular }
+        if answer.isDefiniteCalculus { return .exact }
         return answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
     }
 
@@ -648,7 +652,9 @@ struct Resolver: Sendable {
                                            partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
                                 ((form == .code) ? answer.text : nil), roundedToZero: answer.native?.roundedToZero == true,
-                            normalTailNote: normalTailNote)
+                            normalTailNote: normalTailNote,
+                            estimateNote: form == .decimal && fidelity == .estimate &&
+                                answer.note?.hasPrefix("estimated error < ") == true ? answer.note : nil)
     }
 
     static func displayText(_ answer: Answer) -> String {
@@ -685,6 +691,10 @@ struct Resolver: Sendable {
         let message = answer.message
         let info: StatusInfo?
         if let outcome = Status.solveOutcome(answer) { return ResultStatus(info: outcome) }
+        if answer.diagnostic?.code == "integral-variable" {
+            return ResultStatus(validity: .unsupported,
+                                info: StatusInfo(code: "integral-variable", message: message ?? "Choose the variable of integration"))
+        }
         switch answer.nativeStatus {
         case QALC_STATUS_STOPPED:
             return ResultStatus(request: .cancelled, info: StatusInfo(code: "cancelled", message: "Stopped"))
@@ -697,6 +707,12 @@ struct Resolver: Sendable {
             return ResultStatus(validity: .invalidInput, info: StatusInfo(code: "size-limit", message: message ?? "Size limit exceeded"))
         case QALC_STATUS_UNDEFINED:
             return ResultStatus(validity: .undefined, info: StatusInfo(code: "undefined", message: message ?? "Undefined"))
+        case QALC_STATUS_DIVERGENT:
+            return ResultStatus(validity: .undefined, info: StatusInfo(code: "divergent", message: message ?? "Integral diverges"))
+        case QALC_STATUS_SYMBOLIC_BOUND:
+            return ResultStatus(validity: .unsupported,
+                                info: StatusInfo(code: "symbolic-bound", message: message ?? "Finite range needs numeric bounds",
+                                                 action: answer.diagnostic?.fix?.label))
         case QALC_STATUS_UNDECIDABLE:
             return ResultStatus(info: StatusInfo(code: "undecidable-comparison",
                                                  message: message ?? "Can't decide: too close to call at 50 digits"))
@@ -827,7 +843,11 @@ struct Resolver: Sendable {
         let solution = exact.native?.kind == .solutions || exact.isSolve
         let matrix = if case .vector(let rows) = exact.tree { rows.first?.isVector == true } else { false }
         let integer = exact.isInteger && hasExactView(exact)
-        var forms: [AnswerForm] = integer ? AnswerForm.integer : (matrix || solution ? [.exact, .decimal, .latex] : AnswerForm.result)
+        var forms: [AnswerForm] = if exact.isDefiniteCalculus || matrix || solution {
+            [.exact, .decimal, .latex]
+        } else {
+            integer ? AnswerForm.integer : AnswerForm.result
+        }
         if let index = forms.firstIndex(of: .exact) { forms[index] = exactChoice(for: exact) }
         if exact.native?.offers.mixed == true, let index = forms.firstIndex(of: .fraction) {
             forms.insert(.mixed, at: index + 1)
@@ -839,9 +859,13 @@ struct Resolver: Sendable {
         }
         if matrix, code != nil { named.append(.code) }
         if integer {
-            if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
-            named.append(.octal)
-            if exact.supportsRoman { named.append(.roman) }
+            if !exact.isDefiniteCalculus || requested == .scientific || authored == .scientific {
+                if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
+            }
+            for form in [AnswerForm.hex, .binary, .factors] where exact.isDefiniteCalculus &&
+                (requested == form.id || authored == form) { named.append(form) }
+            if !exact.isDefiniteCalculus || requested == .octal || authored == .octal { named.append(.octal) }
+            if exact.supportsRoman, !exact.isDefiniteCalculus || requested == .roman || authored == .roman { named.append(.roman) }
             if requested == .latex || authored == .latex, exact.tree != nil { named.append(.latex) }
             if (requested == .code || authored == .code), code != nil || exact.tree?.code(.python) != nil { named.append(.code) }
             if requested == .decimal || authored == .decimal || automatic == .decimal { named.append(.decimal) }
@@ -851,6 +875,9 @@ struct Resolver: Sendable {
                 named.append(form)
             }
         }
+        if exact.isDefiniteCalculus, requested == .code || authored == .code, code != nil { named.append(.code) }
+        if exact.isDefiniteCalculus, exact.native?.kind == .rational, hasExactView(exact),
+           requested == .fraction || authored == .fraction { named.append(.fraction) }
         if exact.isReal, !exact.text.contains("∞"), !forms.contains(.scientific),
            requested == .scientific || authored == .scientific || automatic == .scientific { named.append(.scientific) }
         if exact.isReal, !exact.isQuantity, !exact.isSolve, !exact.text.contains("∞") {

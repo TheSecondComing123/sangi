@@ -45,6 +45,7 @@ struct Answer: Sendable {
     var deferredAlgebra: Int = 0
     var supportsRoman = false
     var scalarNotation: Reading.ScalarNotation = .none
+    var isDefiniteCalculus = false
 
     var authoredForm: AnswerForm? {
         guard typed == .base else { return typed }
@@ -102,7 +103,7 @@ struct Answer: Sendable {
         return text.utf8.count <= 180 ? text : "Original denominators must be nonzero"
     }
 
-    var isEstimate: Bool { retainedFidelity == .estimate || note?.hasPrefix("≈ ") == true }
+    var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
     var searchRange: String? {
         if let lower = native?.searchLower, let upper = native?.searchUpper {
             return lower.replacingOccurrences(of: "-", with: "−") + "…" + upper
@@ -646,7 +647,9 @@ final class Engine: Sendable {
                     }
                     let stopped = flagsDecoded.stopped || nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT
                     let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR || nativeStatus == QALC_STATUS_SIZE_LIMIT
-                    var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    let rangeRepair = reading.diagnostic?.fix?.label == "Use binder clause"
+                    var issue = isError && !rangeRepair ? nil : reading.diagnostic?.offset(by: offset)
+                    if rangeRepair && (isError || nativeStatus == QALC_STATUS_SYMBOLIC_BOUND) { issue?.message = engineMessage }
                     if metadata?.complexRetry == true {
                         issue = Status.complexFix(in: diagnosticInput ?? expression)
                     }
@@ -752,6 +755,9 @@ final class Engine: Sendable {
                     let spans = reading.wordSpans.map {
                         Reading.WordSpan(range: NSRange(location: $0.range.location + offset, length: $0.range.length), kind: $0.kind)
                     }
+                    let resultNote = (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) }
+                    let fidelity: Fidelity = metadata?.retainedFidelity ?? (resultNote?.hasPrefix("estimated error < ") == true
+                        ? .estimate : flagsDecoded.approximate ? .rounded : .exact)
                     var codeViews: [CodeLanguage: String] = [:]
                     if (canonical || formatRequest != nil), !isError, !stopped, !flagsDecoded.units,
                        !flagsDecoded.integer || typed == .code, !reading.solving,
@@ -771,18 +777,19 @@ final class Engine: Sendable {
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
                                                           isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
-                                                          isSolve: reading.solving || kind == .solutions, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) },
+                                                          isSolve: reading.solving || kind == .solutions, note: resultNote,
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm,
-                                                          retainedFidelity: metadata?.retainedFidelity ?? (flagsDecoded.approximate ? .rounded : .exact),
+                                                          retainedFidelity: fidelity,
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
                                                           wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm,
                                                           precision: reading.precision, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews,
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
                                                           deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman,
-                                                          scalarNotation: reading.scalarNotation))
+                                                          scalarNotation: reading.scalarNotation,
+                                                          isDefiniteCalculus: reading.isDefiniteCalculus))
                 }
             }
         } onCancel: {
@@ -942,9 +949,9 @@ final class Engine: Sendable {
                 continue
             }
             let letters = name.map(String.init)
-            let contextualProduct = contextual && letters.count == 2 && name.utf8.allSatisfy {
-                (65...90).contains($0) || (97...122).contains($0)
-            } && letters.contains { scope.binders[$0]?.isEmpty == false }
+            let contextualProduct = contextual && Reading.splitContextualProduct(name) {
+                scope.binders[$0]?.isEmpty == false
+            }
             if !shadowed, values[name] == nil, letters.count > 1,
                contextualProduct || (letters.contains { values[$0] != nil || scope.binders[$0]?.isEmpty == false }
                    && letters.allSatisfy { values[$0] != nil || scope.binders[$0]?.isEmpty == false

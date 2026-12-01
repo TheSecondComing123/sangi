@@ -10,7 +10,7 @@
   {"snap":"interval"},
   {"key":"esc"},
   {"type":"∫ 0..10 sin(x^2)"},
-  {"expect":{"form":"Exact","approximate":false}},
+  {"expect":{"form":"Exact","forms":["Exact","Decimal","LaTeX"],"approximate":false}},
   {"snap":"fresnel"},
   {"key":"tab"},
   {"expect":{"form":"Decimal","answer":"0.5836708999","approximate":true}},

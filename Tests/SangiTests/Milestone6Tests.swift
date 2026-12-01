@@ -341,7 +341,7 @@ func decimalPlacesKeepNonzeroValues(_ source: String, _ places: Int, _ expected:
 
     model.input = "∫ 0..1 e^(-x^2)"
     await model.waitForEvaluation()
-    #expect(model.shownForm == .decimal && model.answer == "0.7468" && model.note == "error below 10⁻⁴")
+    #expect(model.shownForm == .decimal && model.answer == "0.7468" && model.note == "estimated error < 10⁻⁴")
 }
 
 @Test func plottedTrigUsesTheSelectedAngleUnit() async {

@@ -433,3 +433,11 @@ cos(15 deg)	exact	(√(6) + √(2)) ∕ 4
 normsf(10, 0, 1)	exact	7.6198530E−24
 solve(x^2-5x+6=0)	exact	x = 2, 3
 roots(x^2-1)	exact	x = ±1
+sum(2, x, 1, 4)	exact	8
+sum(2, 1, 4, x)	exact	8
+sum(k^2, 1, 10, k)	exact	385
+sum(k^2, k=1..10)	exact	385
+Σ k^2, k=1..10	exact	385
+product(k, k, 1, 5)	exact	120
+product(k, k=1..5)	exact	120
+integral(1/sqrt(x), 0, 1)	exact	2

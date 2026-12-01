@@ -65,6 +65,7 @@ enum Status: Equatable {
             return .warning(AttributedString("\(operand) isn’t prime"))
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
+        if message.hasPrefix("Diverges at ") { return .info(AttributedString(message)) }
         if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition ") || message.hasPrefix("Prime factors: "))) ||
             message == "No supported rewrite found" || message == "Symbolic trig calculus in degrees isn't supported yet" {
             return .info(AttributedString(message))

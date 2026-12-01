@@ -52,6 +52,8 @@ struct LibraryEntry: Sendable {
         .init("e", "Euler’s number", "ln(e)"),
         .init("solve equation x", "solve an equation for a variable", "solve(x^2 = 4, x)"),
         .init("diff f x order", "differentiate with respect to a variable", "diff(x^3, x, 2)"),
+        .init("sum f k=a..b", "add terms over a finite range", "sum(k^2, k=1..10)"),
+        .init("product f k=a..b", "multiply terms over a finite range", "product(k, k=1..5)"),
         .init("expand f", "multiply out an expression", "expand((x+1)^3)"),
         .init("simplify f", "simplify an expression", "simplify(sin(x)^2 + cos(x)^2)"),
         .init("gcd a b", "greatest common divisor", "gcd(12, 18)"),

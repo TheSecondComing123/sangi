@@ -1080,7 +1080,9 @@ final class BarModel {
         let scope = source?.searchRange.map { "searched " + $0.replacingOccurrences(of: "…", with: " to ") }
         let parameter = source?.native?.periodParameter.map { "\($0) is an integer" }
         let partial = source?.partialSolve == true ? "Other solutions may exist" : nil
-        let speech = [precisionSpeech, scope, parameter, partial].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
+        let estimate = if precisionSpeech == nil, source != nil, let note = baseNote,
+                          note.hasPrefix("estimated error < ") { Self.speakNote(note) } else { nil as String? }
+        let speech = [precisionSpeech, estimate, scope, parameter, partial].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
         return speech.isEmpty ? nil : speech.joined(separator: ", ")
     }
 
@@ -1173,7 +1175,11 @@ final class BarModel {
     }
 
     private static func speakNote(_ note: String) -> String {
-        note.hasPrefix("↩ ") ? "Return " + note.dropFirst(2) : note
+        if note.hasPrefix("↩ ") { return "Return " + note.dropFirst(2) }
+        if note.hasPrefix("estimated error < ") {
+            return "estimated error less than " + MathNode.number(String(note.dropFirst("estimated error < ".count))).spoken
+        }
+        return note
     }
 
     var answerStale: Bool { !answer.isEmpty && presentedInput != input && (status ?? pendingStatus)?.isError == true }
@@ -1413,7 +1419,8 @@ final class BarModel {
                 progress.cancel()
                 return await say(.info(AttributedString(outcome.message)), exact.diagnostic)
             }
-            if (exact.isUndecidable || (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
+            if (exact.isUndecidable || exact.message?.hasPrefix("Diverges at ") == true ||
+                (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
                let message = exact.message {
                 submitWhenEvaluated = false
                 clear()
@@ -1571,7 +1578,8 @@ final class BarModel {
                                    return condition
                                })
             case let other:
-                let captured: EngineValue? = if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve, exact.note == nil {
+                let captured: EngineValue? = if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve,
+                                                exact.note == nil || exact.note?.hasPrefix("estimated error < ") == true {
                     exact.value
                 } else { nil }
                 let formatSource = if captured == nil { source }

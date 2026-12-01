@@ -79,13 +79,20 @@ struct Reading: Equatable {
     var primeAlias = false
     var infoNote: String?
     var draftTarget = false
+    var isDefiniteCalculus: Bool {
+        guard let call = expression.prefixMatch(of: /(?:sum|product|integral|integrate)\s*\(/.ignoresCase()),
+              let close = Self.closing(expression[expression.index(before: call.range.upperBound)...]),
+              Self.trimmed(expression[expression.index(after: close)...]).isEmpty
+        else { return false }
+        return Self.split(expression[call.range.upperBound..<close], on: ",").count >= 3
+    }
     enum ScalarNotation: Equatable, Sendable {
         case none, exact, scientific, decimal
     }
 
     static let previewLimit = 512
     static var token: Regex<Substring> {
-        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\s+|./#
+        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\.\.(?!\.)|\s+|./#
             .wordBoundaryKind(.simple)
     }
     private static let repetendLimit = 1_000
@@ -166,7 +173,7 @@ struct Reading: Equatable {
     }
 
     static func differential(_ source: Substring) -> (integrand: Substring, variable: Substring) {
-        guard let end = source.firstMatch(of: /\s+d(\p{L})$/) else { return (source, "x") }
+        guard let end = source.firstMatch(of: /\s+d(\p{L})$/) else { return (source, "") }
         return (source[..<end.range.lowerBound], end.1)
     }
 
@@ -202,10 +209,15 @@ struct Reading: Equatable {
         init(_ source: String) {
             guard source.contains(where: { "=<>≤≥≠".contains($0) }) || source.range(of: " for ", options: .caseInsensitive) != nil else { return }
             var depth = 0
+            var rangePhrase = false, rangeClause = false
             for match in source.matches(of: Reading.token) {
                 switch match.0 {
                 case "(", "[", "{": depth += 1
                 case ")", "]", "}": depth -= 1
+                case "," where depth == 0 && rangePhrase: rangeClause = true
+                case "=" where depth == 0 && rangeClause:
+                    rangeClause = false
+                    rangePhrase = false
                 case "=" where depth == 0:
                     let start = match.range.lowerBound
                     let before = start == source.startIndex ? nil : source[source.index(before: start)]
@@ -221,6 +233,7 @@ struct Reading: Equatable {
                     }
                     compares = true
                 default:
+                    if depth == 0, match.0.first == "Σ" || match.0.first == "Π" { rangePhrase = true }
                     if depth == 0, match.0.lowercased() == "for", match.range.lowerBound != source.startIndex,
                        source[source.index(before: match.range.lowerBound)].isWhitespace,
                        let tail = source[match.range.upperBound...].wholeMatch(of: /\s+([\p{L}_][\p{L}\p{Nd}_]*)\s*(?:\s+over\s+\S+)?\s*/.ignoresCase()) {
@@ -283,11 +296,15 @@ struct Reading: Equatable {
     static func solveAwareConversions(in input: String, body: Substring,
                                       isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
         let cuts = conversions(in: input, range: body.indicesRange, isFunction: isFunction)
-        guard !cuts.isEmpty, body.contains("=") else { return cuts }
-        let prefix = Words.subjectPrefix(in: body)
-        let terms = body.firstMatch(of: /\s+in\s+terms\s+of\s+/.ignoresCase())
+        guard !cuts.isEmpty else { return cuts }
+        let equality = body.contains("=")
+        let prefix = equality ? Words.subjectPrefix(in: body) : nil
+        let terms = equality ? body.firstMatch(of: /\s+in\s+terms\s+of\s+/.ignoresCase()) : nil
+        let derivative = body.prefixMatch(of: /(?:derivative\s+of|differentiate)\s+/.ignoresCase()) != nil
+        let respect = derivative ? body.firstMatch(of: /\s+with\s+respect\s+to\s+/.ignoresCase()) : nil
         return cuts.filter {
-            prefix?.range.contains($0.lowerBound) != true && terms?.range.contains($0.lowerBound) != true
+            prefix?.range.contains($0.lowerBound) != true && terms?.range.contains($0.lowerBound) != true &&
+                respect?.range.contains($0.lowerBound) != true
         }
     }
 
@@ -843,12 +860,20 @@ struct Reading: Equatable {
             participle = suffix.1
             body = Self.trimmed(body[..<suffix.range.lowerBound])
         }
-        if let issue = InputDiagnostic.check(typed, cuts: cuts, body: body.indicesRange, hasAns: hasAns, arity: arity, math: math) {
+        let authoredSource = Self.trimmed(body[..<(cuts.first?.lowerBound ?? body.endIndex)])
+        let calculus = Self.calculusSyntax(authoredSource, in: typed, variables: variables,
+                                           isFunction: isFunction, valueKind: valueKind)
+        if calculus.draft { unfinished = true; return }
+        if let issue = calculus.issue {
             diagnostic = issue
             if issue.isError { return }
         }
-        let authoredSource = Self.trimmed(body[..<(cuts.first?.lowerBound ?? body.endIndex)])
-        s = String(authoredSource)
+        if let issue = InputDiagnostic.check(typed, cuts: cuts, body: body.indicesRange, hasAns: hasAns, arity: arity,
+                                             math: math, binderRanges: calculus.clauses) {
+            diagnostic = issue
+            if issue.isError { return }
+        }
+        s = calculus.source
         var baseTarget: Substring?
         var viewVerb: FormID?
         var verbRange: Range<String.Index>?
@@ -1130,15 +1155,25 @@ struct Reading: Equatable {
             let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
                 .map(String.init).joined() ?? ""
             s = "diff(\(operand), \(variable), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
+        } else if let phrase = s.wholeMatch(of: /(?:derivative\s+of\s+|differentiate\s+(?!\())(.+?)(?:\s+with\s+respect\s+to\s+([\p{L}_][\p{L}\p{Nd}_]*))?/.ignoresCase()) {
+            let free = Self.freeCalculusSymbols(in: String(phrase.1), isFunction: isFunction, valueKind: valueKind)
+            let binder = phrase.2.map(String.init) ?? (free.count == 1 ? free.first : nil) ?? "x"
+            s = "diff(\(phrase.1), \(binder))"
         } else if let bounds = s.wholeMatch(of: Self.integralBounds) {
             let (integrand, variable) = Self.differential(bounds.3)
-            s = "integrate(\(integrand), \(bounds.1), \(bounds.2), \(variable))"
+            let declared = variable.isEmpty ? "" : ", " + variable
+            s = "integrate(\(integrand), \(bounds.1), \(bounds.2)\(declared))"
+            s = Self.calculusSyntax(s[...], in: s, variables: variables, isFunction: isFunction, valueKind: valueKind).source
         } else if let rest = s.hasPrefix("∫") ? s.dropFirst().trimmingCharacters(in: .whitespaces)
             : Self.verb(/integrate|integral/, in: s) ?? Self.verb(/int/, in: s, parens: false) {
             if s.prefixMatch(of: /int\s/.ignoresCase()) != nil,
                Self.names(in: rest).isDisjoint(with: ["x", "y", "z"]) {
                 s = "int(\(rest))"
-            } else { s = "integrate(\(rest))" }
+            } else {
+                let operand = rest.prefixMatch(of: /of\s+/.ignoresCase()).map { rest[$0.range.upperBound...] } ?? rest[...]
+                s = "integrate(\(operand))"
+                s = Self.calculusSyntax(s[...], in: s, variables: variables, isFunction: isFunction, valueKind: valueKind).source
+            }
         }
         if let viewVerb {
             written.insert((viewVerb, Words.byID[viewVerb]!.canonical, verbRange), at: 0)
@@ -1476,6 +1511,210 @@ struct Reading: Equatable {
         }
     }
 
+    private static func calculusSyntax(_ source: Substring, in input: String, variables: Set<String>,
+                                       isFunction: (String) -> Bool, valueKind: (String) -> Int32)
+        -> (source: String, clauses: [Range<String.Index>], issue: InputDiagnostic?, draft: Bool) {
+        let phrase = source.prefixMatch(of: /[ΣΠ]\s*/)
+            ?? source.prefixMatch(of: /(?:sum|product)\s+of\s+/.ignoresCase())
+        guard phrase != nil || source.firstMatch(of: /\b(?:sum|product|integral|integrate)\s*\(/.ignoresCase()) != nil
+        else { return (String(source), [], nil, false) }
+
+        struct Frame {
+            var call = ""
+            var start: String.Index
+            var argument: String.Index
+            var args: [Substring] = []
+        }
+        struct Edit {
+            let range: Range<String.Index>
+            let text: String
+        }
+        var stack: [Frame] = []
+        var edits: [Edit] = []
+        var clauses: [Range<String.Index>] = []
+        var issue: InputDiagnostic?
+        var draft = false
+        var calculusDepth = phrase == nil ? 0 : 1
+        if let phrase {
+            let call = phrase.0.first == "Π" || phrase.0.lowercased().hasPrefix("product") ? "product" : "sum"
+            stack.append(Frame(call: call, start: source.startIndex, argument: phrase.range.upperBound))
+        }
+        let names = ["sum", "product", "integral", "integrate"]
+
+        func render(_ part: Substring, with edits: ArraySlice<Edit>) -> String {
+            var text = ""
+            var start = part.startIndex
+            for edit in edits where edit.range.lowerBound >= start && edit.range.upperBound <= part.endIndex {
+                text += part[start..<edit.range.lowerBound]
+                text += edit.text
+                start = edit.range.upperBound
+            }
+            text += part[start...]
+            return text
+        }
+
+        func close(_ frame: Frame, before end: String.Index, through limit: String.Index, open: Bool = false) {
+            guard !frame.call.isEmpty else { return }
+            calculusDepth -= 1
+            let args = frame.args + [trimmed(source[frame.argument..<end])]
+            let firstChild = edits.lastIndex(where: { $0.range.lowerBound <= frame.start }).map { $0 + 1 } ?? 0
+            func normalized(_ part: Substring) -> String { render(part, with: edits[firstChild...]) }
+            func append(_ arguments: [String]) {
+                edits.removeSubrange(firstChild...)
+                edits.append(Edit(range: frame.start..<limit, text: "\(frame.call)(\(arguments.joined(separator: ", ")))"))
+            }
+            func symbols(candidates: Set<String> = []) -> Set<String> {
+                freeCalculusSymbols(in: normalized(args[0]), candidates: candidates, variables: variables,
+                                    isFunction: isFunction, valueKind: valueKind)
+            }
+            func binder(_ part: Substring) -> String? {
+                guard let name = bareSymbol(part),
+                      part.first == "'" || part.first == "\"" || !constants.contains(name.lowercased())
+                else { return nil }
+                return name
+            }
+            let finiteRange = frame.call == "sum" || frame.call == "product"
+            if finiteRange, args.count == 2 {
+                let clause = split(args[1], on: "=")
+                if clause.count == 2, let bounds = rangeBounds(clause[1]),
+                   binder(clause[0]) != nil, !args[0].isEmpty {
+                    clauses.append(args[1].indicesRange)
+                    append([normalized(args[0]), normalized(bounds.0), normalized(bounds.1), String(clause[0])])
+                } else if open && clause.count == 2 && clause[1].hasSuffix("..") && binder(clause[0]) != nil {
+                    draft = true
+                } else if !args[1].isEmpty {
+                    issue = .issue("Write \(frame.call)(f, k=a..b)", in: input, on: frame.start..<limit)
+                }
+            } else if args.count == 4 {
+                let second = binder(args[1]), fourth = binder(args[3])
+                var newOrder = second != nil && fourth == nil
+                if let second, let fourth {
+                    let free = symbols(candidates: [second, fourth])
+                    let newBinder = free.contains(second), legacyBinder = free.contains(fourth)
+                    newOrder = newBinder && !legacyBinder
+                    if finiteRange {
+                        if newBinder == legacyBinder {
+                            if second != fourth || args[1] != args[2] || args[2] != args[3] || !newBinder {
+                                issue = .issue("Write \(frame.call)(f, k=a..b)", in: input, on: args[1].startIndex..<args[3].endIndex)
+                            }
+                        } else if issue == nil {
+                            let index = newOrder ? 1 : 3
+                            let lower = newOrder ? 2 : 1, upper = newOrder ? 3 : 2
+                            let replacement = "\(frame.call)(\(args[0]), \(args[index])=\(args[lower])..\(args[upper]))"
+                            issue = .issue("Read as " + replacement, in: input,
+                                           replacing: frame.start..<limit, with: replacement,
+                                           label: "Use binder clause", error: false)
+                        }
+                    }
+                } else if finiteRange && second == nil && fourth == nil && args.allSatisfy({ !$0.isEmpty }) {
+                    issue = .issue("Write \(frame.call)(f, k=a..b)", in: input, on: frame.start..<limit)
+                }
+                if newOrder { append([normalized(args[0]), normalized(args[2]), normalized(args[3]), String(args[1])]) }
+            } else if !finiteRange, args.count == 3, args.allSatisfy({ !$0.isEmpty }) {
+                let free = symbols().subtracting(variables)
+                if free.count == 1, let name = free.first {
+                    append(args.map(normalized) + [nativeSymbols.contains(name) ? name : "\"\(name)\""])
+                } else if free.count > 1 {
+                    issue = .issue("Choose the variable of integration", in: input, on: frame.start..<limit)
+                }
+            }
+        }
+
+        var previous: Substring = ""
+        for match in source.matches(of: token) where !match.0.allSatisfy(\.isWhitespace) {
+            switch match.0 {
+            case "(", "[", "{":
+                let call = previous.lowercased()
+                let recognized = match.0 == "(" && names.contains(call)
+                if recognized {
+                    calculusDepth += 1
+                    if calculusDepth > 48 {
+                        return (String(source), clauses, .issue("Calculus calls can nest up to 48 levels", in: input), false)
+                    }
+                }
+                stack.append(Frame(call: recognized ? call : "", start: recognized ? previous.startIndex : match.range.lowerBound,
+                                   argument: match.range.upperBound))
+            case ",", ";":
+                if let i = stack.indices.last, !stack[i].call.isEmpty {
+                    let start = stack[i].argument
+                    stack[i].args.append(trimmed(source[start..<match.range.lowerBound]))
+                    stack[i].argument = match.range.upperBound
+                }
+            case ")", "]", "}":
+                if let frame = stack.popLast() { close(frame, before: match.range.lowerBound, through: match.range.upperBound) }
+            case "=", ">", "<", "≥", "≤", "≠", "!":
+                if phrase != nil, stack.count == 1, let frame = stack.first, frame.args.count == 1 {
+                    let clause = source[frame.argument..<match.range.lowerBound]
+                    let parts = split(clause, on: "=")
+                    if parts.count == 2, rangeBounds(parts[1]) != nil {
+                        let boundary = trimmed(clause).endIndex
+                        close(stack.removeLast(), before: boundary, through: boundary)
+                    }
+                }
+            default: break
+            }
+            if issue?.isError == true { return (String(source), clauses, issue, false) }
+            previous = match.0
+        }
+        while let frame = stack.popLast() {
+            close(frame, before: source.endIndex, through: source.endIndex, open: true)
+            if issue?.isError == true { return (String(source), clauses, issue, false) }
+        }
+        if let phrase, !draft, edits.first?.range.lowerBound != source.startIndex {
+            let call = phrase.0.first == "Π" || phrase.0.lowercased().hasPrefix("product") ? "product" : "sum"
+            return (String(source), clauses, .issue("Write \(call)(f, k=a..b)", in: input), false)
+        }
+        return (render(source, with: edits[...]), clauses, issue, draft)
+    }
+
+    private static func rangeBounds(_ source: Substring) -> (Substring, Substring)? {
+        var depth = 0
+        var split: Range<String.Index>?
+        for match in source.matches(of: token) {
+            switch match.0 {
+            case "(", "[", "{": depth += 1
+            case ")", "]", "}": depth -= 1
+            case ".." where depth == 0:
+                guard split == nil, match.range.lowerBound == source.startIndex ||
+                    source[source.index(before: match.range.lowerBound)] != "." else { return nil }
+                split = match.range
+            default: break
+            }
+        }
+        guard let split else { return nil }
+        let lower = trimmed(source[..<split.lowerBound]), upper = trimmed(source[split.upperBound...])
+        guard !lower.isEmpty, !upper.isEmpty else { return nil }
+        return (lower, upper)
+    }
+
+    static func splitContextualProduct(_ name: String, includesBinder: (String) -> Bool) -> Bool {
+        name.utf8.count == 2 && name.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0)
+        } && name.map(String.init).contains(where: includesBinder)
+    }
+
+    static func freeCalculusSymbols(in source: String, candidates: Set<String> = [], variables: Set<String> = [],
+                                    isFunction: (String) -> Bool, valueKind: (String) -> Int32 = { _ in 0 }) -> Set<String> {
+        var scopes = ScopeRegion.Cursor(scopeRegions(in: source))
+        var units = UnitContext()
+        let tokens = source.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        var names: Set<String> = []
+        for (i, match) in tokens.enumerated() {
+            scopes.advance(to: match.range.lowerBound)
+            if units.consume(tokens, at: i, contextual: true, valueKind: valueKind) { continue }
+            guard let word = bareSymbol(match.0), scopes.binders[word]?.isEmpty != false,
+                  match.0 != word || !constants.contains(word.lowercased()) && !infixWords.contains(word.lowercased()),
+                  !functionApplication(tokens, at: i, contextual: true, isFunction: isFunction)
+            else { continue }
+            if match.0 == word, !variables.contains(word), splitContextualProduct(word, includesBinder: candidates.contains) {
+                names.formUnion(word.map(String.init).filter { scopes.binders[$0]?.isEmpty != false })
+            } else {
+                names.insert(word)
+            }
+        }
+        return names
+    }
+
     /// The calculator's current call signatures. A binder covers the first operand and its own
     /// declaration. Bounds, derivative order and evaluation point stay in the enclosing scope.
     private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
@@ -1513,8 +1752,13 @@ struct Reading: Equatable {
             let declaration = frame.arguments.indices.contains(signature.index) ? frame.arguments[signature.index] : nil
             let binder = declaration.flatMap { bareSymbol(source[$0]) }
                 ?? (frame.call == "zeros" ? rootTarget : nil)
-                ?? (declaration == nil && signature.kind != .sumIndex && signature.kind != .freeParameter ? "x" : nil)
+                ?? (declaration == nil && signature.kind != .freeParameter ? "x" : nil)
             if !operand.isEmpty { scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter)) }
+            if signature.kind == .sumIndex {
+                for range in frame.arguments.dropFirst().prefix(2) where !range.isEmpty {
+                    scopes.append(ScopeRegion(range: range, binder: nil, kind: .freeParameter))
+                }
+            }
             if let binder {
                 let eliminates = signature.kind == .sumIndex || signature.kind == .solveTarget
                     || ["lim", "limit"].contains(frame.call)
@@ -1536,7 +1780,7 @@ struct Reading: Equatable {
             case "(", "[", "{":
                 let name = previous.lowercased()
                 stack.append(Frame(call: match.0 == "(" && calls[name] != nil ? name : "", start: match.range.upperBound))
-            case ",":
+            case ",", ";":
                 if let i = stack.indices.last {
                     stack[i].addArgument(ending: match.range.lowerBound, in: source)
                     stack[i].start = match.range.upperBound
@@ -1646,6 +1890,7 @@ struct Reading: Equatable {
             | (?<root>[²³⁴]√|∜)
             | (?<degrees>(?:\b[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\d)(?!\d)\s*deg(?:rees?)?\b
             | (?<percent>%\s*of\b)
+            | (?<differentiate>\bdifferentiate)\s*(?=\()
             | (?<left>(?:\b[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\([^()]+\)|\b\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)\s+(?<choice>choose|perm)\s+
               (?<right>[+\-−]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|\([^()]+(?:\)|$)|[+\-−]?\d+(?:\.\d+)?(?:e[+\-−]?\d+)?|[\p{L}_]\w*)
             | (?<overload>\b(?:inv|pow))\s*(?=\()
@@ -1661,6 +1906,7 @@ struct Reading: Equatable {
             }
             if let degrees = match.degrees { return "\(degrees)°" }
             if match.percent != nil { return "% × " }
+            if match.differentiate != nil { return "diff" }
             if let divisor = match.divisor { return ["σ", "sigma"].contains(divisor.lowercased()) ? "dsum" : "dcount" }
             if let left = match.left, let right = match.right {
                 let operand = right.hasPrefix("(") && !right.hasSuffix(")") ? "\(right))" : String(right)

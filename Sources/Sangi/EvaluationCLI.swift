@@ -140,6 +140,7 @@ enum EvaluationCLI {
         func nullable(_ value: Any?) -> Any { value ?? NSNull() }
         let metadata = resolution?.metadata
         let view = resolution?.view
+        let answer = if let view, view.estimateNote != nil, !view.text.hasPrefix("≈ ") { "≈ " + view.text } else { view?.text }
         let status = resolution?.status ?? ResultStatus(validity: .invalidInput,
             info: error.map { StatusInfo(code: errorCode, message: $0) })
         var statusFields: [String: Any] = [
@@ -162,7 +163,7 @@ enum EvaluationCLI {
             "selectedBy": (resolution?.selectedBy ?? .canonical).rawValue,
             "rowForms": (resolution?.rowForms ?? []).map(\.rawValue),
             "namedForms": (resolution?.namedForms ?? []).map(\.rawValue),
-            "answer": nullable(view?.text), "copy": nullable(view?.copyText),
+            "answer": nullable(answer), "copy": nullable(view?.copyText),
             "slot": nullable(resolution?.slot),
             "retainedFidelity": nullable(status.validity == .valid && status.request == .completed &&
                 status.info?.code != "undecidable-comparison" ? metadata?.retainedFidelity.rawValue : nil),

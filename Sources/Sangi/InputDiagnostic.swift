@@ -24,6 +24,8 @@ struct InputDiagnostic: Equatable, Sendable {
             return "invalid-precision"
         }
         if message == "No supported rewrite found" { return "no-supported-rewrite" }
+        if message == "Write sum(f, k=a..b)" || message == "Write product(f, k=a..b)" { return "binder-ambiguous" }
+        if message == "Choose the variable of integration" { return "integral-variable" }
         if message.hasPrefix("A temperature difference converts to ") { return "delta-target" }
         return nil
     }
@@ -71,7 +73,8 @@ struct InputDiagnostic: Equatable, Sendable {
     }
 
     static func check(_ input: String, cuts: [Range<String.Index>], body: Range<String.Index>, hasAns: Bool,
-                      arity: (String) -> Int?, math: MathOptions = MathOptions()) -> Self? {
+                      arity: (String) -> Int?, math: MathOptions = MathOptions(),
+                      binderRanges: [Range<String.Index>] = []) -> Self? {
         let source = Reading.trimmed(input[body.lowerBound..<(cuts.first?.lowerBound ?? body.upperBound)])
         let tokens = source.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         if let definition = source.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^()]*\)\s*=(?!=)/),
@@ -172,7 +175,8 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("`of` needs an amount", in: input, on: m.1.indicesRange,
                          replacing: m.1.indicesRange, label: "Remove", example: "of")
         }
-        if let m = source.firstMatch(of: /(?<bounds>[+−-]?\b\d+(?:\.\d+)?\s*\.\.(?!\.)\s*[+−-]?\d+(?:\.\d+)?)/) {
+        if let m = source.matches(of: /(?<bounds>[+−-]?\b\d+(?:\.\d+)?\s*\.\.(?!\.)\s*[+−-]?\d+(?:\.\d+)?)/)
+            .first(where: { match in !binderRanges.contains { $0.overlaps(match.range) } }) {
             let integral = source.prefixMatch(of: /(?:∫\s*|(?:int|integral|integrate)\s+)/.ignoresCase()) != nil
             if !integral || source[m.range.upperBound...].allSatisfy(\.isWhitespace) {
                 return issue(integral ? "Add a function after \(m.bounds)" : "`..` marks integral bounds", in: input, on: m.bounds.indicesRange,
