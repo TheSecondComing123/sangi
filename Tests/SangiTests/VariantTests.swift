@@ -27,7 +27,7 @@ func explicitLogBasesStayIntact(_ input: String, _ expected: String) async {
     ("100 C to F", "212 °F"), ("100 °C to °F", "212 °F"), ("100 c in f", "212 °F"),
     ("expand (x+1)^2", "x² + 2x + 1"), ("expand((x+1)^2)", "x² + 2x + 1"), ("(x+1)^2 to expanded", "x² + 2x + 1"),
     ("simplify sin(x)^2+cos(x)^2", "1"),
-    ("solve x^2=4", "x = −2, 2"), ("solve(x^2=4)", "x = −2, 2"), ("x^2=4", "x = −2, 2"), ("solve 2x+1=5", "x = 2"),
+    ("solve x^2=4", "x = ±2"), ("solve(x^2=4)", "x = ±2"), ("x^2=4", "x = ±2"), ("solve 2x+1=5", "x = 2"),
     ("int x^2", "x³ ∕ 3 + C"), ("integrate x^2", "x³ ∕ 3 + C"), ("integrate(x^2)", "x³ ∕ 3 + C"),
     ("int 0..1 x^2", "1 ∕ 3"), ("∫ 0..1 x^2", "1 ∕ 3"), ("∫0..1 x^2", "1 ∕ 3"), ("integral(x^2, 0, 1)", "1 ∕ 3"), ("int(2.5)", "2"),
     ("10 mod 3", "1"), ("mod(10, 3)", "1"), ("15% of 80", "12"),

@@ -50,6 +50,10 @@ enum SangiEntry {
         let engine = Engine()
         for expression in expressions {
             let answer = await engine.evaluateLegacyCLI(expression)
+            if let outcome = Status.solveOutcome(answer) {
+                print(outcome.message)
+                continue
+            }
             guard !answer.isError, !answer.stopped, !answer.text.isEmpty else {
                 let message = answer.message ?? "no answer"
                 FileHandle.standardError.write(Data("\(expression): \(message)\n".utf8))

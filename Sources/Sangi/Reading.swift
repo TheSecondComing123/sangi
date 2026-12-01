@@ -181,7 +181,9 @@ struct Reading: Equatable {
         guard let match = lhs.wholeMatch(of: /\s*([\p{L}_][\p{L}\p{Nd}_]*)\s*/) else { return nil }
         let normalized = normalizedCharacters(input)
         let end = conversions(in: normalized).first?.lowerBound ?? normalized.endIndex
-        let syntax = Relations(String(normalized[..<end]))
+        let equation = String(Self.trimmed(normalized[..<end]))
+        guard equation.firstMatch(of: Words.equationField) == nil else { return nil }
+        let syntax = Relations(equation)
         guard syntax.equalities.count == 1, !syntax.compares, syntax.target == nil else { return nil }
         // Keep the right-hand side's original offsets for Engine's diagnostics.
         return .assign(name: String(match.1), rhs: input[input.index(after: equals)...])
@@ -278,6 +280,17 @@ struct Reading: Equatable {
                               "sec": "s", "secs": "s", "mo": "month", "sqft": "ft^2", "degc": "°C", "degf": "°F"]
 
     // A conversion word can also be an inch or an electrical unit. Split only at top level.
+    static func solveAwareConversions(in input: String, body: Substring,
+                                      isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
+        let cuts = conversions(in: input, range: body.indicesRange, isFunction: isFunction)
+        guard !cuts.isEmpty, body.contains("=") else { return cuts }
+        let prefix = Words.subjectPrefix(in: body)
+        let terms = body.firstMatch(of: /\s+in\s+terms\s+of\s+/.ignoresCase())
+        return cuts.filter {
+            prefix?.range.contains($0.lowerBound) != true && terms?.range.contains($0.lowerBound) != true
+        }
+    }
+
     static func conversions(in input: String, range: Range<String.Index>? = nil,
                             isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
         let body = range.map { input[$0] } ?? input[...]
@@ -820,7 +833,7 @@ struct Reading: Equatable {
             expression = "((\(b)) / (\(a)) - 1) to percent"
             return
         }
-        let cuts = Self.conversions(in: typed, range: body.indicesRange, isFunction: isFunction)
+        let cuts = Self.solveAwareConversions(in: typed, body: body, isFunction: isFunction)
         var participle: Substring?
         let finalWord = String(body.reversed().prefix(while: \.isLetter).reversed()).lowercased()
         if Words.participles.contains(finalWord), Self.isTopLevelEnd(body),
@@ -1032,10 +1045,16 @@ struct Reading: Equatable {
         var explicitSolve = false
         var rootCommand = false
         var rootTarget: String?
-        if let suffix = s.firstMatch(of: /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()) {
+        if let suffix = s.firstMatch(of: Words.equationField) {
             complex = ["ℂ", "c", "complex"].contains(suffix.1.lowercased())
             factorField = complex || ["ℝ", "r", "reals"].contains(suffix.1.lowercased())
             s.removeSubrange(suffix.range)
+        }
+        if let subject = Words.subjectPrefix(in: s[...]) {
+            s = "solve " + s[subject.range.upperBound...] + " for " + subject.1
+        }
+        if let terms = s.firstMatch(of: Words.solveTerms), !Relations(s).equalities.isEmpty {
+            s.removeSubrange(terms.range)
         }
         let plotSource = s.wholeMatch(of: /plot\s*\((.*)\)/.ignoresCase())?.1
             ?? s.prefixMatch(of: /plot\s+/.ignoresCase()).map { s[$0.range.upperBound...] }
@@ -1088,7 +1107,7 @@ struct Reading: Equatable {
             }
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
-            else if name == "solve" { explicitSolve = true }
+            else if name == "solve" || name == "rearrange" { explicitSolve = true }
             else if let command = Words.Rewrite(spelling: name) { rewrite = command }
             else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
                 rootCommand = ["zeros", "roots"].contains(name)
@@ -1182,7 +1201,17 @@ struct Reading: Equatable {
                 diagnostic = .issue("Use == to compare", in: typed)
                 return
             }
-            intent = .solve(target: arguments.dropFirst().first.flatMap(Self.bareSymbol), domain: domain)
+            let target = arguments.dropFirst().first.flatMap(Self.bareSymbol) ??
+                arguments.first.flatMap {
+                    Self.solveCandidate(in: String($0), variables: variables, contextual: true,
+                                        isFunction: isFunction, valueKind: valueKind)
+                } ?? "x"
+            intent = .solve(target: target, domain: domain)
+            if arguments.count <= 2, let equation = arguments.first {
+                let relationships = Relations(String(equation))
+                let body = relationships.equalities.isEmpty && !relationships.compares ? "(\(equation))=0" : String(equation)
+                s = "solve(\(body), \(arguments.dropFirst().first.map(String.init) ?? target))"
+            }
         } else if rootCommand {
             intent = .solve(target: rootTarget, domain: domain)
         } else if explicitSolve || !authoredRelations.equalities.isEmpty || authoredRelations.compares || authoredRelations.target != nil {

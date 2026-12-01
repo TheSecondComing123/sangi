@@ -760,6 +760,10 @@ final class E2E {
             if key == "maxBarHeight", let maximum = expected[key] as? Double {
                 return panel.frame.height <= maximum ? nil : "bar height expected at most \(maximum), got \(panel.frame.height)"
             }
+            if key == "spokenContains", let parts = expected[key] as? [String] {
+                let spoken = model.spokenAnswer
+                return parts.allSatisfy { spoken.contains($0) } ? nil : "spoken expected \(parts), got \(spoken)"
+            }
             guard let actual = state[key]?() else { return "unknown expectation \(key)" }
             let wanted = Self.json(expected[key]!)
             let got = Self.json(actual)

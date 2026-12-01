@@ -52,7 +52,7 @@
       "status": {
         "validity": "valid",
         "request": "completed",
-        "coverage": null,
+        "coverage": "complete",
         "code": null
       }
     }
@@ -97,20 +97,65 @@
       "selectedForm": "exact",
       "rowForms": [
         "exact",
-        "decimal",
         "latex"
       ],
       "answer": "x = (y − b) ∕ m",
-      "copy": "x = (y - b)/m",
+      "copy": "x = (y - b)/m  (m ≠ 0)\nall x ∈ ℝ if m = 0 and y = b\nno solutions if m = 0 and y ≠ b",
       "retainedFidelity": "exact",
       "displayFidelity": "exact",
-      "conditions": [],
-      "visibleConditions": [],
+      "conditions": [
+        {
+          "text": "m ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "m",
+            "value": "0"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "m ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "m",
+            "value": "0"
+          }
+        }
+      ],
       "status": {
         "validity": "valid",
         "request": "completed",
-        "coverage": null,
-        "code": null
+        "coverage": "conditional",
+        "code": null,
+        "message": null,
+        "action": null,
+        "branches": [
+          {
+            "text": "x = (y − b) ∕ m",
+            "conditions": [
+              {
+                "text": "m ≠ 0",
+                "vanished": true,
+                "predicate": {
+                  "kind": "notEqual",
+                  "symbol": "m",
+                  "value": "0"
+                }
+              }
+            ]
+          },
+          {
+            "text": "all x ∈ ℝ if m = 0 and y = b",
+            "conditions": []
+          },
+          {
+            "text": "no solutions if m = 0 and y ≠ b",
+            "conditions": []
+          }
+        ]
       }
     }
   },

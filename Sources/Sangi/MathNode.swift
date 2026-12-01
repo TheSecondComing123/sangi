@@ -48,7 +48,9 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case vector([MathNode])
     case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
-    case solutions(String, approximate: Bool, [MathNode])
+    case solutions(String, approximate: Bool, [MathNode], compact: MathNode? = nil)
+    case plusMinus(MathNode?, MathNode)
+    case solutionSet(String, complex: Bool, excluding: [MathNode], restricted: Bool)
     case plot([PlotSeries])
     case parens(MathNode)
 
@@ -83,7 +85,18 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("interval", 2) where rest.count == 5:
             self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
                              closedUpper: rest[4] as? Bool == true)
-        case ("solutions", _): self = .solutions(string, approximate: rest.dropFirst().first as? Bool == true, children)
+        case ("solutions", _):
+            let compact = rest.last.flatMap { entry -> MathNode? in
+                guard let marker = entry as? [Any], marker.count == 2, marker.first as? String == "compact" else { return nil }
+                return MathNode(marker[1])
+            }
+            self = .solutions(string, approximate: rest.dropFirst().first as? Bool == true, children, compact: compact)
+        case ("plus-minus", _) where rest.count == 2:
+            guard let magnitude = MathNode(rest[1]) else { return nil }
+            self = .plusMinus(MathNode(rest[0]), magnitude)
+        case ("solution-set", _):
+            self = .solutionSet(string, complex: rest.dropFirst().first as? Bool == true, excluding: children,
+                                restricted: rest.dropFirst(2).first as? Bool == true)
         case ("plot", _):
             let curves = rest.compactMap(PlotSeries.init(json:))
             guard curves.count == rest.count, !curves.isEmpty else { return nil }
@@ -140,10 +153,26 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         }
     }
 
+    var hasSymbolicRoots: Bool {
+        guard case .solutions(_, _, let roots, _) = self else { return false }
+        return roots.contains(where: \.hasFreeVariable)
+    }
+
+    private var hasFreeVariable: Bool {
+        switch self {
+        case .variable(let name): !["π", "e", "i"].contains(name)
+        case .add(let terms), .multiply(let terms), .function(_, let terms, _):
+            terms.contains(where: \.hasFreeVariable)
+        case .divide(let a, let b), .power(let a, let b): a.hasFreeVariable || b.hasFreeVariable
+        case .negate(let term), .parens(let term): term.hasFreeVariable
+        default: false
+        }
+    }
+
     var hasAngleConvention: Bool {
         switch self {
         case .function(_, let args, let angle): angle != nil || args.contains(where: \.hasAngleConvention)
-        case .add(let terms), .multiply(let terms), .vector(let terms), .solutions(_, _, let terms):
+        case .add(let terms), .multiply(let terms), .vector(let terms), .solutions(_, _, let terms, _):
             terms.contains(where: \.hasAngleConvention)
         case .divide(let a, let b), .power(let a, let b), .interval(_, let a, let b, _, _):
             a.hasAngleConvention || b.hasAngleConvention

@@ -1,0 +1,45 @@
+[
+  {"paste":"solve(x^2+x+1=0, x)"},
+  {"snap":{"name":"no-real-solutions","expect":{"answer":"","status":"No real solutions","statusKind":"info","statusAction":"Show complex solutions","canCopy":false}}},
+  {"key":"cmd-return"},
+  {"expect":{"answer":"x = (−1 ± i√3) ∕ 2","forms":["Exact","Decimal","LaTeX"],"status":null}},
+  {"snap":"complex-roots"},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x = sqrt(-3)/2 - 1/2, -sqrt(-3)/2 - 1/2"}},
+
+  {"key":"cmd-a"},
+  {"paste":"solve(x^2=4,x)"},
+  {"expect":{"answer":"x = ±2","forms":["Exact","Decimal","LaTeX"],"status":null}},
+  {"snap":"symmetric-roots"},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x = -2, 2"}},
+
+  {"key":"cmd-a"},
+  {"paste":"solve y=m*x+b for x"},
+  {"expect":{"answer":"x = (y − b) ∕ m","forms":["Exact","LaTeX"],"slot":"m ≠ 0","spokenContains":["all real values of x if m equals 0 and y equals b","no solutions if m equals 0 and y does not equal b"]}},
+  {"snap":"conditional-branches"},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x = (y - b)/m  (m ≠ 0)\nall x ∈ ℝ if m = 0 and y = b\nno solutions if m = 0 and y ≠ b","clipboardPayload":true}},
+  {"key":"cmd-a"},
+  {"key":"cmd-v"},
+  {"expect":{"answer":"x = (y − b) ∕ m","slot":"m ≠ 0"}},
+  {"key":"tab"},
+  {"expect":{"form":"LaTeX","spokenContains":["all real values of x if m equals 0 and y equals b","no solutions if m equals 0 and y does not equal b"]}},
+
+  {"key":"cmd-a"},
+  {"paste":"solve(x/x=1,x)"},
+  {"expect":{"answer":"x ∈ ℝ ∖ {0}","forms":["Exact","LaTeX"],"status":null}},
+  {"snap":"all-with-hole"},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x ∈ ℝ ∖ {0}"}},
+
+  {"key":"cmd-a"},
+  {"paste":"solve(cos(x)=x-100,x)"},
+  {"snap":{"name":"search-scope","expect":{"answer":"","status":"No root found in −20…20","statusKind":"info","statusAction":null,"canCopy":false}}},
+
+  {"key":"cmd-a"},
+  {"paste":"2+3"},
+  {"expect":{"answer":"5","status":null,"forms":["Exact","Hex","Binary","Factored","More ▾"]}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"5"}}
+]

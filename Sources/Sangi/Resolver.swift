@@ -184,7 +184,9 @@ enum Coverage: Sendable, Equatable {
     static func from(_ native: NativeResultMetadata?, answer: String) -> Self? {
         switch native?.coverage {
         case .complete: .complete
-        case .conditional: .conditional([Branch(conditions: native?.conditions ?? [], text: answer)])
+        case .conditional:
+            .conditional([Branch(conditions: native?.conditions ?? [], text: answer)] +
+                         (native?.solveAlternatives ?? []).map { Branch(conditions: [], text: $0) })
         case .searched:
             if let lower = native?.searchLower, let upper = native?.searchUpper { .searched(lower, upper) }
             else { nil }
@@ -315,7 +317,8 @@ struct Resolution: Sendable {
                              caretIsXOR: input.math.caretIsXOR, algebra: sourceAnswer.isPolynomial,
                              conditions: view.visibleConditions, approximation: sourceAnswer.isEstimate ||
                                 (sourceAnswer.native?.normalTail != nil && view.displayFidelity != .exact),
-                             searchRange: sourceAnswer.searchRange)
+                             searchRange: sourceAnswer.searchRange, solveAlternatives: sourceAnswer.solveAlternatives,
+                             partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter)
     }
 }
 
@@ -504,7 +507,8 @@ struct Resolver: Sendable {
                                       conditions: source.conditions, coverage: Coverage.from(source.native, answer: source.text))
         let view = source.isUndefinedComparison ? undefinedView
             : RenderedView(form: form.id, text: shown.text, tree: shown.tree,
-                           displayFidelity: shown.approximate ? .rounded : metadata.retainedFidelity,
+                           displayFidelity: metadata.retainedFidelity == .estimate ? .estimate
+                               : shown.approximate ? .rounded : metadata.retainedFidelity,
                            visibleConditions: shown.visibleConditions, copyText: nil, latex: nil, code: nil,
                            normalTailNote: source.normalEndpointNote(for: shown, form: form.id))
         let status = Self.status(for: shown)
@@ -640,7 +644,8 @@ struct Resolver: Sendable {
                                            caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial,
                                            conditions: conditions, approximation: original.isEstimate ||
                                                (original.native?.normalTail != nil && fidelity != .exact),
-                                           searchRange: original.searchRange),
+                                           searchRange: original.searchRange, solveAlternatives: original.solveAlternatives,
+                                           partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
                                 ((form == .code) ? answer.text : nil), roundedToZero: answer.native?.roundedToZero == true,
                             normalTailNote: normalTailNote)
@@ -648,6 +653,7 @@ struct Resolver: Sendable {
 
     static func displayText(_ answer: Answer) -> String {
         let text = displayExponents(answer.text)
+        if case .solutions = answer.tree { return text }
         return answer.approximate ? "≈ " + text : text
     }
 
@@ -678,6 +684,7 @@ struct Resolver: Sendable {
     private static func status(for answer: Answer) -> ResultStatus {
         let message = answer.message
         let info: StatusInfo?
+        if let outcome = Status.solveOutcome(answer) { return ResultStatus(info: outcome) }
         switch answer.nativeStatus {
         case QALC_STATUS_STOPPED:
             return ResultStatus(request: .cancelled, info: StatusInfo(code: "cancelled", message: "Stopped"))
@@ -703,12 +710,9 @@ struct Resolver: Sendable {
             return ResultStatus(request: .cancelled, info: StatusInfo(code: "cancelled", message: "Stopped"))
         }
         if answer.native?.coverage == .provedEmpty {
-            let proof = message ?? answer.text
-            info = proof.hasPrefix("Complex roots for ")
-                ? StatusInfo(code: "proved-empty", message: "No real solutions", action: "Show complex solutions")
-                : StatusInfo(code: "proved-empty", message: proof)
-        } else if answer.native?.coverage == .provedAll {
-            info = StatusInfo(code: "proved-all", message: message ?? answer.text)
+            info = StatusInfo(code: "proved-empty", message: message ?? answer.text)
+        } else if answer.native?.coverage == .provedAll, let message {
+            info = StatusInfo(code: "proved-all", message: message)
         } else if answer.isError || answer.text.isEmpty {
             return ResultStatus(validity: .invalidInput,
                                 info: StatusInfo(code: answer.diagnostic?.code ?? "invalid-input", message: message ?? "No answer",
@@ -775,6 +779,13 @@ struct Resolver: Sendable {
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
         if exact.isUndefinedComparison { return FormOffers() }
+        if case .solutionSet = exact.tree {
+            return FormOffers(row: [.exact, .latex], order: [.exact, .latex])
+        }
+        if exact.native?.kind == .solutions, !exact.solveAlternatives.isEmpty ||
+            (exact.tree?.hasSymbolicRoots == true && !exact.approximate) {
+            return FormOffers(row: [.exact, .latex], order: [.exact, .latex])
+        }
         let integerForms = exact.integerForms
         if !integerForms.isEmpty { return FormOffers(row: integerForms, order: integerForms) }
         if case .plot = exact.tree { return FormOffers() }
@@ -870,15 +881,39 @@ struct Resolver: Sendable {
 
     static func copy(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
                      caretIsXOR: Bool, algebra: Bool, conditions: [Condition] = [],
-                     approximation: Bool = false, searchRange: String? = nil) -> String {
+                     approximation: Bool = false, searchRange: String? = nil,
+                     solveAlternatives: [String] = [], partialSolve: Bool = false,
+                     periodParameter: String? = nil) -> String {
         let body = copyExpression(text, tree: tree, form: form, style: style, caretIsXOR: caretIsXOR, algebra: algebra)
         let qualification: String
         if let searchRange, form != .code {
             qualification = form == .latex ? #" \quad (\text{searched } "# + searchRange + ")" : "  (searched " + searchRange + ")"
+        } else if partialSolve {
+            qualification = form == .latex ? #" \quad \text{(other solutions may exist)}"# : "  (other solutions may exist)"
+        } else if let periodParameter {
+            qualification = form == .latex ? #" \quad "# + periodParameter + #" \in \mathbb{Z}"# : "  (" + periodParameter + " ∈ ℤ)"
         } else { qualification = "" }
         let prefix = approximation && searchRange == nil && form != .code && !body.contains("≈")
             ? form == .latex ? #"\approx "# : "≈ " : ""
-        return prefix + body + qualification + AnswerForm.conditionSuffix(conditions, form: form)
+        let branches = if solveAlternatives.isEmpty {
+            ""
+        } else if form == .latex {
+            solveAlternatives.map {
+                let math = $0.replacingOccurrences(of: "all ", with: #"\text{all }"#)
+                    .replacingOccurrences(of: "no solutions", with: #"\text{no solutions}"#)
+                    .replacingOccurrences(of: " if ", with: #"\text{ if }"#)
+                    .replacingOccurrences(of: " and ", with: #"\text{ and }"#)
+                    .replacingOccurrences(of: " ∈ ", with: #" \in "#)
+                    .replacingOccurrences(of: "ℝ", with: #"\mathbb{R}"#)
+                    .replacingOccurrences(of: "ℂ", with: #"\mathbb{C}"#)
+                    .replacingOccurrences(of: "≠", with: #"\ne"#)
+                    .replacingOccurrences(of: "−", with: "-")
+                return #" \quad "# + math
+            }.joined()
+        } else {
+            "\n" + solveAlternatives.joined(separator: "\n")
+        }
+        return prefix + body + qualification + AnswerForm.conditionSuffix(conditions, form: form) + branches
     }
 
     private static func copyExpression(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
@@ -890,6 +925,9 @@ struct Resolver: Sendable {
             return style == .unicode ? text : Radix.plainCopy(text)
         }
         if [.mixed, .engineering, .percent].contains(form) || form.isComplexView {
+            return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
+        }
+        if case .solutions = tree, form == .decimal {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView), !text.hasPrefix("\"") {

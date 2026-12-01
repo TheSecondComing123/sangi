@@ -134,14 +134,29 @@ struct MathView: View {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
-        case .solutions(let name, let approximate, let roots):
+        case .solutions(let name, let approximate, let roots, let compact):
             var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
                          AnyView(glyph(approximate ? "≈" : "=", s * Theme.relationSize / Theme.answerSize).foregroundStyle(functionInk)
                             .padding(.horizontal, s * Theme.relationSpace))]
-            for (i, root) in roots.enumerated() {
+            for (i, root) in (compact.map { [$0] } ?? roots).enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
                 views.append(render(root, s))
             }
+            return AnyView(row(views))
+        case .plusMinus(let center, let magnitude):
+            if let center { return AnyView(row([render(center, s), binary("±", s), render(magnitude, s)])) }
+            return AnyView(row([glyph("±", s), render(magnitude, s)]))
+        case .solutionSet(let name, let complex, let exclusions, let restricted):
+            var views = [render(.variable(name), s), binary("∈", s), glyph(complex ? "ℂ" : "ℝ", s)]
+            if !exclusions.isEmpty {
+                views += [binary("∖", s), glyph("{", s)]
+                for (index, exclusion) in exclusions.enumerated() {
+                    if index > 0 { views.append(glyph(",", s)) }
+                    views.append(render(exclusion, s))
+                }
+                views.append(glyph("}", s))
+            }
+            if restricted { views.append(render(.filler(" where defined"), s)) }
             return AnyView(row(views))
         case .plot: return glyph("Plot", s)
         }

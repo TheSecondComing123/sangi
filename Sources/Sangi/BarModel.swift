@@ -29,7 +29,7 @@ struct RecentEntry: Codable, Identifiable {
     @MainActor var spoken: String {
         let value = Answer(text: text, approximate: approximate, tree: tree).spoken
         switch tree {
-        case .solutions, .interval, .plot: return value
+        case .solutions, .solutionSet, .interval, .plot: return value
         default: return approximate ? value : "equals " + value
         }
     }
@@ -146,7 +146,7 @@ final class BarModel {
                      status: message, fix: fix,
                      footer: footer, showsResult: message != nil || plot != nil || exact?.draftTarget == true || missingTargetShowsBase || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
-                     spokenConditions: spokenSlotCondition, precisionSpeech: precisionSpeech,
+                     spokenConditions: spokenSlotCondition, precisionSpeech: answerQualifications,
                      modulus: modulus, variables: variables)
     }
 
@@ -339,8 +339,10 @@ final class BarModel {
     var spokenAnswer: String {
         if let summary = answerTooLarge { return summary }
         var spoken = shownAnswer
-        if shownForm.isCode { spoken.tree = exact?.tree ?? lastGood?.answer.tree }
-        return [spoken.spoken, precisionSpeech].compactMap { $0 }.joined(separator: ", ")
+        if shownForm.isCode || shownForm == .latex && exact?.isSolve == true {
+            spoken.tree = exact?.tree ?? lastGood?.answer.tree
+        }
+        return [spoken.spoken, answerQualifications].compactMap { $0 }.joined(separator: ", ")
     }
 
     private var shownLanguage: CodeLanguage?
@@ -1073,6 +1075,15 @@ final class BarModel {
         shownForm == .decimal ? resolution?.requested?.parameter : nil
     }
 
+    private var answerQualifications: String? {
+        let source = answerStale ? nil : exact
+        let scope = source?.searchRange.map { "searched " + $0.replacingOccurrences(of: "…", with: " to ") }
+        let parameter = source?.native?.periodParameter.map { "\($0) is an integer" }
+        let partial = source?.partialSolve == true ? "Other solutions may exist" : nil
+        let speech = [precisionSpeech, scope, parameter, partial].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
+        return speech.isEmpty ? nil : speech.joined(separator: ", ")
+    }
+
     private var precisionSpeech: String? {
         guard let speech = displayedPrecision?.precisionSpeech else { return nil }
         let rounded = resolution?.view?.normalTailNote == nil && lastGood?.answer.native?.roundedToZero == true
@@ -1393,6 +1404,14 @@ final class BarModel {
                 submitWhenEvaluated = false
                 restoreDraftPlot(for: expression)
                 return await say(nil)
+            }
+            if let outcome = Status.solveOutcome(exact) {
+                submitWhenEvaluated = false
+                clear()
+                lastGood = nil
+                release()
+                progress.cancel()
+                return await say(.info(AttributedString(outcome.message)), exact.diagnostic)
             }
             if (exact.isUndecidable || (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
                let message = exact.message {

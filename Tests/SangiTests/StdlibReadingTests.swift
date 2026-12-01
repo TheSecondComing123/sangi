@@ -229,7 +229,7 @@ import Testing
     #expect(await Engine().evaluate("solve y=mx+b for x").text == rearranged.text)
     #expect(await Engine().evaluate("det([a,0;0,1])=3").text == "a = 3")
     #expect(await Engine().evaluate("det([max,1;2,3])").text == "3 max − 2")
-    #expect(await Engine().evaluate("x^2-1 for x").text == "x = −1, 1")
+    #expect(await Engine().evaluate("x^2-1 for x").text == "x = ±1")
 }
 
 @Test func reservedConstantsStayConstants() async {
@@ -261,7 +261,7 @@ import Testing
     #expect(await engine.evaluate("sum(sum('x',1,'x','x'),1,3,'x')").text == "10")
     #expect(await engine.evaluate("diff(diff(x^3,x),x)").text == "6x")
     #expect(await engine.evaluate("sum(diff(k^2,k,1,k),1,3,k)").text == "12")
-    #expect(await engine.evaluate("roots(t^2-4)", bindings: values).text == "t = −2, 2")
+    #expect(await engine.evaluate("roots(t^2-4)", bindings: values).text == "t = ±2")
 }
 
 @Test func chainedEqualitiesHaveAnExplicitDiagnostic() async {

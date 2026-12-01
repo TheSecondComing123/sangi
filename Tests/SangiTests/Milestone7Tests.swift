@@ -118,7 +118,7 @@ import Testing
     ("3 m", "3 metres"),
     ("77 °F", "77 degrees Fahrenheit"),
     ("% change from 80 to 100", "25 percent"),
-    ("x^2=2", "x equals the square root of 2 or minus the square root of 2"),
+    ("x^2=2", "x equals minus the square root of 2 or the square root of 2"),
     ("ceil(x)=2", "1 less than x less than or equal to 2")
 ])
 @MainActor func spokenEngineAnswers(_ input: String, _ speech: String) async {

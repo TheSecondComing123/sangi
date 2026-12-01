@@ -52,8 +52,8 @@ struct MathTests {
         ("factorial(-1)", "Factorial is undefined here"), ("gamma(0)", "Gamma is undefined here"),
         ("7 mod 0", "Can't take mod 0"), ("7 % 0", "Can't take mod 0"),
         ("tan 90°", "tan is undefined at this angle"), ("zeta(1)", "zeta is undefined at 1"),
-        ("limit(1/x,x,0)", "Couldn't find this limit"), ("solve x=x+1", "No real solution"),
-        ("solve x=x", "Every x is a solution"), ("f(x)=x^2", "Can't define functions yet"),
+        ("limit(1/x,x,0)", "Couldn't find this limit"), ("solve x=x+1", "No real solutions"),
+        ("solve x=x", "x ∈ ℝ"), ("f(x)=x^2", "Can't define functions yet"),
         ("20 °C + 10 °F", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),
         ("20 °C + 10 K", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),
         ("2 * 20 °C", "Can’t multiply temperatures"), ("20 °C / 10 °C", "Can’t multiply temperatures"),
@@ -62,8 +62,12 @@ struct MathTests {
     func mathDomainStatus(_ input: String, _ expected: String) async {
         let answer = await Engine().evaluate(input)
         let status = answer.message.flatMap { Status.from($0, isError: answer.isError, input: input) }
-        #expect(status.map { String($0.text.characters) } == expected, "\(input) → \(answer.text), \(answer.message ?? "")")
-        #expect(answer.text.isEmpty || answer.isError)
+        if answer.native?.coverage == .provedAll {
+            #expect(answer.text == expected && !answer.isError)
+        } else {
+            #expect(status.map { String($0.text.characters) } == expected, "\(input) → \(answer.text), \(answer.message ?? "")")
+            #expect(answer.text.isEmpty || answer.isError)
+        }
     }
 
     @Test func modularAndScientificForms() async {
@@ -78,16 +82,16 @@ struct MathTests {
     @Test func equationAndCalculusResults() async throws {
         let engine = Engine()
         let bound = try #require((await engine.evaluate("5", captureValue: true)).value)
-        #expect(await engine.evaluate("solve x^2=4", bindings: ["x": bound]).text == "x = −2, 2")
+        #expect(await engine.evaluate("solve x^2=4", bindings: ["x": bound]).text == "x = ±2")
         let noRealRoots = await engine.evaluate("x^2=-4")
-        #expect(noRealRoots.isError)
-        #expect(noRealRoots.diagnostic?.fix?.label == "Solve over ℂ")
+        #expect(!noRealRoots.isError && noRealRoots.text.isEmpty)
+        #expect(noRealRoots.diagnostic?.fix?.label == "Show complex solutions")
         let complex = await engine.evaluate("x^2=-4 over ℂ")
-        #expect(complex.text == "x = 2i, −2i" && complex.tree?.latex.contains("\\begin{bmatrix}") == false)
+        #expect(complex.text == "x = ±2i" && complex.tree?.latex.contains("\\begin{bmatrix}") == false)
         let cubic = await engine.evaluate("x^3 - 2x - 5 = 0")
         #expect(!cubic.isError && cubic.text == "x ≈ 2.0945515")
         let numeric = await engine.evaluate("cos x = x")
-        #expect(numeric.approximate && numeric.text == "x ≈ 0.7390851332" && numeric.note == "1 real root in −20…20")
+        #expect(numeric.approximate && numeric.text == "x ≈ 0.7390851332" && numeric.note == "1 candidate in −20…20")
         let derivative = await engine.evaluate("d/dx x^x")
         #expect(derivative.tree?.latex.contains("x^{x}") == true && derivative.tree?.latex.contains("\\ln") == true,
                 Comment(rawValue: derivative.text))
@@ -136,7 +140,7 @@ struct MathTests {
         ("phi(1e18+9)", "1000000000000000008"), ("tau(12)", "6"),
         ("fib(1e18) % (1e9+7)", "209783453"), ("inv([1 2; 3 4]) mod 5", "[3  1; 4  2]"),
         ("eig([1 1; -1 3])", "[2  2]"), ("eig([1])", "1"),
-        ("null([1 1 1])", "[−1  1  0; −1  0  1]"), ("solve x^2=4 for x", "x = −2, 2")
+        ("null([1 1 1])", "[−1  1  0; −1  0  1]"), ("solve x^2=4 for x", "x = ±2")
     ])
     func correctedReadings(_ input: String, _ expected: String) async {
         let answer = await Engine().evaluate(input)
@@ -154,15 +158,16 @@ struct MathTests {
         let engine = Engine()
         for input in ["sin x = 2", "e^x = -1"] {
             let answer = await engine.evaluate(input)
-            #expect(answer.isError && answer.diagnostic?.fix?.label == "Solve over ℂ")
-            if let replacement = answer.diagnostic?.fix?.replacement {
-                #expect(!(await engine.evaluate(replacement)).isError)
+            #expect(!answer.isError && answer.text.isEmpty && answer.diagnostic?.fix?.label == "Show complex solutions")
+            if let fix = answer.diagnostic?.fix, let range = Range(fix.range, in: input) {
+                let resolved = input.replacingCharacters(in: range, with: fix.replacement)
+                #expect(!(await engine.evaluate(resolved)).text.isEmpty)
             }
         }
         let periodic = await engine.evaluate("sin x = x/20")
-        guard case .solutions(_, _, let roots) = periodic.tree else { Issue.record("Numeric roots missing"); return }
-        #expect(roots.count == 11 && periodic.note == "11 real roots in −20…20")
-        #expect((await engine.evaluate("x/x = 1")).message?.contains("where the equation is defined") == true)
+        guard case .solutions(_, _, let roots, _) = periodic.tree else { Issue.record("Numeric roots missing"); return }
+        #expect(roots.count == 11 && periodic.note == "11 candidates in −20…20")
+        #expect((await engine.evaluate("x/x = 1")).text == "x ∈ ℝ ∖ {0}")
         #expect((await engine.evaluate("x mod 3 = 1")).message == "Solutions repeat modulo 3")
         #expect((await engine.evaluate("lim x->0 sin(x)/x")).diagnostic?.fix == nil)
         #expect((await engine.evaluate("limit sin(x)/x as x->0")).message == "Write limit(f, x, a)")

@@ -68,6 +68,19 @@ struct Answer: Sendable {
         guard let request = radixRequest, request.form == .octal || request.parameter != nil else { return nil }
         return request
     }
+    var solveAlternatives: [String] { native?.solveAlternatives ?? [] }
+
+    var partialSolve: Bool { native?.kind == .solutions && native?.coverage == .partial }
+
+    var spokenSolveAlternatives: [String] {
+        solveAlternatives.map {
+            $0.replacing(/all ([^ ]+) ∈ ℝ/) { "all real values of \($0.1)" }
+                .replacing(/all ([^ ]+) ∈ ℂ/) { "all complex values of \($0.1)" }
+                .replacingOccurrences(of: " = ", with: " equals ")
+                .replacingOccurrences(of: " ≠ ", with: " does not equal ")
+        }
+    }
+
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
     var isUndefinedComparison: Bool { intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED }
     var isUndecidable: Bool { nativeStatus == QALC_STATUS_UNDECIDABLE }
@@ -94,12 +107,15 @@ struct Answer: Sendable {
         if let lower = native?.searchLower, let upper = native?.searchUpper {
             return lower.replacingOccurrences(of: "-", with: "−") + "…" + upper
         }
-        let range = note?.wholeMatch(of: /[0-9]+ real roots? in (−?[0-9]+…−?[0-9]+)/)
+        let range = note?.wholeMatch(of: /[0-9]+ (?:real roots?|candidates?) in (−?[0-9]+…−?[0-9]+)/)
         return range.map { String($0.1) }
     }
 
     @MainActor var spoken: String {
-        if case .solutions = tree { return tree?.spoken ?? text }
+        switch tree {
+        case .solutions, .solutionSet: return tree?.spoken ?? text
+        default: break
+        }
         return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
     }
 }
@@ -142,6 +158,9 @@ struct NativeResultMetadata: Decodable, Sendable {
     let coverage: Coverage.Kind?
     let searchLower: String?
     let searchUpper: String?
+    let complexRetry: Bool?
+    let periodParameter: String?
+    var solveAlternatives: [String]?
     var conditions: [Condition]
     struct Offers: Decodable, Sendable {
         let integer, hasUnits, isReal, canFactor, hasDistinctDecimal, isAlgebra: Bool
@@ -326,8 +345,8 @@ final class Engine: Sendable {
         answer.value = restored
         answer.retainedFidelity = payload.fidelity
         if let base = payload.radix { answer.baseTitle = "Base \(base)" }
-        if let range = payload.interpretation.searchRange, case .solutions(_, _, let roots) = answer.tree {
-            answer.note = "\(roots.count) real root" + (roots.count == 1 ? "" : "s") + " in " + range
+        if let range = payload.interpretation.searchRange, case .solutions(_, _, let roots, _) = answer.tree {
+            answer.note = "\(roots.count) candidate" + (roots.count == 1 ? "" : "s") + " in " + range
         }
         return answer
     }
@@ -537,7 +556,8 @@ final class Engine: Sendable {
                             reading.contextualForm == "exponential" || reading.contextualForm == "standard form"
                         let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
-                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || typedComplex || unitPreview && formatting != nil {
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy ||
+                            reading.solving && formatting == nil || typedNumber || typedComplex || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
@@ -627,6 +647,9 @@ final class Engine: Sendable {
                     let stopped = flagsDecoded.stopped || nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT
                     let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR || nativeStatus == QALC_STATUS_SIZE_LIMIT
                     var issue = isError ? nil : reading.diagnostic?.offset(by: offset)
+                    if metadata?.complexRetry == true {
+                        issue = Status.complexFix(in: diagnosticInput ?? expression)
+                    }
                     if let engineMessage, let delta = InputDiagnostic.deltaTarget(engineMessage, in: diagnosticInput ?? expression) {
                         issue = delta
                     }
@@ -668,7 +691,8 @@ final class Engine: Sendable {
                     // The remaining work uses owned strings and immutable Swift trees.
                     qalc_calculator_leave()
                     onLane = false
-                    if let annotation, !isError, nativeStatus != QALC_STATUS_UNDEFINED {
+                    if let annotation, !isError, nativeStatus == QALC_STATUS_OK || nativeStatus == nil,
+                       metadata?.coverage != .provedEmpty {
                         issue = (offset == 0 ? annotation : Reading.conditionAnnotation(in: expression) ?? annotation)
                             .diagnostic(in: expression)
                     }
@@ -696,6 +720,8 @@ final class Engine: Sendable {
                             }
                         }
                         metadata?.conditions = conditions
+                        let alternatives = metadata?.solveAlternatives?.map { restoreSymbols($0) }
+                        metadata?.solveAlternatives = alternatives
                     }
                     var node = tree.flatMap {
                         let json = String(cString: $0)
@@ -745,7 +771,7 @@ final class Engine: Sendable {
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
                                                           isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
-                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) },
+                                                          isSolve: reading.solving || kind == .solutions, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) },
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm,

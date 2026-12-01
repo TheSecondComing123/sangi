@@ -316,7 +316,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     model.input = "1/0 + x"
     await model.waitForEvaluation()
     #expect(model.status?.isError == true)
-    #expect(model.answer == "x = −2, 2")
+    #expect(model.answer == "x = ±2")
 
     model.input = "sin = 3"
     await model.waitForEvaluation()

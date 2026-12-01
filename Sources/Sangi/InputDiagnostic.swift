@@ -410,11 +410,6 @@ struct InputDiagnostic: Equatable, Sendable {
                                      range: NSRange(mod.operand, in: input), replacement: " " + suggestedModulus))
             }
         }
-        if message.hasPrefix("Complex roots for ") {
-            let expression = Reading.trimmed(input[...])
-            return issue("No real solution", in: input, replacing: expression.indicesRange,
-                         with: String(expression) + " over ℂ", label: "Solve over ℂ", example: "")
-        }
         if message.contains("temperature"),
            let temperature = input.matches(of: /Δ?°\s*[CF]|\bK\b/).last {
             return issue(message, in: input, on: temperature.range)

@@ -39,6 +39,27 @@ enum Words {
     static var squareQuestion: Regex<(Substring, Substring)> { /is\s+(.+?)\s+(?:a\s+)?perfect\s+square\??/.ignoresCase() }
     static var integerRootPhrase: Regex<(Substring, Substring)> { /integer\s+square\s+root\s+of\s+(.+)/.ignoresCase() }
     static var nthPrimePhrase: Regex<(Substring, Substring)> { /nth\s+prime\s+(.+)/.ignoresCase() }
+    static var solveSubjectPrefix: Regex<(Substring, Substring)> {
+        /(?:isolate\s+([\p{L}_][\p{L}\p{Nd}_]*)\s+(?:in|from)\s+)/.ignoresCase()
+    }
+    static var makeSubjectPrefix: Regex<(Substring, Substring)> {
+        /make\s+([\p{L}_][\p{L}\p{Nd}_]*)\s+the\s+subject\s+of\s+/.ignoresCase()
+    }
+    static var termsSubjectPrefix: Regex<(Substring, Substring)> {
+        /([\p{L}_][\p{L}\p{Nd}_]*)\s+in\s+terms\s+of\s+[\p{L}_][\p{L}\p{Nd}_]*\s+(?:in|from)\s+/.ignoresCase()
+    }
+    static var solveTerms: Regex<Substring> {
+        /\s+in\s+terms\s+of\s+[\p{L}_][\p{L}\p{Nd}_]*\s*$/.ignoresCase()
+    }
+    static var equationField: Regex<(Substring, Substring)> {
+        /\s+over\s+(ℤ|ℚ|ℝ|ℂ|[ZQRC]|integers|rationals|reals|complex)$/.ignoresCase()
+    }
+
+    static func subjectPrefix(in source: Substring) -> Regex<(Substring, Substring)>.Match? {
+        source.prefixMatch(of: makeSubjectPrefix) ?? source.prefixMatch(of: solveSubjectPrefix)
+            ?? source.prefixMatch(of: termsSubjectPrefix)
+    }
+
     static let primeFactorAliases: Set<String> = ["prime", "primes", "prime factors", "prime factorization",
                                                    "prime factorisation", "product of primes"]
     static let participles: Set<String> = [
@@ -51,7 +72,7 @@ enum Words {
 
     static let verbs: [Verb] = [
         .init(spelling: "factorize"), .init(spelling: "factorise"), .init(spelling: "factors"), .init(spelling: "factor"),
-        .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "simplify"), .init(spelling: "simplest"),
+        .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "rearrange"), .init(spelling: "simplify"), .init(spelling: "simplest"),
         .init(spelling: "together"),
         .init(spelling: "cancel"), .init(spelling: "apart"), .init(spelling: "partial fractions"),
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),

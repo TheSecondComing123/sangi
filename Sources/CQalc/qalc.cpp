@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iomanip>
 #include <fcntl.h>
 #include <cerrno>
 #include <cstring>
@@ -141,6 +142,10 @@ struct QalcValue {
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
     std::optional<NormalTail> normalTail;
+    std::vector<std::string> solveAlternatives;
+    std::string periodParameter;
+    bool solutionSet = false, complexSet = false;
+    const char *solutionCoverage = nullptr;
 };
 
 struct EvaluationEvidence {
@@ -150,6 +155,9 @@ struct EvaluationEvidence {
     QalcStatusCode status = QALC_STATUS_OK;
     const char *kind = nullptr;
     const char *coverage = nullptr;
+    std::vector<std::string> solveAlternatives;
+    std::string periodParameter;
+    bool complexRetry = false;
     bool estimate = false;
     bool measurementDecimal = false;
     bool conversion = false;
@@ -1102,6 +1110,14 @@ struct PolynomialSyntax {
 
 // Track possible monomials before scheduling. Cancellation can only shrink these
 // supports. Worker-side checks also bound the actual intermediate coefficients.
+static bool hasIntegerPowers(const Expression &expression) {
+    if (expression.operation == '^') {
+        const auto &exponent = expression.children[1];
+        if (exponent.operation != 'n' || exponent.atom.find('/') != std::string::npos) return false;
+    }
+    return std::all_of(expression.children.begin(), expression.children.end(), hasIntegerPowers);
+}
+
 class PolynomialAdmission {
     using Monomial = std::array<unsigned, 4>;
     using Terms = std::set<Monomial>;
@@ -3773,7 +3789,7 @@ static double sample(const MathStructure &expression, const MathStructure &varia
 static constexpr int rootRange = 20;
 
 static MathStructure numericRoots(Calculator *c, const MathStructure &equation, const MathStructure &variable,
-                                  bool &identity, const EvaluationOptions &eo) {
+                                  const EvaluationOptions &eo, bool &sampled, int digits) {
     auto residual = [&](double x) {
         return sample(equation[0], variable, x, eo) - sample(equation[1], variable, x, eo);
     };
@@ -3788,7 +3804,7 @@ static MathStructure numericRoots(Calculator *c, const MathStructure &equation, 
             if (std::abs(roots[i].number().floatValue() - x) < 1e-8) return;
         Number root;
         root.setFloat(x);
-        root.setPrecision(10);
+        root.setPrecision(digits);
         root.setApproximate();
         roots.addChild(MathStructure(root));
     };
@@ -3799,8 +3815,8 @@ static MathStructure numericRoots(Calculator *c, const MathStructure &equation, 
     if (c->aborted()) return roots;
     const auto finite = std::count_if(values.begin(), values.end(), [](double f) { return std::isfinite(f); });
     const auto zeros = std::count(values.begin(), values.end(), 0.0);
-    identity = finite > 0 && zeros == finite;
-    if (identity || zeros > 2 * rootRange) return roots;
+    sampled = finite > 0;
+    if (!sampled || zeros == finite || zeros > 2 * rootRange) return roots;
     for (int i = 0; i <= steps && !c->aborted(); ++i) {
         const double x = -rootRange + i / 8.0;
         if (values[i] == 0) add(x);
@@ -4766,24 +4782,155 @@ static const char *roundingInterval(const MathStructure &equation, const MathStr
     return nullptr;
 }
 
-// A negative discriminant is a proof only for a quadratic with exact real coefficients.
-static bool quadraticWithoutRealRoots(const MathStructure &equation, const MathStructure &variable, EvaluationOptions eo) {
-    eo.approximation = APPROXIMATION_EXACT;
-    MathStructure polynomial(equation[0]);
-    polynomial.subtract(equation[1]);
-    polynomial.eval(eo);
-    if (!polynomial.isRationalPolynomial() || !polynomial.degree(variable).equals(2)) return false;
-    MathStructure a, b, c;
-    polynomial.coefficient(variable, Number(2), a);
-    polynomial.coefficient(variable, Number(1), b);
-    polynomial.coefficient(variable, Number(0), c);
-    auto rational = [](const MathStructure &term) {
-        return term.isNumber() && term.number().isRational() && !term.isApproximate();
+// Distribute the difference before extracting coefficients. The authored operands
+// are retained separately and checked before any simplification can hide a pole.
+static MathStructure equationDifference(const MathStructure &equation, EvaluationOptions exact) {
+    exact.approximation = APPROXIMATION_EXACT;
+    exact.expand = 1;
+    auto difference = equation[0];
+    difference.subtract(equation[1]);
+    return evaluated(difference, exact);
+}
+
+// These inverse formulas cover the complex families justifying the real-domain
+// retry. Build them exactly: cos(i t) = cosh(t), and exp(iπ(2n+1)) = -1.
+static std::optional<MathStructure> periodicSolutions(Calculator *c, const MathStructure &equation,
+                                                       const MathStructure &variable, EvaluationOptions eo,
+                                                       bool &needsComplex, std::string &parameter) {
+    const auto periodicSide = [](const MathStructure &side) {
+        return side.isPower() || isCall(side, FUNCTION_ID_EXP) || isCall(side, FUNCTION_ID_SIN) ||
+            isCall(side, FUNCTION_ID_COS) || isCall(side, FUNCTION_ID_TAN);
     };
-    if (!rational(a) || !rational(b) || !rational(c) || a.isZero()) return false;
-    Number discriminant = b.number(), product = a.number();
-    return discriminant.multiply(b.number()) && product.multiply(c.number()) && product.multiply(Number(4)) &&
-           discriminant.subtract(product) && discriminant.isNegative();
+    const size_t side = periodicSide(equation[0]) ? 0 : 1;
+    const auto &lhs = equation[side];
+    if (!periodicSide(lhs)) return {};
+    const auto rhs = evaluated(equation[1 - side], eo);
+    if (!rhs.isNumber() || rhs.isApproximate() || !rhs.number().isReal() ||
+        rhs.number().includesInfinity()) return {};
+    MathStructure pi(c->getVariableById(VARIABLE_ID_PI)), e(c->getVariableById(VARIABLE_ID_E));
+    const auto name = variable.isSymbolic() ? variable.symbol() :
+        variable.isVariable() ? variable.variable()->referenceName() : std::string{};
+    const bool usesN = name == "n" || name.find("Local_n_") != std::string::npos;
+    const auto parameterName = usesN ? "k" : "n";
+    MathStructure n(parameterName, true);
+    MathStructure imaginary(0);
+    imaginary.number().setImaginaryPart(Number(1));
+    MathStructure roots;
+    roots.clearVector();
+    const bool sine = isCall(lhs, FUNCTION_ID_SIN), cosine = isCall(lhs, FUNCTION_ID_COS);
+    const bool tangent = isCall(lhs, FUNCTION_ID_TAN);
+    if ((sine || cosine || tangent) && lhs.size() == 1) {
+        const auto &argument = lhs[0];
+        Unit *unit = nullptr;
+        if (argument.isMultiplication() && argument.size() == 2) {
+            for (size_t i = 0; i < 2; ++i)
+                if (argument[i].isUnit() && !argument[i].prefix() && argument[1 - i].equals(variable))
+                    unit = argument[i].unit();
+        }
+        if (!argument.equals(variable) && unit != c->getRadUnit() && unit != c->getDegUnit()) return {};
+        const bool degrees = unit == c->getDegUnit() ||
+            (!unit && eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES);
+        needsComplex = !tangent && (rhs.number().isGreaterThan(1) || rhs.number().isLessThan(-1));
+        const auto add = [&](MathStructure root) {
+            if (degrees) {
+                root.multiply(180);
+                root.divide(pi);
+            }
+            roots.addChild(evaluated(root, eo));
+        };
+        MathStructure period(pi);
+        period.multiply(n);
+        if (!rhs.isZero() && !tangent) period.multiply(2);
+        if (needsComplex) {
+            MathStructure magnitude(rhs);
+            if (rhs.number().isNegative()) magnitude.negate();
+            MathStructure height(c->getFunctionById(FUNCTION_ID_ACOSH), &magnitude, nullptr);
+            height.multiply(imaginary);
+            MathStructure center(pi);
+            if (sine) center.multiply(MathStructure(Number(rhs.number().isNegative() ? -1 : 1, 2)));
+            else if (rhs.number().isPositive()) center.set(0);
+            center.add(period);
+            auto root = center;
+            root.add(height);
+            add(root);
+            center.subtract(height);
+            add(center);
+        } else if (rhs.isZero()) {
+            if (cosine) {
+                auto quarter = pi;
+                quarter.divide(2);
+                period.add(quarter);
+            }
+            add(period);
+        } else if (!tangent && (rhs.isOne() || rhs.number().equals(-1))) {
+            auto offset = pi;
+            if (sine) offset.multiply(MathStructure(Number(rhs.number().isNegative() ? -1 : 1, 2)));
+            else if (rhs.isOne()) offset.set(0);
+            period.add(offset);
+            add(period);
+        } else {
+            auto argument = rhs;
+            auto radians = eo;
+            radians.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+            const auto id = sine ? FUNCTION_ID_ASIN : cosine ? FUNCTION_ID_ACOS : FUNCTION_ID_ATAN;
+            auto offset = evaluated(MathStructure(c->getFunctionById(id), &argument, nullptr), radians);
+            if (offset.replace(MathStructure(c->getRadUnit()), MathStructure(1))) offset = evaluated(offset, radians);
+            if (offset.isApproximate() || offset.containsType(STRUCT_FUNCTION) || hasUnit(offset)) return {};
+            auto first = period;
+            first.add(offset);
+            add(first);
+            if (!tangent) {
+                if (sine) period.add(pi);
+                period.subtract(offset);
+                add(period);
+            }
+        }
+    } else if ((lhs.isPower() || isCall(lhs, FUNCTION_ID_EXP)) && rhs.number().isNegative()) {
+        const auto &exponent = lhs.isPower() ? lhs[1] : lhs[0];
+        auto base = lhs.isPower() ? lhs[0] : e;
+        base = evaluated(base, eo);
+        if (!exponent.equals(variable) || base.isApproximate() ||
+            (!base.equals(e) && (!base.isNumber() || !base.number().isReal() ||
+                !base.number().isPositive() || base.isOne() || base.number().includesInfinity()))) return {};
+        needsComplex = true;
+        MathStructure magnitude(rhs);
+        magnitude.negate();
+        MathStructure root(c->getFunctionById(FUNCTION_ID_LOG), &magnitude, nullptr);
+        MathStructure phase(n);
+        phase.multiply(2);
+        phase.add(1);
+        phase.multiply(pi);
+        phase.multiply(imaginary);
+        root.add(phase);
+        if (!base.equals(e)) root.divide(MathStructure(c->getFunctionById(FUNCTION_ID_LOG), &base, nullptr));
+        roots.addChild(evaluated(root, eo));
+    }
+    if (!roots.size()) return {};
+    parameter = parameterName;
+    return roots;
+}
+
+static bool equationDefined(Calculator *c, const MathStructure &equation, const EvaluationOptions &exact) {
+    if (indeterminate(equation, exact, true)) return false;
+    for (size_t i = 0; i < 2; ++i) {
+        if (!comparisonOperandDomain(c, equation[i], exact).message.empty()) return false;
+    }
+    return true;
+}
+
+static bool verifyRoot(Calculator *c, const MathStructure &equation, const MathStructure &variable,
+                       const MathStructure &root, EvaluationOptions exact) {
+    if (root.isComparison() || root.isLogicalAnd() || root.isLogicalOr() || root.isUndefined() ||
+        root.isApproximate() || root.isInfinity() || root.contains(variable)) return false;
+    auto check = equation;
+    check.replace(variable, root);
+    exact.assume_denominators_nonzero = false;
+    if (!equationDefined(c, check, exact)) return false;
+    const auto proof = decideComparison(c, check, exact);
+    if (!proof.failure.message.empty() || proof.value == false) return false;
+    if (proof.value) return true;
+    const auto difference = equationDifference(check, exact);
+    return difference.isZero() && !difference.isApproximate();
 }
 
 // A requested algebra view can disambiguate a bare unit letter such as t.
@@ -5077,7 +5224,15 @@ public:
         std::ostringstream out;
         if (!value.solutionVariable.empty()) {
             if (!atom(value.solutionVariable)) return {};
-            out << "solution " << value.solutionVariable << ' ';
+            if (value.solutionSet) out << (value.complexSet ? "solution-set-complex " : "solution-set ");
+            else if (!value.solveAlternatives.empty()) {
+                out << "solution-conditional ";
+                out << value.solveAlternatives.size() << ' ';
+                for (const auto &branch : value.solveAlternatives) out << std::quoted(branch) << ' ';
+            } else if (!value.periodParameter.empty()) out << "solution-periodic " << value.periodParameter << ' ';
+            else if (value.solutionCoverage) out << "solution-" << value.solutionCoverage << ' ';
+            else out << "solution ";
+            out << value.solutionVariable << ' ';
         } else if (value.integerForm == IntegerForm::bezout) {
             out << "bezout " << value.bezoutOperands[0] << ' ' << value.bezoutOperands[1] << ' ';
         } else if (value.normalTail) {
@@ -5108,7 +5263,26 @@ public:
             value.bezoutOperands.resize(2);
             for (auto &text : value.bezoutOperands)
                 if (!(in >> text) || text.size() > 1235 || !integerText(text)) return {};
-        } else if (kind == "solution") {
+        } else if (kind == "solution" || kind == "solution-conditional" || kind == "solution-periodic" ||
+                   kind == "solution-complete" || kind == "solution-partial" || kind == "solution-searched" ||
+                   kind == "solution-set" || kind == "solution-set-complex") {
+            value.solutionSet = kind == "solution-set" || kind == "solution-set-complex";
+            value.complexSet = kind == "solution-set-complex";
+            if (kind == "solution-complete") value.solutionCoverage = "complete";
+            if (kind == "solution-partial") value.solutionCoverage = "partial";
+            if (kind == "solution-searched") value.solutionCoverage = "searched";
+            if (kind == "solution-periodic") {
+                if (!(in >> value.periodParameter) || (value.periodParameter != "n" && value.periodParameter != "k")) return {};
+                value.solutionCoverage = "complete";
+            }
+            if (kind == "solution-conditional") {
+                value.solutionCoverage = "conditional";
+                size_t count;
+                if (!(in >> count) || count < 1 || count > 2) return {};
+                value.solveAlternatives.resize(count);
+                for (auto &branch : value.solveAlternatives)
+                    if (!(in >> std::quoted(branch)) || branch.empty() || branch.size() > 512) return {};
+            }
             if (!(in >> value.solutionVariable) || !atom(value.solutionVariable)) return {};
         } else if (kind == "normal-upper" || kind == "normal-lower") {
             Number tail;
@@ -5397,7 +5571,7 @@ class RetainedDomain {
     Calculator *calculator;
     const QalcRequest &request;
     EvaluationOptions options;
-    bool simplify, degrees;
+    bool simplify, degrees, solving;
     using Condition = polynomial::Condition;
     using Conditions = std::vector<Condition>;
 
@@ -5533,7 +5707,8 @@ class RetainedDomain {
                 add(conditions, makeCondition(guard));
             }
         }
-        if (const auto *denominator = divisor(m)) {
+        const auto *denominator = solving && m.isPower() && m.size() == 2 && m[1].isZero() ? &m[0] : divisor(m);
+        if (denominator) {
             auto expanded = *denominator;
             if (!request.bindings.empty()) expandGuardBindings(expanded, calculator, request);
             if (degrees) applyAngleDefaults(calculator, expanded, true);
@@ -5543,9 +5718,9 @@ class RetainedDomain {
 
 public:
     bool violated = false, tooLarge = false, invalidPaste = false;
-    RetainedDomain(Calculator *c, const QalcRequest &request, EvaluationOptions options, bool simplify = false)
+    RetainedDomain(Calculator *c, const QalcRequest &request, EvaluationOptions options, bool simplify = false, bool solving = false)
         : calculator(c), request(request), options(options), simplify(simplify),
-          degrees(options.parse_options.angle_unit == ANGLE_UNIT_DEGREES) {
+          degrees(options.parse_options.angle_unit == ANGLE_UNIT_DEGREES), solving(solving) {
         this->options.parse_options.units_enabled = false;
         this->options.parse_options.preserve_format = true;
     }
@@ -5574,6 +5749,23 @@ public:
         }
     }
 
+    bool acceptsRoot(const MathStructure &variable, const MathStructure &root, const Conditions &conditions) {
+        for (const auto &condition : conditions) {
+            auto guard = parse(condition.expression);
+            const auto name = symbolName(variable);
+            bool bound = guard.replace(variable, root);
+            if (!name.empty()) {
+                bound |= guard.replace(MathStructure(name, true), root);
+                if (auto *native = calculator->getActiveVariable(name); native && !native->isKnown())
+                    bound |= guard.replace(MathStructure(native), root);
+            }
+            const auto checked = evaluated(guard, options);
+            if (checked.isUndefined() || checked.isZero() ||
+                (bound && (!checked.representsNonZero() || checked.isInfinity()))) return false;
+        }
+        return true;
+    }
+
     void visibility(const MathStructure &display, Conditions &conditions) {
         for (auto &condition : conditions) {
             auto guard = parse(condition.expression);
@@ -5584,6 +5776,78 @@ public:
         }
     }
 };
+
+// Choose a compact display from the exact roots, before any print rounding.
+static std::string compactRoots(Calculator *c, const MathStructure &roots, EvaluationOptions eo,
+                                 const PrintOptions &po, std::string &json) {
+    if (roots.size() != 2 || roots.isApproximate() || roots[0].containsUnknowns() || roots[1].containsUnknowns()) return {};
+    eo.approximation = APPROXIMATION_EXACT;
+    const auto radical = [&](const MathStructure &m, std::string &tree) {
+        if (m.isPower() && m[0].isNumber() && m[0].number().isPositive() &&
+            m[1].isNumber() && m[1].number().equals(Number(1, 2))) {
+            tree += "[\"f\",\"sqrt\",";
+            write(tree, m[0], po);
+            tree += ']';
+            return "√" + m[0].print(po);
+        }
+        auto shown = m;
+        shown.format(po);
+        write(tree, shown, po);
+        return shown.print(po);
+    };
+    const auto opposite = [&](const MathStructure &a, const MathStructure &b) {
+        auto sum = a;
+        sum.add(b);
+        auto zero = evaluated(sum, eo);
+        return zero.isZero() && !zero.isApproximate();
+    };
+    if (roots[0].representsReal() && roots[1].representsReal() && opposite(roots[0], roots[1])) {
+        const auto &magnitude = roots[0].representsPositive() ? roots[0] : roots[1];
+        if (!magnitude.representsPositive()) return {};
+        json = "[\"plus-minus\",null,";
+        const auto text = radical(magnitude, json);
+        json += ']';
+        return "±" + text;
+    }
+    if (!hasComplexComponent(roots[0]) || !hasComplexComponent(roots[1])) return {};
+    auto a = complexParts(c, roots[0], eo), b = complexParts(c, roots[1], eo);
+    if (!a.real.equals(b.real) || !a.real.isNumber() || !a.real.number().isRational() ||
+        !opposite(a.imaginary, b.imaginary)) return {};
+    auto magnitude = a.imaginary.representsPositive() ? a.imaginary : b.imaginary;
+    if (!magnitude.representsPositive()) return {};
+    const auto denominator = a.real.number().denominator();
+    const bool fraction = !denominator.isOne();
+    if (fraction) {
+        magnitude.multiply(MathStructure(denominator));
+        magnitude = evaluated(magnitude, eo);
+        json = "[\"/\",";
+    }
+    json += "[\"plus-minus\",";
+    const auto center = a.real.number().numerator();
+    if (center.isZero()) json += "null";
+    else write(json, MathStructure(center), po);
+    json += ',';
+    std::string imaginary;
+    if (magnitude.isOne()) {
+        json += "[\"v\",\"i\"]";
+        imaginary = "i";
+    } else if (magnitude.isNumber()) {
+        json += "[\"*\",";
+        imaginary = radical(magnitude, json) + "i";
+        json += ",[\"v\",\"i\"]]";
+    } else {
+        json += "[\"*\",[\"v\",\"i\"],";
+        imaginary = "i" + radical(magnitude, json);
+        json += ']';
+    }
+    json += ']';
+    const auto sum = center.isZero() ? "±" + imaginary : center.print(po) + " ± " + imaginary;
+    if (!fraction) return sum;
+    json += ',';
+    write(json, MathStructure(denominator), po);
+    json += ']';
+    return "(" + sum + ") ∕ " + denominator.print(po);
+}
 
 static QalcValue *restoreSnapshot(const char *snapshot, const QalcRequest &request) {
     auto exact = ValueSnapshot().read(snapshot);
@@ -5634,6 +5898,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string result_note, solve_variable, thermalWarning;
     bool compactRate = false, convertedAngle = false;
     int polynomialZeros = -1;
+    MathStructure authoredEquation, authoredVariable;
+    std::vector<std::string> solveAlternatives;
+    std::string periodParameter;
     double integral_error = -1;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
@@ -5739,10 +6006,51 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         *flags = 0;
         return strdup("Plot");
     }
+    const auto emitSet = [&](const std::string &name, bool complex, const MathStructure &exclusions) {
+        std::string json = "[\"solution-set\",";
+        quote(json, name);
+        json += complex ? ",true" : ",false";
+        const auto guards = visibleDomain(request.conditions);
+        json += guards.empty() ? ",false" : ",true";
+        auto output = name + (complex ? " ∈ ℂ" : " ∈ ℝ");
+        for (size_t i = 0; i < exclusions.size(); ++i) {
+            output += i == 0 ? " ∖ {" : ", ";
+            output += exclusions[i].print(po);
+            json += ',';
+            write(json, exclusions[i], po);
+        }
+        if (exclusions.size()) output += '}';
+        if (!guards.empty()) output += " where defined";
+        if (tree) *tree = strdup((json + ']').c_str());
+        if (evidence) {
+            evidence->kind = "solutions";
+            evidence->coverage = "proved-all";
+        }
+        *flags = 0;
+        if (note && !guards.empty()) *note = strdup(guards.c_str());
+        if (value && !formatOnly) {
+            auto *retained = new QalcValue{exclusions, nullptr, nullptr, request.conditions, name};
+            retained->solutionSet = true;
+            retained->complexSet = complex;
+            *value = retained;
+        }
+        return strdup(output.c_str());
+    };
+    const auto *retainedSet = request.formatted;
+    if (formatOnly && retainedSet->solutionSet) {
+        c->endTemporaryStopMessages(false);
+        request.conditions = retainedSet->conditions;
+        for (auto &condition : request.conditions)
+            if (condition.symbol == retainedSet->solutionVariable && retainedSet->exact.size()) condition.vanished = false;
+        return emitSet(retainedSet->solutionVariable, retainedSet->complexSet, retainedSet->exact);
+    }
+    const bool solveEquality = isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 &&
+        parsed[0].isComparison() && parsed[0].comparisonType() == COMPARISON_EQUALS;
     const bool retainedAlgebra = request.formatted && request.formatted->algebra;
-    if ((!request.formatted || retainedAlgebra) && to.empty() && !factor_field &&
+    if ((!request.formatted || retainedAlgebra) && to.empty() && (!factor_field || solveEquality || polynomialCommand(parsed) == PolynomialForm::zeros) &&
         (form == 0 || (form >= int(PolynomialForm::combined) && form <= int(PolynomialForm::division)))) {
         const auto command = polynomialCommand(parsed);
+        const bool zerosCommand = command == PolynomialForm::zeros;
         const bool gcd = command == PolynomialForm::gcd || command == PolynomialForm::lcm;
         const bool explicitCommand = command != PolynomialForm::automatic && !gcd;
         const bool requested = form >= int(PolynomialForm::combined);
@@ -5766,6 +6074,15 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (retainedAlgebra) {
                 if (auto arg = syntax.retained(*request.formatted)) arguments.push_back(std::move(*arg));
                 else valid = false;
+            } else if (solveEquality) {
+                auto lhs = syntax.read(parsed[0][0]), rhs = syntax.read(parsed[0][1]);
+                const auto name = symbolName(parsed[1]);
+                valid = lhs && rhs && hasIntegerPowers(*lhs) && hasIntegerPowers(*rhs) && !name.empty() &&
+                    (syntax.variables.empty() || (syntax.variables.size() == 1 && syntax.variables.count(name)));
+                if (valid) {
+                    syntax.variables.insert(name);
+                    arguments.push_back({'+', {}, {std::move(*lhs), {'*', {}, {{'n', "-1", {}}, std::move(*rhs)}}}});
+                }
             } else if (command != PolynomialForm::automatic) {
                 const size_t minimum = gcd || (command >= PolynomialForm::quotient && command <= PolynomialForm::divrem) ? 2 : 1;
                 valid = parsed.size() >= minimum && (gcd || parsed.size() == minimum);
@@ -5775,16 +6092,31 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 }
             } else if (auto arg = syntax.read(parsed)) arguments.push_back(std::move(*arg));
             else valid = false;
+            const bool equationZeros = solveEquality || zerosCommand;
+            if (valid && equationZeros && !request.pastedGuards.empty()) {
+                auto guarded = Expression{'r', {}, {arguments.front()}};
+                auto symbols = eo.parse_options;
+                symbols.variables_enabled = false;
+                symbols.units_enabled = false;
+                const auto baseVariables = syntax.variables;
+                for (const auto &condition : request.pastedGuards) {
+                    auto guard = syntax.read(c->parse(condition.expression, symbols));
+                    if (!guard || !hasIntegerPowers(*guard) || syntax.variables != baseVariables) continue;
+                    guarded.children.push_back(std::move(*guard));
+                }
+                syntax.variables = baseVariables;
+                if (guarded.children.size() > 1) arguments.front() = std::move(guarded);
+            }
             if (valid && !retainedAlgebra && symbolic(parsed)) {
                 auto strict = eo.parse_options;
                 strict.limit_implicit_multiplication = true;
                 if (explicitCommand || requested || trySymbolForm) strict.units_enabled = false;
                 if (unknownPolynomialWord(c->parse(from, strict))) valid = false;
             }
-            if (valid && !retainedAlgebra && !requested && !factor && !expand && command == PolynomialForm::automatic &&
+            if (valid && !solveEquality && !retainedAlgebra && !requested && !factor && !expand && command == PolynomialForm::automatic &&
                 linearDegree(arguments.front()) <= 1) valid = false;
-            if (syntax.tooLarge && (requested || explicitCommand || parsed.containsUnknowns()) &&
-                !parsed.containsType(STRUCT_FUNCTION) && !hasUnit(parsed)) {
+            if (syntax.tooLarge && (solveEquality || ((requested || explicitCommand || parsed.containsUnknowns()) &&
+                !parsed.containsType(STRUCT_FUNCTION) && !hasUnit(parsed)))) {
                 c->endTemporaryStopMessages(false);
                 return fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT);
             }
@@ -5794,8 +6126,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                                        : fail("Use polynomials with rational coefficients");
             }
             if (valid && (requested || explicitCommand || !syntax.variables.empty() || retainedAlgebra)) {
-                auto mode = command;
-                if (!gcd && command < PolynomialForm::quotient) {
+                auto mode = solveEquality ? PolynomialForm::zeros : command;
+                if (!solveEquality && !gcd && command < PolynomialForm::quotient) {
                     if (requested) mode = static_cast<PolynomialForm>(form);
                     else if (factor) mode = PolynomialForm::factored;
                     else if (expand) mode = PolynomialForm::expanded;
@@ -5827,7 +6159,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 }
                 if (!answer->error.empty()) {
                     c->endTemporaryStopMessages(false);
-                    const auto status = answer->error == "Division by zero" ? QALC_STATUS_UNDEFINED :
+                    const auto status = (answer->error == "Division by zero" || answer->error == "Undefined") ? QALC_STATUS_UNDEFINED :
                         answer->error == "Polynomial exceeds the exact algebra size limit" ? QALC_STATUS_SIZE_LIMIT : QALC_STATUS_ERROR;
                     return fail(answer->error, status);
                 }
@@ -5887,24 +6219,61 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     return strdup(output.c_str());
                 };
                 if (!answer->rootVariable.empty()) {
-                    if (answer->value == "0" || answer->realZeros == 0) {
-                        if (evidence) evidence->coverage = answer->value == "0"
-                            ? (answer->conditions.empty() ? "proved-all" : "conditional") : "proved-empty";
-                        return emit(answer->value == "0" ? "Every point in the domain is a zero" : "No real zeros", false);
+                    if (zerosCommand) {
+                        auto symbols = eo.parse_options;
+                        symbols.variables_enabled = false;
+                        symbols.units_enabled = false;
+                        authoredEquation = parsed[0];
+                        authoredVariable = c->parse(answer->rootVariable, symbols);
+                        if (auto *native = c->getActiveVariable(answer->rootVariable); native && !native->isKnown() &&
+                            authoredEquation.contains(MathStructure(native))) authoredVariable = MathStructure(native);
+                        authoredEquation.transform(STRUCT_COMPARISON, MathStructure(0));
+                        authoredEquation.setComparisonType(COMPARISON_EQUALS);
+                    } else {
+                        authoredEquation = parsed[0];
+                        authoredVariable = parsed[1];
                     }
-                    polynomialZeros = answer->realZeros;
+                    request.conditions = answer->conditions;
+                    if (!request.pastedGuards.empty()) {
+                        RetainedDomain domain(c, request, eo);
+                        domain.read(MathStructure(0), request.conditions);
+                        if (domain.violated || domain.tooLarge || domain.invalidPaste) {
+                            c->endTemporaryStopMessages(false);
+                            return domain.violated ? fail("Undefined", QALC_STATUS_UNDEFINED) :
+                                domain.tooLarge ? fail("Too many conditions", QALC_STATUS_SIZE_LIMIT) : fail("Invalid condition");
+                        }
+                    }
+                    if (answer->value == "0") {
+                        MathStructure exclusions;
+                        exclusions.clearVector();
+                        auto symbols = eo.parse_options;
+                        symbols.variables_enabled = false;
+                        symbols.units_enabled = false;
+                        for (auto &condition : request.conditions) {
+                            if (condition.symbol != answer->rootVariable) continue;
+                            exclusions.addChild(evaluated(c->parse(condition.excluded, symbols), eo));
+                            condition.vanished = false;
+                        }
+                        c->endTemporaryStopMessages(false);
+                        return emitSet(answer->rootVariable, complex_roots, exclusions);
+                    }
+                    polynomialZeros = complex_roots ? answer->distinctZeros : answer->realZeros;
+                    if (polynomialZeros == 0) {
+                        if (evidence) evidence->complexRetry = !complex_roots && answer->distinctZeros > 0 && answer->distinctZeros <= 2;
+                        c->endTemporaryStopMessages(false);
+                        return fail(complex_roots ? "No complex solutions" : "No real solutions", QALC_STATUS_OK, "proved-empty");
+                    }
                     eo.parse_options.units_enabled = false;
                     eo.parse_options.variables_enabled = false;
                     from = input = "solve((" + answer->value + ")=0," + answer->rootVariable + ")";
                     parsed = c->parse(from, eo.parse_options);
                     result_note = answer->note;
-                    request.conditions = answer->conditions;
                 } else if (accept && !answer->display.empty()) return emit(answer->display, true);
             }
             if (trySymbolForm) parsed = original;
         }
     }
-    RetainedDomain domain(c, request, eo, simplify);
+    RetainedDomain domain(c, request, eo, simplify, solveEquality);
     if (request.formatted) request.conditions = request.formatted->conditions;
     else if (polynomialZeros < 0) domain.read(parsed, request.conditions);
     if (domain.violated || domain.tooLarge || domain.invalidPaste) {
@@ -5975,6 +6344,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     } else if (formatOnly) {
         result = request.formatted->exact;
         solve_variable = request.formatted->solutionVariable;
+        solveAlternatives = request.formatted->solveAlternatives;
+        periodParameter = request.formatted->periodParameter;
+        if (evidence && !solve_variable.empty()) {
+            evidence->kind = "solutions";
+            evidence->coverage = request.formatted->solutionCoverage;
+            evidence->estimate = evidence->coverage && std::strcmp(evidence->coverage, "searched") == 0;
+        }
         boolean = request.formatted->boolean;
         integerForm = request.formatted->integerForm;
         normalTail = request.formatted->normalTail;
@@ -6266,14 +6642,71 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         && parsed[0].comparisonType() == COMPARISON_EQUALS) {
         const auto &variable = parsed[1];
         solve_variable = variable.isSymbolic() ? variable.symbol() : variable.print(po);
-        c->beginTemporaryStopMessages();
-        const auto comparison = evaluated(parsed[0], eo);
-        c->endTemporaryStopMessages(false);
+        const auto &original = authoredEquation.isComparison() ? authoredEquation : parsed[0];
+        const auto &originalVariable = authoredEquation.isComparison() ? authoredVariable : variable;
         if (evidence) evidence->kind = "solutions";
-        if (comparison.isOne()) {
-            const bool proved = evidence && parsed[0][0].isRationalPolynomial() && parsed[0][1].isRationalPolynomial();
-            return fail("Every " + solve_variable + " is a solution", proved ? QALC_STATUS_OK : QALC_STATUS_ERROR,
-                        proved ? "proved-all" : nullptr);
+        auto exactSolve = eo;
+        exactSolve.approximation = APPROXIMATION_EXACT;
+        exactSolve.test_comparisons = -1;
+        c->beginTemporaryStopMessages();
+        const auto difference = equationDifference(original, exactSolve);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        bool affineRoot = false;
+        auto expanded = exactSolve;
+        expanded.expand = 1;
+        const auto rationalPolynomial = [&](const MathStructure &operand) {
+            const auto value = evaluated(operand, expanded);
+            return !value.isApproximate() && (value.isZero() ||
+                (!value.containsType(STRUCT_FUNCTION) && value.isRationalPolynomial()));
+        };
+        if (polynomialZeros < 0 && request.conditions.empty() && !difference.isApproximate() &&
+            difference.isRationalPolynomial() && difference.degree(originalVariable).equals(1) &&
+            rationalPolynomial(original[0]) && rationalPolynomial(original[1])) {
+            MathStructure slope, offset;
+            difference.coefficient(originalVariable, Number(1), slope);
+            difference.coefficient(originalVariable, Number(0), offset);
+            if (slope.representsNegative() || (slope.isMultiplication() && slope[0].isNumber() &&
+                slope[0].number().isNegative())) {
+                slope.negate();
+                offset.negate();
+                slope = evaluated(slope, exactSolve);
+                offset = evaluated(offset, exactSolve);
+            }
+            // Coefficient extraction proves both branches without asking the
+            // engine to simplify a second expression with a symbolic fraction.
+            const bool conditional = !slope.isNumber() && !slope.representsNonZero();
+            auto root = offset;
+            root.negate();
+            root = evaluated(root, exactSolve);
+            if (!slope.isOne() && !root.isZero()) root.transform(STRUCT_DIVISION, slope);
+            result = root;
+            affineRoot = true;
+            if (conditional) {
+                const auto coefficient = domainExpression(slope);
+                auto lhs = original[0], rhs = original[1];
+                lhs.replace(originalVariable, MathStructure(0));
+                rhs.replace(originalVariable, MathStructure(0));
+                lhs = evaluated(lhs, exactSolve);
+                rhs = evaluated(rhs, exactSolve);
+                const auto field = complex_roots ? "ℂ" : "ℝ";
+                auto shownSlope = slope;
+                shownSlope.format(po);
+                const auto leading = shownSlope.print(po);
+                const auto whenZero = leading + " = 0";
+                if (lhs.equals(rhs)) {
+                    solveAlternatives = {"all " + solve_variable + " ∈ " + field + " if " + whenZero};
+                } else {
+                    const auto when = whenZero + " and " + lhs.print(po);
+                    solveAlternatives = {
+                        "all " + solve_variable + " ∈ " + field + " if " + when + " = " + rhs.print(po),
+                        "no solutions if " + when + " ≠ " + rhs.print(po)
+                    };
+                }
+                const auto symbol = symbolName(slope);
+                request.conditions.push_back({coefficient, leading + " ≠ 0", symbol, symbol.empty() ? "" : "0"});
+            }
+            if (evidence) evidence->coverage = conditional ? "conditional" : "complete";
         }
         for (size_t side = 0; side < 2; ++side) {
             const auto &term = parsed[0][side];
@@ -6282,6 +6715,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (isCall(term, FUNCTION_ID_FLOOR)) return fail("Every integer " + solve_variable + " is a solution");
         }
         if (const auto *call = roundingCall(parsed[0], variable)) {
+            if (complex_roots) return fail("Rounding equations need a real variable", QALC_STATUS_UNSUPPORTED);
             Number lower, upper;
             bool closedLower, closedUpper;
             c->beginTemporaryStopMessages();
@@ -6290,7 +6724,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (c->aborted()) return nullptr;
             if (reason) {
                 if (std::strcmp(reason, "No real solution") == 0)
-                    return fail(reason, QALC_STATUS_OK, "proved-empty");
+                    return fail(complex_roots ? "No complex solutions" : "No real solutions", QALC_STATUS_OK, "proved-empty");
                 return fail(reason);
             }
 
@@ -6334,17 +6768,23 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 json += closedUpper ? ",true]" : ",false]";
                 *tree = strdup(json.c_str());
             }
+            if (evidence) evidence->coverage = "complete";
             *flags = lower.isInteger() && upper.isInteger() ? 0 : 128;
             return strdup(interval.c_str());
         }
-        if (!complex_roots && (isCall(parsed[0][0], FUNCTION_ID_SIN) || isCall(parsed[0][0], FUNCTION_ID_COS))) {
-            const auto right = evaluated(parsed[0][1], eo);
-            if (right.isNumber() && (right.number().isGreaterThan(1) || right.number().isLessThan(-1))) {
-                const auto &call = parsed[0][0];
-                if (!evidence) return fail("Complex roots for " + solve_variable);
-                if (call.size() == 1 && (call[0].equals(variable) || call[0].representsReal()))
-                    return fail("Complex roots for " + solve_variable, QALC_STATUS_OK, "proved-empty");
+        c->beginTemporaryStopMessages();
+        bool needsComplex = false;
+        const auto periodic = request.conditions.empty()
+            ? periodicSolutions(c, original, originalVariable, exactSolve, needsComplex, periodParameter) : std::nullopt;
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (periodic) {
+            if (needsComplex && !complex_roots) {
+                if (evidence) evidence->complexRetry = true;
+                return fail("No real solutions", QALC_STATUS_OK, "proved-empty");
             }
+            result = *periodic;
+            if (evidence) evidence->coverage = "complete";
         }
         for (size_t side = 0; side < 2; ++side) {
             const auto &term = parsed[0][side];
@@ -6352,77 +6792,81 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             const auto m = evaluated(term[1], eo), r = evaluated(parsed[0][1 - side], eo);
             if (!m.isNumber() || !r.isNumber() || !m.number().isPositive() || !r.number().isReal()) continue;
             if (r.number().isNegative() || !r.number().isLessThan(m.number()))
-                return fail("No real solution", QALC_STATUS_OK, "proved-empty");
+                return fail(complex_roots ? "No complex solutions" : "No real solutions", QALC_STATUS_OK, "proved-empty");
             return fail("Solutions repeat modulo " + m.print(po));
         }
-        const bool domain_condition = isCall(result, FUNCTION_ID_SOLVE) && result.size() &&
-            result[0].isComparison() && result[0].comparisonType() == COMPARISON_NOT_EQUALS;
-        bool numeric = false;
-        if (result.containsUnknowns() && (isCall(result, FUNCTION_ID_SOLVE) || result.isComparison())) {
-            c->beginTemporaryStopMessages();
-            bool identity = false;
-            result = numericRoots(c, parsed[0], variable, identity, eo);
-            c->endTemporaryStopMessages(false);
-            if (c->aborted()) return nullptr;
-            if (identity) {
-                auto defined = eo;
-                defined.assume_denominators_nonzero = true;
-                c->beginTemporaryStopMessages();
-                const auto proof = evaluated(parsed[0], defined);
-                c->endTemporaryStopMessages(false);
-                if (domain_condition || proof.isOne()) return fail("Every " + solve_variable + " where the equation is defined is a solution");
-                return fail("Equation holds at every sampled point in −20…20", QALC_STATUS_SEARCH_MISS, "searched");
-            }
-            if (!result.size()) {
-                // A sampled search can miss roots. A constant false equation is separately decidable.
-                if (comparison.isZero() && !parsed[0].contains(variable))
-                    return fail("No real solution", QALC_STATUS_OK, "proved-empty");
-                return fail(comparison.isZero() ? "No real solution" : "Couldn't find a real root",
-                            QALC_STATUS_SEARCH_MISS, "searched");
-            }
-            if (evidence && polynomialZeros < 0) {
-                evidence->coverage = "searched";
-                evidence->estimate = true;
-            }
-            numeric = true;
-        } else if (isCall(result, FUNCTION_ID_SOLVE) || result.isUndefined()) {
-            return fail("No real solution");
-        }
         std::vector<MathStructure> roots;
-        bool has_complex = false;
+        bool unverifiedReality = false;
         auto append = [&](const MathStructure &root) {
-            MathStructure classified(root), shown(root);
-            std::function<void(MathStructure &)> removeParameter = [&](MathStructure &term) {
-                if ((term.isVariable() && term.variable()->referenceName() == "n") || (term.isSymbolic() && term.symbol() == "n")) {
-                    term.set(0);
-                } else for (size_t i = 0; i < term.size(); ++i) removeParameter(term[i]);
-            };
-            removeParameter(classified);
-            c->beginTemporaryStopMessages();
-            auto classify = eo;
-            classify.approximation = APPROXIMATION_APPROXIMATE;
-            classified.eval(classify);
-            c->endTemporaryStopMessages(false);
-            const bool complex = root.representsComplex() || classified.representsComplex() ||
-                (classified.isNumber() && classified.number().hasImaginaryPart());
-            if (shown.replace(MathStructure(c->getRadUnit()), MathStructure(1))) shown.eval(eo);
-            has_complex |= complex;
-            if (complex_roots || !complex) roots.push_back(shown);
+            if (c->aborted() || root.isApproximate() || root.isUndefined() ||
+                isCall(root, FUNCTION_ID_SOLVE) || root.contains(variable)) return;
+            MathStructure shown(root);
+            if (shown.replace(MathStructure(c->getRadUnit()), MathStructure(1))) shown.eval(exactSolve);
+            if (!affineRoot && !periodic && (!domain.acceptsRoot(originalVariable, shown, request.conditions) ||
+                !verifyRoot(c, original, originalVariable, shown, exactSolve))) return;
+            if (!complex_roots && !affineRoot && !periodic && !shown.representsReal()) {
+                const auto parts = complexParts(c, shown, exactSolve);
+                if (!parts.imaginary.isZero() || parts.imaginary.isApproximate()) {
+                    unverifiedReality |= polynomialZeros < 0;
+                    return;
+                }
+            }
+            if (std::none_of(roots.begin(), roots.end(), [&](const auto &other) { return other.equals(shown); }))
+                roots.push_back(shown);
         };
+        c->beginTemporaryStopMessages();
         if (result.isVector()) {
             for (size_t i = 0; i < result.size(); ++i) append(result[i]);
-        } else append(result);
-        if (polynomialZeros >= 0 && roots.size() != static_cast<size_t>(polynomialZeros))
-            return fail("Couldn’t find all " + std::to_string(polynomialZeros) + " real zeros");
+        } else if (!result.isComparison() && (original.contains(originalVariable) || affineRoot)) append(result);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+
+        bool numeric = false;
         if (roots.empty()) {
-            const bool proved = polynomialZeros == 0 || (evidence && !complex_roots && has_complex &&
-                quadraticWithoutRealRoots(parsed[0], variable, eo));
-            if (evidence && has_complex && !proved)
-                return fail("Couldn’t verify whether there are real solutions", QALC_STATUS_UNSUPPORTED);
-            return fail(has_complex ? "Complex roots for " + solve_variable : "No real solution",
-                        proved ? QALC_STATUS_OK : QALC_STATUS_ERROR, proved ? "proved-empty" : nullptr);
+            if (complex_roots || unverifiedReality || hasComplexComponent(original[0]) || hasComplexComponent(original[1]))
+                return fail("Couldn’t verify the solutions", QALC_STATUS_UNSUPPORTED);
+            // A midpoint residual cannot test an equation with an authored
+            // interval. Check syntax and bindings before numerical evaluation.
+            auto pointEquation = original;
+            if (!request.bindings.empty()) expandGuardBindings(pointEquation, c, request);
+            if (authoredUncertainty(pointEquation) || from.find("±") != std::string::npos ||
+                from.find("+/-") != std::string::npos)
+                return fail("Numeric solve needs point values", QALC_STATUS_UNSUPPORTED);
+            c->beginTemporaryStopMessages();
+            bool sampled = false;
+            const auto candidates = numericRoots(c, original, originalVariable, exactSolve, sampled,
+                                                 polynomialZeros >= 0 ? 8 : 10);
+            for (size_t i = 0; i < candidates.size() && !c->aborted(); ++i) {
+                const auto &candidate = candidates[i];
+                // The approximate display value suppresses integer predicates.
+                // Check the exact dyadic point for authored poles and guards.
+                Number point;
+                mpq_set_d(point.internalRational(), candidate.number().floatValue());
+                auto equation = original;
+                equation.replace(originalVariable, MathStructure(point));
+                if (!equationDefined(c, equation, exactSolve) ||
+                    !domain.acceptsRoot(originalVariable, MathStructure(point), request.conditions)) continue;
+                numeric = true;
+                roots.push_back(candidate);
+            }
+            c->endTemporaryStopMessages(false);
+            if (c->aborted()) return nullptr;
+            if (roots.empty()) {
+                if (!sampled) return fail("Couldn’t evaluate this equation in the search range", QALC_STATUS_UNSUPPORTED);
+                return fail("No root found in −20…20", QALC_STATUS_SEARCH_MISS, "searched");
+            }
         }
-        if (polynomialZeros >= 0) {
+        if (evidence) {
+            if (numeric) {
+                evidence->coverage = "searched";
+                evidence->estimate = true;
+            } else if (polynomialZeros >= 0 && roots.size() == static_cast<size_t>(polynomialZeros)) {
+                evidence->coverage = "complete";
+            } else if (!evidence->coverage) {
+                evidence->coverage = "partial";
+            }
+        }
+        if (polynomialZeros >= 0 && !complex_roots) {
             auto numericOptions = eo;
             numericOptions.approximation = APPROXIMATION_APPROXIMATE;
             std::stable_sort(roots.begin(), roots.end(), [&](const MathStructure &a, const MathStructure &b) {
@@ -6435,7 +6879,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         result.clearVector();
         for (const auto &root : roots) result.addChild(root);
-        if (numeric && polynomialZeros < 0) result_note = std::to_string(roots.size()) + (roots.size() == 1 ? " real root in −" : " real roots in −")
+        if (numeric) result_note = std::to_string(roots.size()) + (roots.size() == 1 ? " candidate in −" : " candidates in −")
             + std::to_string(rootRange) + "…" + std::to_string(rootRange);
         c->clearMessages();
     }
@@ -6700,7 +7144,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     strict.limit_implicit_multiplication = true;
     MathStructure whole_words;
     // Preserve the offending word even when libqalculate splits it into fictitious symbols.
-    if (!formatOnly && (hasUnit(parsed) || symbolic(result))) {
+    if (!formatOnly && periodParameter.empty() && (hasUnit(parsed) || symbolic(result))) {
         c->parse(&whole_words, from, strict);
         if (const MathStructure *word = splitUnitWord(c, whole_words, parsed, eo.parse_options)) {
             unit_error = "Unknown name \"" + word->symbol() + "\"";
@@ -7019,8 +7463,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool approx = false;
     po.is_approximate = &approx;
     const int precision = c->getPrecision();
-    const bool precise_display = result.isApproximate() &&
-        (integral_error >= 0 || (!result_note.empty() && !solve_variable.empty()));
+    const bool searched = evidence && evidence->coverage && std::strcmp(evidence->coverage, "searched") == 0;
+    const bool precise_display = result.isApproximate() && (integral_error >= 0 || searched);
     if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
     if (exactSymbolicCalls) displayAngles(c, display);
@@ -7151,15 +7595,36 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (!solve_variable.empty()) {
             json = "[\"solutions\",";
             quote(json, solve_variable);
-            json += result.isApproximate() ? ",true" : ",false";
-            answer = solve_variable + (result.isApproximate() ? " ≈ " : " = ");
+            std::string items, rootsJSON;
+            bool rounded = result.isApproximate();
             for (size_t i = 0; i < result.size(); ++i) {
                 MathStructure root(result[i]);
-                root.format(po);
-                if (i) answer += ", ";
-                answer += root.print(po);
-                json += ',';
-                write(json, root, po);
+                auto options = po;
+                bool rootRounded = false;
+                options.is_approximate = &rootRounded;
+                root.format(options);
+                if (i) items += ", ";
+                auto text = root.print(options);
+                text.erase(std::remove(text.begin(), text.end(), '\''), text.end());
+                items += text;
+                rounded |= rootRounded;
+                rootsJSON += ',';
+                write(rootsJSON, root, options);
+                rounded |= rootRounded;
+            }
+            json += rounded ? ",true" : ",false";
+            json += rootsJSON;
+            answer = solve_variable + (rounded ? " ≈ " : " = ") + items;
+            if (rounded) result_flags |= 1;
+            if (form == 0 && !rounded) {
+                std::string compact;
+                c->beginTemporaryStopMessages();
+                const auto shown = compactRoots(c, exact, eo, po, compact);
+                c->endTemporaryStopMessages(false);
+                if (!shown.empty()) {
+                    json += ",[\"compact\"," + compact + ']';
+                    answer = solve_variable + " = " + shown;
+                }
             }
             json += ']';
         } else if (integerForm != IntegerForm::none && integerForm != IntegerForm::boolean) {
@@ -7198,15 +7663,25 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->beginTemporaryStopMessages();
         domain.visibility(display, request.conditions);
         c->endTemporaryStopMessages(false);
+        if (!solveAlternatives.empty())
+            for (auto &condition : request.conditions) condition.vanished = true;
         if (result_note.empty()) result_note = visibleDomain(request.conditions);
     }
+    if (!periodParameter.empty()) result_note = periodParameter + " ∈ ℤ";
+    else if (evidence && solve_variable.size() && evidence->coverage && std::strcmp(evidence->coverage, "partial") == 0)
+        result_note = "Other solutions may exist";
     if (note && !result_note.empty()) *note = strdup(result_note.c_str());
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
-    if (value && !formatOnly && error.empty() && !answer.empty())
-        *value = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean,
-                              false, integerForm, std::move(bezoutOperands), normalTail};
+    if (value && !formatOnly && error.empty() && !answer.empty()) {
+        auto *retained = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean,
+                                       false, integerForm, std::move(bezoutOperands), normalTail, solveAlternatives, periodParameter};
+        if (evidence && !solve_variable.empty()) retained->solutionCoverage = evidence->coverage;
+        *value = retained;
+    }
     if (evidence) {
+        evidence->solveAlternatives = solveAlternatives;
+        evidence->periodParameter = periodParameter;
         if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
@@ -7464,6 +7939,19 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     else json += "null";
     if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)
         json += ",\"searchLower\":\"" + std::to_string(-rootRange) + "\",\"searchUpper\":\"" + std::to_string(rootRange) + "\"";
+    if (!evidence.periodParameter.empty()) {
+        json += ",\"periodParameter\":";
+        quote(json, evidence.periodParameter);
+    }
+    if (evidence.complexRetry) json += ",\"complexRetry\":true";
+    if (!evidence.solveAlternatives.empty()) {
+        json += ",\"solveAlternatives\":[";
+        for (size_t i = 0; i < evidence.solveAlternatives.size(); ++i) {
+            if (i) json += ',';
+            quote(json, evidence.solveAlternatives[i]);
+        }
+        json += ']';
+    }
     json += ",\"conditions\":" + conditionsJSON(request->conditions);
     json += ",\"decimalDigits\":" + std::to_string(digits);
     json += evidence.measurementDecimal ? ",\"measurementDecimal\":true" : ",\"measurementDecimal\":false";

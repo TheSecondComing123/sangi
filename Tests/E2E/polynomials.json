@@ -67,8 +67,10 @@
   {"wait":"idle"},
   {"setting":{"textSize":200}},
   {"paste":"zeros((x^2-1)/(x-1))"},
-  {"expect":{"answer":"x = −1","note":"x ≠ 1"}},
+  {"expect":{"answer":"x = −1","note":"x ≠ 1","form":"Exact","forms":["Exact","Decimal","LaTeX"]}},
   {"snap":{"name":"zeros-200","expect":{"textSize":200,"slotBelow":true,"minBarHeight":174}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x = -1  (x ≠ 1)"}},
   {"key":"cmd-a"},
   {"type":"quot"},
   {"expect":{"suggestion":"quotient(f, g)","example":"x + 1"}}

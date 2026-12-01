@@ -1,3 +1,4 @@
+import CQalc
 import Foundation
 
 /// The line under the input when something needs saying.
@@ -21,6 +22,33 @@ enum Status: Equatable {
 
     var isWorking: Bool { kind == "working" }
 
+    static let complexAction = "Show complex solutions"
+
+    static func solveOutcome(_ answer: Answer) -> StatusInfo? {
+        guard answer.native?.kind == .solutions, let message = answer.message else { return nil }
+        if answer.nativeStatus == QALC_STATUS_SEARCH_MISS {
+            return StatusInfo(code: "search-miss", message: message)
+        }
+        if answer.native?.coverage == .provedEmpty {
+            return StatusInfo(code: "proved-empty", message: message,
+                              action: answer.native?.complexRetry == true ? complexAction : nil)
+        }
+        return nil
+    }
+
+    static func complexFix(in input: String) -> InputDiagnostic {
+        var body = Reading.trimmed(input[...])
+        if body.last == "?" { body = Reading.trimmed(body.dropLast()) }
+        if let filler = body.prefixMatch(of: Words.leadingFiller) {
+            body = Reading.trimmed(body[filler.range.upperBound...])
+        }
+        let cut = Reading.solveAwareConversions(in: input, body: body).first
+        let equation = Reading.trimmed(body[..<(cut?.lowerBound ?? body.endIndex)])
+        let edit = equation.firstMatch(of: Words.equationField)?.range ?? equation.endIndex..<equation.endIndex
+        return .issue("No real solutions", in: input, replacing: edit, with: " over ℂ",
+                      label: complexAction, example: "", error: false)
+    }
+
     private static let argumentRequirements = [
         "binomial": ("binomial", "two numbers"), "choose": ("binomial", "two numbers"),
         "ncr": ("binomial", "two numbers"), "comb": ("binomial", "two numbers"),
@@ -37,7 +65,6 @@ enum Status: Equatable {
             return .warning(AttributedString("\(operand) isn’t prime"))
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
-        if message.hasPrefix("Complex roots for ") { return .error(AttributedString("No real solution")) }
         if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition ") || message.hasPrefix("Prime factors: "))) ||
             message == "No supported rewrite found" || message == "Symbolic trig calculus in degrees isn't supported yet" {
             return .info(AttributedString(message))

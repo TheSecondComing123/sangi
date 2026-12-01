@@ -147,6 +147,8 @@ class Algebra {
             } else addGuard(print(r.num()));
         }
     }
+    bool guardZeroPowers = false;
+
     Rational read(const Expression &e) {
         Rational out(context);
         switch (e.operation) {
@@ -178,7 +180,10 @@ class Algebra {
                 fmpz_clear(integer);
                 if (!fits || power < -degreeLimit || power > degreeLimit) tooLarge();
                 if (power < 0) requireNonzero(base);
-                if (power == 0 && zero(base)) throw std::runtime_error("Undefined");
+                if (power == 0) {
+                    if (zero(base)) throw std::runtime_error("Undefined");
+                    if (guardZeroPowers) requireNonzero(base);
+                }
                 const auto count = static_cast<ulong>(std::abs(power));
                 if (degree(base.num()) * count > degreeLimit || degree(base.den()) * count > degreeLimit ||
                     std::abs(fmpz_mpoly_max_bits(base.num())) * count > 4096 ||
@@ -357,6 +362,7 @@ class Algebra {
         fmpz_poly_init(rootPolynomial);
         fmpq_poly_get_numerator(rootPolynomial, remaining.value);
         result.realZeros = fmpz_poly_num_real_roots(rootPolynomial);
+        result.distinctZeros = fmpz_poly_degree(rootPolynomial);
         fmpz_poly_clear(rootPolynomial);
         result.value = print(remaining);
     }
@@ -439,6 +445,7 @@ public:
     }
 
     Result run(const std::vector<Expression> &arguments, Form form, Form preferred) {
+        guardZeroPowers = form == Form::zeros;
         std::vector<Rational> args;
         for (const auto &e : arguments) args.push_back(read(e));
         const auto &r = args[0];

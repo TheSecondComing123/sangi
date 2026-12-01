@@ -1,0 +1,524 @@
+[
+  {
+    "id": "solve-pair",
+    "source": "solve(x^2=4,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = ±2",
+      "copy": "x = -2, 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-two",
+    "source": "solve(x^2-5x+6=0)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = 2, 3",
+      "copy": "x = 2, 3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-real-empty",
+    "source": "solve(x^2+x+1=0,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "proved-empty",
+        "code": "proved-empty",
+        "message": "No real solutions",
+        "action": "Show complex solutions"
+      }
+    }
+  },
+  {
+    "id": "solve-complex",
+    "source": "solve(x^2+x+1=0,x) over C",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = (−1 ± i√3) ∕ 2",
+      "copy": "x = sqrt(-3)/2 - 1/2, -sqrt(-3)/2 - 1/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-t",
+    "source": "solve 2t+3=7 for t",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "t = 2",
+      "copy": "t = 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-affine",
+    "source": "solve(y=2x+3,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "x = (y − 3) ∕ 2",
+      "copy": "x = (y - 3)/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-affine-parameter",
+    "source": "solve y=m*x+b for x",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "x = (y − b) ∕ m",
+      "copy": "x = (y - b)/m  (m ≠ 0)\nall x ∈ ℝ if m = 0 and y = b\nno solutions if m = 0 and y ≠ b",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "m ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "m",
+            "value": "0"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "m ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "m",
+            "value": "0"
+          }
+        }
+      ],
+      "slot": "m ≠ 0",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "conditional",
+        "code": null,
+        "message": null,
+        "action": null,
+        "branches": [
+          {
+            "text": "x = (y − b) ∕ m",
+            "conditions": [
+              {
+                "text": "m ≠ 0",
+                "vanished": true,
+                "predicate": {
+                  "kind": "notEqual",
+                  "symbol": "m",
+                  "value": "0"
+                }
+              }
+            ]
+          },
+          {
+            "text": "all x ∈ ℝ if m = 0 and y = b",
+            "conditions": []
+          },
+          {
+            "text": "no solutions if m = 0 and y ≠ b",
+            "conditions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "solve-trailing-target",
+    "source": "x+y=3 for y",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "y = 3 − x",
+      "copy": "y = 3 - x",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "roots",
+    "source": "roots(x^2-1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = ±1",
+      "copy": "x = -1, 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "zeros-preserve-hole",
+    "source": "zeros((x^2-1)/(x-1))",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "x = −1",
+      "copy": "x = -1  (x ≠ 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "slot": "x ≠ 1",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-all-with-hole",
+    "source": "solve(x/x=1,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "x ∈ ℝ ∖ {0}",
+      "copy": "x ∈ ℝ ∖ {0}",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "proved-all",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-excluded-root",
+    "source": "solve((x^2-1)/(x-1)=2,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": null,
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "proved-empty",
+        "code": "proved-empty",
+        "message": "No real solutions",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "solve-search-miss",
+    "source": "solve(cos(x)=x-100,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "searched",
+        "code": "search-miss",
+        "message": "No root found in −20…20",
+        "action": null,
+        "range": [
+          "-20",
+          "20"
+        ]
+      }
+    }
+  },
+  {
+    "id": "solve-numeric",
+    "source": "solve(cos(x)=x,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "intent": "solve",
+      "kind": "solutions",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "decimal",
+        "latex"
+      ],
+      "answer": "x ≈ 0.7390851332",
+      "copy": "x ≈ 0.7390851332  (searched −20…20)",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "1 candidate in −20…20",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "searched",
+        "code": null,
+        "message": null,
+        "action": null,
+        "range": [
+          "-20",
+          "20"
+        ]
+      }
+    }
+  }
+]

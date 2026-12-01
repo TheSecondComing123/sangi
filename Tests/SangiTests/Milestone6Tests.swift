@@ -337,7 +337,7 @@ func decimalPlacesKeepNonzeroValues(_ source: String, _ places: Int, _ expected:
     await model.waitForEvaluation()
     model.math.decimalPlaces = 4
     await model.waitForEvaluation()
-    #expect(model.shownForm == .decimal && model.answer == "x ≈ 0.7391" && model.note == "1 real root in −20…20")
+    #expect(model.shownForm == .decimal && model.answer == "x ≈ 0.7391" && model.note == "1 candidate in −20…20")
 
     model.input = "∫ 0..1 e^(-x^2)"
     await model.waitForEvaluation()

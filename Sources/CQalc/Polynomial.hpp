@@ -27,7 +27,7 @@ struct Result {
     std::vector<Condition> conditions;
     unsigned forms = 0;
     unsigned equivalentForms = 0, deferredForms = 0;
-    int realZeros = -1;
+    int realZeros = -1, distinctZeros = -1;
     Form form = Form::automatic;
 };
 

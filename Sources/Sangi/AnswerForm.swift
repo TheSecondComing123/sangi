@@ -105,8 +105,14 @@ extension MathNode {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return lower.latex + (closedLower ? " \\le " : " < ") + name
                 + (closedUpper ? " \\le " : " < ") + upper.latex
-        case .solutions(let name, let approximate, let roots):
+        case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " \\approx " : " = ") + roots.map(\.latex).joined(separator: ", ")
+        case .plusMinus(let center, let magnitude):
+            return (center.map { $0.latex + " " } ?? "") + #"\pm "# + magnitude.latex
+        case .solutionSet(let name, let complex, let exclusions, let restricted):
+            let domain = complex ? #" \in \mathbb{C}"# : #" \in \mathbb{R}"#
+            let holes = exclusions.isEmpty ? "" : #" \setminus \{"# + exclusions.map(\.latex).joined(separator: ", ") + #"\}"#
+            return name + domain + holes + (restricted ? #" \text{ where defined}"# : "")
         case .plot: return ""
         case .parens(let x): return "\\left(\(x.latex)\\right)"
         }
@@ -216,8 +222,14 @@ extension MathNode {
             let left = closedLower ? " less than or equal to " : " less than "
             let right = closedUpper ? " less than or equal to " : " less than "
             return lower.spoken + left + name + right + upper.spoken
-        case .solutions(let name, let approximate, let roots):
+        case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " approximately " : " equals ") + roots.map(\.spokenListEntry).joined(separator: " or ")
+        case .plusMinus(let center, let magnitude):
+            return (center.map { $0.spoken + " " } ?? "") + "plus or minus " + magnitude.spoken
+        case .solutionSet(let name, let complex, let exclusions, let restricted):
+            let domain = complex ? "all complex numbers" : "all real numbers"
+            let holes = exclusions.isEmpty ? "" : " except " + exclusions.map(\.spoken).joined(separator: ", ")
+            return name + " is in " + domain + holes + (restricted ? ", where the equation is defined" : "")
         case .plot(let curves): return "Plot of " + curves.map(\.label).joined(separator: ", ")
         }
     }
@@ -503,10 +515,15 @@ extension MathNode {
             guard !style.isCode, let low = lower.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), let high = upper.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
             let included = style == .unicode ? " ≤ " : " <= "
             return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
-        case .solutions(let name, let approximate, let roots) where !style.isCode:
+        case .solutions(let name, let approximate, let roots, _) where !style.isCode:
             return list(roots).map { name + (approximate ? " ≈ " : " = ") + $0.joined(separator: ", ") }
+        case .solutionSet(let name, let complex, let exclusions, _):
+            guard !style.isCode, let values = list(exclusions) else { return nil }
+            let domain = complex ? " ∈ ℂ" : " ∈ ℝ"
+            return name + domain + (values.isEmpty ? "" : " ∖ {" + values.joined(separator: ", ") + "}")
+        case .plusMinus: return nil
         case .solutions where style.isCode: return nil
-        case .vector(let items), .solutions(_, _, let items):
+        case .vector(let items), .solutions(_, _, let items, _):
             if items.isEmpty, style.floatingPoint { return nil }
             guard let parts = list(items) else { return nil }
             if style == .code(.cpp) { return "std::vector{" + parts.joined(separator: ", ") + "}" }

@@ -55,15 +55,16 @@ private let alan = "x/(x^2+5x+6)-2/(x^2+4x+4)"
     ("remainder(x^2+1,x-1)", "2"),
     ("divrem(x^2+1,x-1)", "[(x + 1)  2]"),
     ("partial fractions (x^5+1)/(x^2+1)^2", "x + (x + 1) ∕ (x² + 1)² − (2x) ∕ (x² + 1)"),
-    ("zeros(x^2+1)", "No real zeros"),
-    ("zeros(x^2-6)", "x = −√(6), √(6)"),
-    ("zeros((x-1)^2/(x-1))", "No real zeros"),
+    ("zeros(x^2+1)", "No real solutions"),
+    ("zeros(x^2-6)", "x = ±√6"),
+    ("zeros((x-1)^2/(x-1))", "No real solutions"),
     ("zeros((x^2-1)/(x-1))", "x = −1"),
-    ("zeros(0/(x-1))", "Every point in the domain is a zero"),
+    ("zeros(0/(x-1))", "x ∈ ℝ ∖ {1}"),
 ])
 func exactPolynomialOperations(_ input: String, _ expected: String) async {
     let result = await Engine().evaluate(input)
-    #expect(!result.isError && result.text == expected)
+    let shown = Status.solveOutcome(result)?.message ?? result.text
+    #expect(!result.isError && shown == expected)
 }
 
 @Test(arguments: [
