@@ -126,7 +126,7 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     for row in try contracts() {
         let result = await resolver.evaluate(row.input)
         var actual = EvaluationCLI.record(input: row.input.source, resolution: result)
-        actual["visibleConditions"] = (result.view?.visibleConditions ?? []).map { ["text": $0.text, "vanished": $0.vanished] }
+        actual["visibleConditions"] = EvaluationCLI.conditions(result.view?.visibleConditions ?? [])
         try row.check(actual)
         #expect(result.status.successful == (row.cliExit == 0), Comment(rawValue: row.id))
     }

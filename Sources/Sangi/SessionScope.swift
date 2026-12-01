@@ -19,12 +19,14 @@ struct SessionScope: Sendable {
     }
 
     /// Recalculate affected definitions in dependency order. Publish the whole update on Return.
-    func updating(_ name: String, source: String, answer: Answer, using engine: Engine, math: MathOptions) async -> [Definition]? {
+    func updating(_ name: String, source: String, answer: Answer, using engine: Engine, math: MathOptions,
+                  captured: [String: EngineValue] = [:]) async -> [Definition]? {
         let prior = bindings
         var references = answer.references
         if Reading.usesLeadingOperator(source) { references.insert("ans") }
-        let fixed = prior.filter { ($0.key == name || $0.key == "ans") && references.contains($0.key) }
-        let definition = Definition(name: name, source: source, references: references.subtracting([name, "ans"]),
+        var fixed = prior.filter { ($0.key == name || $0.key == "ans") && references.contains($0.key) }
+        fixed.merge(captured) { current, _ in current }
+        let definition = Definition(name: name, source: source, references: references.subtracting(fixed.keys).subtracting([name, "ans"]),
                                     fixed: fixed, answer: answer)
         var updated = definitions
         if let index = updated.firstIndex(where: { $0.name == name }) { updated[index] = definition }

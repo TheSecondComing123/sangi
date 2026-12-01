@@ -10,7 +10,9 @@ struct MathView: View {
     var inputLayout = false
     var baselineLayout = false
     var leadingFraction = false
+    var muted = false
 
+    private var functionInk: Color { muted ? Theme.ink3 : Theme.fnc }
 
     var body: some View { render(node, size) }
 
@@ -35,7 +37,7 @@ struct MathView: View {
                 return binary(v.trimmingCharacters(in: .whitespaces), s)
             }
             if inputLayout, [" mod ", " xor "].contains(v) {
-                return AnyView(binary(v.trimmingCharacters(in: .whitespaces), s).foregroundStyle(Theme.fnc))
+                return AnyView(binary(v.trimmingCharacters(in: .whitespaces), s).foregroundStyle(functionInk))
             }
             if inputLayout, v == " to " {
                 return AnyView(glyph("to", s).padding(.horizontal, s * Theme.relationSpace))
@@ -79,13 +81,13 @@ struct MathView: View {
         case .function(let name, let args, _):
             if inputLayout, name == "∫", args.count == 4 {
                 return AnyView(row([
-                    AnyView(glyph("∫", s * 1.3).foregroundStyle(Theme.fnc)),
+                    AnyView(glyph("∫", s * 1.3).foregroundStyle(functionInk)),
                     axisAligned(VStack(spacing: 0) {
                         render(args[1], s * Theme.scriptScale)
                         render(args[0], s * Theme.scriptScale)
                     }.padding(.trailing, 6), size: s * 1.3),
                     render(args[2], s),
-                    AnyView(glyph("d", s).foregroundStyle(Theme.fnc).padding(.leading, 6)),
+                    AnyView(glyph("d", s).foregroundStyle(functionInk).padding(.leading, 6)),
                     render(args[3], s),
                 ]))
             }
@@ -116,7 +118,7 @@ struct MathView: View {
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
         case .solutions(let name, let approximate, let roots):
             var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
-                         AnyView(glyph(approximate ? "≈" : "=", s * Theme.relationSize / Theme.answerSize).foregroundStyle(Theme.fnc)
+                         AnyView(glyph(approximate ? "≈" : "=", s * Theme.relationSize / Theme.answerSize).foregroundStyle(functionInk)
                             .padding(.horizontal, s * Theme.relationSpace))]
             for (i, root) in roots.enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
@@ -259,9 +261,9 @@ struct MathView: View {
     }
 
     private func functionHead(_ name: String, _ size: CGFloat) -> AnyView {
-        guard inputLayout, name == "log₁₀" else { return AnyView(glyph(name, size).foregroundStyle(Theme.fnc)) }
+        guard inputLayout, name == "log₁₀" else { return AnyView(glyph(name, size).foregroundStyle(functionInk)) }
         return AnyView(HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text("log").font(Theme.math(size)).foregroundStyle(Theme.fnc)
+            Text("log").font(Theme.math(size)).foregroundStyle(functionInk)
             Text("10").font(Theme.math(size * Theme.scriptScale)).baselineOffset(-size * 0.2)
         }.fixedSize())
     }

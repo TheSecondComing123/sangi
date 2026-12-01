@@ -95,8 +95,27 @@ struct Producer: Sendable, Equatable {
 }
 
 struct Condition: Codable, Sendable, Equatable {
-    let text: String
-    let vanished: Bool
+    struct Predicate: Codable, Sendable, Equatable {
+        enum Kind: String, Codable, Sendable { case notEqual, nonzero }
+        let kind: Kind
+        var symbol: String? = nil
+        var value: String? = nil
+        var expression: String? = nil
+
+        var divisor: String? {
+            switch kind {
+            case .nonzero: expression
+            case .notEqual:
+                if let symbol, let value { "'\(symbol)'-(\(value))" } else { nil }
+            }
+        }
+    }
+
+    var text: String
+    var vanished: Bool
+    var predicate: Predicate
+
+    var spoken: String { text.replacingOccurrences(of: " ≠ ", with: " is not equal to ") }
 }
 
 struct Branch: Sendable, Equatable {
@@ -231,6 +250,9 @@ struct Resolver: Sendable {
             resolution.namedForms.append(.scientific)
         }
         if !answer.isPolynomial, !available.isEmpty { resolution.namedForms.append(.decimal) }
+        if answer.isPolynomial, !answer.conditions.isEmpty, Self.availableCode(for: answer, language: language) != nil {
+            resolution.namedForms.append(.code)
+        }
         if answer.isInteger {
             if answer.tree != nil { resolution.namedForms.append(.latex) }
             if answer.tree?.code(language) != nil { resolution.namedForms.append(.code) }
@@ -280,13 +302,14 @@ struct Resolver: Sendable {
                 shown = Self.render(source, as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if form == .latex, let tree = source.tree {
-                shown = Self.render(Answer(text: tree.latex), as: form, in: resolution.input, metadata: resolution.metadata,
+                let latex = source.visibleConditions.isEmpty ? tree.latex : AnswerForm.conditionedLatex(tree.latex)
+                shown = Self.render(Answer(text: latex), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if form == .code, let code = source.tree?.code(language) {
                 shown = Self.render(Answer(text: code), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if let value = resolution.value,
-                      !source.isPolynomial, ![.base, .latex, .code].contains(form), !form.isAlgebra || form == .factored {
+                      ![.base, .latex, .code].contains(form), source.isPolynomial || !form.isAlgebra || form == .factored {
                 let formatted = await engine.format(request, value: value, math: resolution.input.math)
                 let status = Self.status(for: formatted)
                 if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT {
@@ -340,10 +363,12 @@ struct Resolver: Sendable {
             answer.native?.displayFidelity ?? metadata.retainedFidelity
         }
         let tree = form == .latex || form == .code ? original.tree : answer.tree
+        let conditions = (answer.native?.conditions ?? metadata.conditions).filter { form == .code || $0.vanished }
         return RenderedView(form: form, text: answer.text, tree: tree, displayFidelity: fidelity,
-                            visibleConditions: metadata.conditions.filter(\.vanished),
+                            visibleConditions: conditions,
                             copyText: copy(answer.text, tree: tree, form: form, style: input.copyStyle,
-                                           caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial),
+                                           caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial,
+                                           conditions: conditions, estimate: original.isEstimate, searchRange: original.searchRange),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
                                 ((form == .code) ? answer.text : nil))
     }
@@ -419,7 +444,8 @@ struct Resolver: Sendable {
         if case .plot = exact.tree { return [] }
         if exact.isPolynomial {
             if case .text? = exact.tree { return [.exact] }
-            return (exact.polynomialForms.isEmpty ? [.exact] : exact.polynomialForms) + [.latex]
+            let forms = (exact.polynomialForms.isEmpty ? [.exact] : exact.polynomialForms) + [.latex]
+            return exact.typed == .code && code != nil ? forms + [.code] : forms
         }
         var forms = exact.isInteger ? AnswerForm.integer : AnswerForm.result
         if exact.isReal && (exact.typed == .scientific || exact.decimalDigitCount >= 16) { forms.append(.scientific) }
@@ -437,7 +463,20 @@ struct Resolver: Sendable {
     }
 
     static func copy(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
-                     caretIsXOR: Bool, algebra: Bool) -> String {
+                     caretIsXOR: Bool, algebra: Bool, conditions: [Condition] = [],
+                     estimate: Bool = false, searchRange: String? = nil) -> String {
+        let body = copyExpression(text, tree: tree, form: form, style: style, caretIsXOR: caretIsXOR, algebra: algebra)
+        let qualification: String
+        if let searchRange, form != .code {
+            qualification = form == .latex ? #" \quad (\text{searched } "# + searchRange + ")" : "  (searched " + searchRange + ")"
+        } else { qualification = "" }
+        let prefix = estimate && searchRange == nil && form != .code && !body.contains("≈")
+            ? form == .latex ? #"\approx "# : "≈ " : ""
+        return prefix + body + qualification + AnswerForm.conditionSuffix(conditions, form: form)
+    }
+
+    private static func copyExpression(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
+                                       caretIsXOR: Bool, algebra: Bool) -> String {
         if (form == .exact || form.isAlgebra), !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text

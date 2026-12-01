@@ -1,3 +1,4 @@
+import AppKit
 import CQalc
 import Foundation
 import Synchronization
@@ -351,4 +352,180 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     let before = qalc_flint_started()
     #expect(await engine.evaluate("expand((x+1)^(100+29))").nativeStatus == QALC_STATUS_SIZE_LIMIT)
     #expect(qalc_flint_started() == before)
+}
+
+@Test @MainActor func legacyRecentRowsReopenWithRecomputedConditions() async throws {
+    let legacy = Data(#"""
+    {"id":"b4934f75-e9a0-4c1c-8af3-2b1a139fad6a","input":"(x^2-1)/(x-1)","text":"x + 1","approximate":false}
+    """#.utf8)
+    let row = try JSONDecoder().decode(RecentEntry.self, from: legacy)
+    #expect(row.retained == nil)
+    let model = barWithTestEditor()
+    model.reuse(row)
+    await model.waitForEvaluation()
+    #expect(model.slot == "x ≠ 1" && model.copyText == "x + 1  (x ≠ 1)")
+}
+
+@Test @MainActor func guardedClipboardRoundTripKeepsValueAndConditions() async throws {
+    let model = BarModel()
+    let local = E2E.Clipboard()
+    model.e2eClipboard = local
+    model.input = "(x^2-1)/(x-1)"
+    await model.waitForEvaluation()
+    #expect(model.copyAnswer())
+    let copied = ResultClipboard(text: try #require(local.text), data: local.data)
+    let payload = try #require(copied.payload)
+    #expect(payload.conditions.map(\.text) == ["x ≠ 1"])
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    // The pasteboard service is unavailable inside some workspace sandboxes.
+    if copied.write(to: pasteboard) {
+        #expect(pasteboard.pasteboardItems?.count == 1)
+        #expect(pasteboard.pasteboardItems?.first?.types.contains(ResultClipboard.type) == true)
+        #expect(ResultClipboard(reading: pasteboard)?.payload == payload)
+    } else {
+        #expect(ProcessInfo.processInfo.environment["SANGI_REQUIRE_SYSTEM_PASTEBOARD"] != "1",
+                "The system pasteboard must accept a private result item")
+    }
+    model.input = try #require(model.prepareResultPaste(copied))
+    await model.waitForEvaluation()
+    #expect(model.answer == "x + 1" && model.slot == "x ≠ 1" && model.status == nil)
+}
+
+@Test @MainActor func roundedClipboardViewRetainsExactValueAndSelectedForm() async throws {
+    let model = BarModel()
+    let clipboard = E2E.Clipboard()
+    model.e2eClipboard = clipboard
+    model.input = "sqrt(2) to decimal"
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .decimal)
+    #expect(model.copyAnswer())
+    let copied = ResultClipboard(text: try #require(clipboard.text), data: clipboard.data)
+    let payload = try #require(copied.payload)
+    #expect(payload.fidelity == .exact && payload.form == .decimal)
+    model.input = try #require(model.prepareResultPaste(copied))
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .decimal)
+    model.select(.exact)
+    await model.waitForEvaluation()
+    #expect(model.answer == "√(2)" && !model.approximate)
+}
+
+@Test @MainActor func guardedPublicPasteDoesNotMultiplyAnnotation() async {
+    let model = barWithTestEditor()
+    model.input = "1  (x ≠ 0)"
+    await model.waitForEvaluation()
+    #expect(model.answer == "1" && model.slot == "x ≠ 0")
+    #expect(model.status == .info("Pasted with condition x ≠ 0"))
+    #expect(model.statusAction == "Paste expression only")
+    #expect(model.applyFix() && model.input == "1")
+    await model.waitForEvaluation()
+    #expect(model.slot == nil && model.status == nil)
+}
+
+@Test @MainActor func clipboardPayloadRequiresVersionBoundsAndMatchingText() async throws {
+    let base = ResultClipboard.Payload(v: 1, value: "value n q -1 0 1 1 ", conditions: [], fidelity: .exact,
+                                       interpretation: .init(expression: "1", degrees: false, caretIsXOR: false),
+                                       form: .exact)
+    let item = ResultClipboard(text: "1", payload: base)
+    #expect(item.payload == base)
+    #expect(ResultClipboard(text: "2", data: item.data).payload == nil)
+    let data = try #require(item.data)
+    var changed = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    changed["fidelity"] = "rounded"
+    #expect(ResultClipboard(text: "1", data: try JSONSerialization.data(withJSONObject: changed)).payload == nil)
+    let wrongVersion = ResultClipboard.Payload(v: 2, value: base.value, conditions: [], fidelity: .exact,
+                                               interpretation: base.interpretation, form: .exact)
+    #expect(ResultClipboard(text: "1", payload: wrongVersion).payload == nil)
+    #expect(ResultClipboard(text: "1", data: Data(repeating: 32, count: ResultClipboard.maxBytes + 1)).payload == nil)
+    let nestedJSON = Data((String(repeating: "[", count: 33) + String(repeating: "]", count: 33)).utf8)
+    #expect(ResultClipboard(text: "1", data: nestedJSON).payload == nil)
+    let deep = ResultClipboard.Payload(v: 1, value: "value " + String(repeating: "- 1 ", count: 33) + "n q -1 0 1 1 ",
+                                       conditions: [], fidelity: .exact, interpretation: base.interpretation, form: .exact)
+    #expect(await Engine().restore(deep) == nil)
+    let malformedNativeItem = ResultClipboard(text: "1  (x ≠ 0)", payload: deep)
+    let model = BarModel()
+    model.input = try #require(model.prepareResultPaste(malformedNativeItem))
+    await model.waitForEvaluation()
+    #expect(model.answer == "1" && model.slot == "x ≠ 0")
+    #expect(model.statusAction == "Paste expression only")
+}
+
+@Test func ordinaryParenthesisedPasteIsNotAnAnnotation() async {
+    #expect(Reading.conditionAnnotation(in: "x + 1  (2)") == nil)
+    let answer = await Engine().evaluate("x + 1  (2)")
+    #expect(answer.text == "x + 2" && answer.message == nil)
+}
+
+@Test @MainActor func selectedInputWinsOverAnswerCopy() async {
+    let model = BarModel()
+    let clipboard = E2E.Clipboard()
+    model.e2eClipboard = clipboard
+    model.input = "6*7"
+    await model.waitForEvaluation()
+    _ = clipboard.write("selected")
+    #expect(!model.copyFromKeyboard(hasSelection: true, beep: { Issue.record("Unexpected beep") }))
+    #expect(clipboard.text == "selected" && clipboard.data == nil)
+}
+
+@Test @MainActor func unfinishedCopyDoesNotWriteHeldAnswer() async {
+    let model = BarModel()
+    let clipboard = E2E.Clipboard()
+    model.e2eClipboard = clipboard
+    model.input = "6*7"
+    await model.waitForEvaluation()
+    _ = clipboard.write("before")
+    model.input = "6*7 mod"
+    var beeps = 0
+    #expect(model.copyFromKeyboard(hasSelection: false, beep: { beeps += 1 }))
+    #expect(beeps == 1 && clipboard.text == "before")
+    await model.waitForEvaluation()
+    #expect(model.answerStale && !model.canCopy && model.answer == "42")
+}
+
+@Test @MainActor func pendingFormCopyUsesCurrentRendition() async throws {
+    let model = BarModel()
+    let clipboard = E2E.Clipboard()
+    model.e2eClipboard = clipboard
+    model.input = "(x^2-1)/(x-1)/(x-2)"
+    await model.waitForEvaluation()
+    let hold = FlintHold(1)
+    defer { hold.release() }
+    try await requestHeldAlternate(model, hold: hold)
+    #expect(model.copyAnswer())
+    #expect(clipboard.text == "(x + 1)/(x - 2)  (x ≠ 1)")
+    hold.release()
+    await model.waitForEvaluation()
+    #expect(model.shownForm == .partialFractions && model.slot == "x ≠ 1")
+}
+
+@Test func guardedLatexAndEstimatePublicText() async {
+    let resolver = Resolver()
+    let pasted = await resolver.evaluate(EvaluationInput(#"\frac{1}{2} \quad (x \neq 1)"#))
+    #expect(pasted.view?.text == "1 ∕ 2")
+    #expect(pasted.view?.copyText == "1/2  (x ≠ 1)")
+    let closed = await resolver.evaluate(EvaluationInput("1  (sin(0) ≠ 0)"))
+    #expect(closed.status.validity == .undefined)
+    let estimate = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),0,1)"))
+    #expect(estimate.view?.copyText?.hasPrefix("≈ ") == true)
+    let replay = await resolver.evaluate(EvaluationInput(estimate.view?.copyText ?? ""))
+    #expect(replay.metadata.retainedFidelity == .rounded)
+    #expect(replay.view?.displayFidelity == .rounded)
+    let searched = await resolver.evaluate(EvaluationInput("solve cos(x)=x"))
+    #expect(searched.view?.copyText?.hasSuffix("  (searched −20…20)") == true)
+}
+
+@Test @MainActor func privateSamplePasteDoesNotDrawAgain() async throws {
+    let model = BarModel()
+    let board = E2E.Clipboard()
+    model.e2eClipboard = board
+    model.input = "rand()"
+    await model.waitForEvaluation()
+    let original = model.answer
+    #expect(!original.isEmpty && model.copyAnswer())
+    let copied = ResultClipboard(text: try #require(board.text), data: board.data)
+    #expect(copied.payload != nil)
+    model.input = try #require(model.prepareResultPaste(copied))
+    await model.waitForEvaluation()
+    #expect(model.answer == original)
 }

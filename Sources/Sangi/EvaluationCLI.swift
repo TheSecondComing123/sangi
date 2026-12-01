@@ -157,13 +157,23 @@ enum EvaluationCLI {
             "retainedFidelity": nullable(status.validity == .valid && status.request == .completed
                 ? metadata?.retainedFidelity.rawValue : nil),
             "displayFidelity": nullable(view?.displayFidelity.rawValue),
-            "conditions": conditions(metadata?.conditions ?? []),
+            "conditions": conditions((metadata?.conditions ?? []).map { condition in
+                var condition = condition
+                if let view { condition.vanished = view.visibleConditions.contains { $0.predicate == condition.predicate } }
+                return condition
+            }),
             "status": statusFields,
         ]
     }
 
-    private static func conditions(_ values: [Condition]) -> [[String: Any]] {
-        values.map { ["text": $0.text, "vanished": $0.vanished] }
+    static func conditions(_ values: [Condition]) -> [[String: Any]] {
+        values.map { condition in
+            var predicate: [String: Any] = ["kind": condition.predicate.kind.rawValue]
+            if let name = condition.predicate.symbol { predicate["symbol"] = name }
+            if let value = condition.predicate.value { predicate["value"] = value }
+            if let expression = condition.predicate.expression { predicate["expression"] = expression }
+            return ["text": condition.text, "vanished": condition.vanished, "predicate": predicate]
+        }
     }
 
     private static func error(_ message: String) {

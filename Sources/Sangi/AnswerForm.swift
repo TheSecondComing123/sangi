@@ -29,6 +29,21 @@ enum AnswerForm: Int, CaseIterable {
     }
     var isCode: Bool { self == .latex || self == .code }
     var isPolynomial: Bool { rawValue >= Self.combined.rawValue }
+
+    static func conditionedLatex(_ text: String) -> String {
+        text.replacingOccurrences(of: " + ", with: "+").replacingOccurrences(of: " - ", with: "-")
+    }
+
+    static func conditionSuffix(_ conditions: [Condition], form: FormID) -> String {
+        guard !conditions.isEmpty, form != .code else { return "" }
+        let text = conditions.map(\.text).joined(separator: ", ")
+        if form == .latex {
+            let tex = text.replacingOccurrences(of: "≠", with: #"\neq"#)
+                .replacingOccurrences(of: "−", with: "-")
+            return #" \quad ("# + tex + ")"
+        }
+        return "  (" + text + ")"
+    }
 }
 
 extension MathNode {

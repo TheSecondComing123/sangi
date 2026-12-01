@@ -1,3 +1,4 @@
+import CQalc
 import Testing
 @testable import Sangi
 
@@ -9,7 +10,7 @@ private let alan = "x/(x^2+5x+6)-2/(x^2+4x+4)"
     #expect(combined.text == "(x² − 6) ∕ ((x + 2)² (x + 3))")
     #expect(combined.polynomialForm == .combined)
     #expect(combined.polynomialForms == [.combined, .factored, .expanded, .partialFractions])
-    #expect(combined.note == "x ≠ −2, x ≠ −3")
+    #expect(combined.note == nil && combined.conditions.count == 2)
     if case .divide = combined.tree {} else { Issue.record("Expected one structured fraction") }
     #expect(await engine.evaluate(alan, form: .expanded).text == "(x² − 6) ∕ (x³ + 7x² + 16x + 12)")
     #expect(await engine.evaluate(alan, form: .partialFractions).text == "3 ∕ (x + 3) − 2 ∕ (x + 2)² − 2 ∕ (x + 2)")
@@ -49,6 +50,7 @@ func exactPolynomialOperations(_ input: String, _ expected: String) async {
 func polynomialCancellationKeepsDomain(_ input: String, _ expected: String, _ domain: String) async {
     let result = await Engine().evaluate(input)
     #expect(!result.isError && result.text == expected && result.note == domain)
+    #expect(result.visibleConditions.map(\.text) == [domain])
 }
 
 @Test func polynomialBindingKeepsDomain() async throws {
@@ -80,4 +82,59 @@ func polynomialCancellationKeepsDomain(_ input: String, _ expected: String, _ do
 func unsupportedPolynomialOperations(_ input: String, _ expected: String) async {
     let answer = await Engine().evaluate(input)
     #expect(answer.isError && answer.message == expected)
+}
+
+@Test func cancelledPoleSurvivesReducedScalarAndBinding() async throws {
+    let engine = Engine()
+    let original = await engine.evaluate("x/x", captureValue: true)
+    let value = try #require(original.value)
+    #expect(original.text == "1" && original.visibleConditions.map(\.text) == ["x ≠ 0"])
+    let result = await engine.evaluate("ans+1", bindings: ["ans": value])
+    #expect(result.text == "2" && result.visibleConditions.map(\.text) == ["x ≠ 0"])
+}
+
+@Test func violatedRetainedPredicateIsUndefined() async throws {
+    let engine = Engine()
+    let original = await engine.evaluate("(x^2-1)/(x-1)", captureValue: true)
+    let value = try #require(original.value)
+    for symbol in ["x", "'x'"] {
+        let invalid = await engine.evaluate("replace(r,\(symbol),1)", bindings: ["r": value])
+        #expect(invalid.nativeStatus == QALC_STATUS_UNDEFINED)
+        let valid = await engine.evaluate("replace(r,\(symbol),2)", bindings: ["r": value])
+        #expect(valid.text == "3" && valid.conditions.isEmpty)
+    }
+}
+
+@Test func conditionalArithmeticCombinesAuthoredGuards() async throws {
+    let engine = Engine()
+    let original = await engine.evaluate("(x^2-1)/(x-1)", captureValue: true)
+    let value = try #require(original.value)
+    let combined = await engine.evaluate("r/(x+1)+x/x", bindings: ["r": value])
+    #expect(combined.text == "2")
+    #expect(combined.conditions.map(\.text) == ["x ≠ 1", "x ≠ −1", "x ≠ 0"])
+}
+
+@Test func displayedConditionsFollowSelectedDenominator() async {
+    let resolver = Resolver()
+    let result = await resolver.evaluate(EvaluationInput("((x^2-1)/(x-1))/(x-2)"))
+    #expect(result.metadata.conditions.map(\.text) == ["x ≠ 1", "x ≠ 2"])
+    #expect(result.view?.visibleConditions.map(\.text) == ["x ≠ 1"])
+    for form in [FormID.factored, .expanded, .partialFractions, .longDivision, .latex] {
+        let alternate = await resolver.view(FormRequest(form), of: result)
+        #expect(alternate.selected == form)
+        #expect(alternate.view?.visibleConditions.map(\.text) == ["x ≠ 1"])
+        #expect(alternate.metadata.conditions == result.metadata.conditions)
+    }
+    let code = await resolver.view(FormRequest(.code), of: result)
+    #expect(code.selected == .code)
+    #expect(code.view?.copyText?.contains("≠") == false)
+    let nested = await resolver.evaluate(EvaluationInput("1/sin(x)"))
+    #expect(nested.view?.visibleConditions.isEmpty == true)
+    #expect(nested.metadata.conditions.count == 1)
+}
+
+@Test func eliminatedLimitBinderDoesNotLeakDomain() async {
+    let result = await Resolver().evaluate(EvaluationInput("limit(sin(x)/x,x,0)"))
+    #expect(result.view?.text == "1")
+    #expect(result.metadata.conditions.isEmpty)
 }

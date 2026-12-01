@@ -18,13 +18,12 @@ struct Expression {
 };
 
 struct Condition {
-    std::string text;
-    bool vanished;
+    std::string expression, text, symbol, excluded;
+    bool vanished = true;
 };
 
 struct Result {
     std::string display, value, note, error, rootVariable;
-    std::vector<std::string> restrictions;
     std::vector<Condition> conditions;
     unsigned forms = 0;
     int realZeros = -1;
@@ -32,5 +31,5 @@ struct Result {
 };
 
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
-                Form preferred = Form::automatic, bool collectConditions = false);
+                Form preferred = Form::automatic);
 }

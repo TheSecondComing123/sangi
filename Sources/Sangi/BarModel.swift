@@ -11,6 +11,8 @@ struct RecentEntry: Codable, Identifiable {
     let approximate: Bool
     let tree: MathNode?
     let logReading: String?
+    let retained: ResultClipboard.Payload?
+    let pastedValues: [BarModel.PastedValue]?
 
     @MainActor var spoken: String {
         let value = Answer(text: text, approximate: approximate, tree: tree).spoken
@@ -20,13 +22,15 @@ struct RecentEntry: Codable, Identifiable {
         }
     }
 
-    init(_ input: String, _ answer: Answer, id: UUID = UUID()) {
+    init(_ input: String, _ answer: Answer, id: UUID = UUID(), retained: ResultClipboard.Payload? = nil, pastedValues: [BarModel.PastedValue]? = nil) {
         self.id = id
         self.input = input
         text = answer.text
         approximate = answer.approximate
         tree = answer.tree
         logReading = answer.logReading
+        self.retained = retained
+        self.pastedValues = pastedValues
     }
 }
 
@@ -50,6 +54,7 @@ final class BarModel {
         }
         didSet {
             guard input != oldValue else { return }
+            updatePastedValues(from: oldValue)
             selectionForInput = inputSelection
             dismissRecentSelection()
             completionChoice = .automatic
@@ -79,6 +84,8 @@ final class BarModel {
         var showsResult: Bool
         var recoveryAction: String?
         var hasCopy: Bool
+        var stale: Bool
+        var spokenConditions: String?
         var modulus: String?
         var variables: [SessionScope.Definition]
 
@@ -105,10 +112,12 @@ final class BarModel {
         } : nil
         return Shown(answer: summary ?? answer, approximate: approximate, tree: summary == nil ? tree : nil,
                      form: shownForm, forms: forms, long: nil,
-                     summary: summary, note: note, baseTitle: exact?.baseTitle, plotNote: plotNote,
+                     summary: summary, note: slot, baseTitle: exact?.baseTitle, plotNote: plotNote,
                      status: message, fix: fix,
                      footer: footer, showsResult: message != nil || plot != nil || !isUnfinished,
-                     recoveryAction: recoveryAction, hasCopy: plot != nil || canCopy, modulus: modulus, variables: variables)
+                     recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
+                     spokenConditions: spokenSlotCondition,
+                     modulus: modulus, variables: variables)
     }
 
     enum Footer {
@@ -155,6 +164,26 @@ final class BarModel {
     private var scope = SessionScope()
     private var pendingDefinitions: [SessionScope.Definition]?
     private var presentedInput: String?
+    struct PastedValue: Codable, Sendable {
+        var range: NSRange
+        let payload: ResultClipboard.Payload
+        let fallback: String
+    }
+    private var pastedValues: [PastedValue] = []
+    private var pasteInput = ""
+    private struct PasteState {
+        let input: String
+        let values: [PastedValue]
+    }
+    private struct PasteEdit {
+        let before: PasteState
+        let after: PasteState
+    }
+    private var presetPasteState: PasteState?
+    private var pasteUndo: [PasteEdit] = []
+    private var pasteRedo: [PasteEdit] = []
+    private var undoDirection: Bool?
+    private var editorEdit: (range: NSRange, backspace: Bool)?
     private var requestedForm = AnswerForm.exact
     #if DEBUG
     private var launchForm: FormID?
@@ -644,7 +673,152 @@ final class BarModel {
 
     func dismissRecentSelection() { recentSelection = nil }
 
-    func reuse(_ row: RecentEntry) { replaceInput(input.startIndex..<input.endIndex, with: row.input) }
+    func reuse(_ row: RecentEntry) {
+        replaceInput(input.startIndex..<input.endIndex, with: row.input) {
+            let restored = row.retained.map {
+                PastedValue(range: NSRange(location: 0, length: row.input.utf16.count), payload: $0, fallback: row.input)
+            }
+            presetPasteState = PasteState(input: input, values: pastedValues)
+            pasteInput = row.input
+            pastedValues = row.pastedValues ?? restored.map { [$0] } ?? []
+            return true
+        }
+    }
+
+    func prepareResultPaste(_ clipboard: ResultClipboard, replacing selection: NSRange? = nil) -> String? {
+        let selected = selection ?? NSRange(location: 0, length: input.utf16.count)
+        guard let range = Range(selected, in: input) else { return nil }
+        guard let payload = clipboard.payload else {
+            if selected.length == input.utf16.count, !pastedValues.isEmpty {
+                if clipboard.text == input {
+                    pastedValues = []
+                    clear()
+                    evaluate()
+                } else {
+                    presetPasteState = PasteState(input: input, values: pastedValues)
+                    pastedValues = []
+                    pasteInput = clipboard.text
+                }
+            }
+            return nil
+        }
+        let entireLine = selected.length == input.utf16.count
+        let source = payload.interpretation.expression
+        let replacement = entireLine ? source : "(" + source + ")"
+        var edited = input
+        edited.replaceSubrange(range, with: replacement)
+        presetPasteState = PasteState(input: input, values: pastedValues)
+        pastedValues = Self.shiftedPastes(pastedValues, across: selected, replacementLength: replacement.utf16.count)
+        pastedValues.append(PastedValue(range: NSRange(location: selected.location, length: replacement.utf16.count),
+                                       payload: payload, fallback: clipboard.text))
+        pasteInput = edited
+        if entireLine { discardPreviousAnswer() }
+        if edited == input {
+            presetPasteState = nil
+            clear()
+            evaluate()
+        }
+        return replacement
+    }
+
+    func preparePublicConditionPaste(_ text: String, replacing selection: NSRange) -> (text: String, caret: Int)? {
+        guard selection.length < input.utf16.count,
+              let annotation = Reading.conditionAnnotation(in: text) else { return nil }
+        let existing = Reading.conditionAnnotation(in: input)
+        let body = existing?.expression ?? input
+        guard input.hasPrefix(body), let range = Range(selection, in: body) else { return nil }
+        let replacement = "(" + annotation.expression + ")"
+        var edited = body
+        edited.replaceSubrange(range, with: replacement)
+        let conditions = (existing?.conditions ?? []) + annotation.conditions
+        guard conditions.count <= 32 else { return nil }
+        edited += AnswerForm.conditionSuffix(conditions, form: .exact)
+        presetPasteState = PasteState(input: input, values: pastedValues)
+        pastedValues = Self.shiftedPastes(pastedValues, across: selection, replacementLength: replacement.utf16.count)
+        pasteInput = edited
+        return (edited, selection.location + replacement.utf16.count)
+    }
+
+    func withEditorEdit(_ range: NSRange?, backspace: Bool = false, _ action: () -> Void) {
+        let previous = editorEdit
+        editorEdit = range.map { ($0, backspace) }
+        defer { editorEdit = previous }
+        action()
+    }
+
+    func withPasteUndo(redo: Bool, _ action: () -> Void) {
+        undoDirection = redo
+        defer { undoDirection = nil }
+        action()
+    }
+
+    private static func shiftedPastes(_ values: [PastedValue], across edit: NSRange, replacementLength: Int) -> [PastedValue] {
+        values.compactMap { value in
+            if NSMaxRange(value.range) <= edit.location { return value }
+            if value.range.location < NSMaxRange(edit) { return nil }
+            var shifted = value
+            shifted.range.location += replacementLength - edit.length
+            return shifted
+        }
+    }
+
+    private func updatePastedValues(from old: String) {
+        let previous = presetPasteState ?? PasteState(input: old, values: pastedValues)
+        presetPasteState = nil
+        defer { pasteInput = input }
+
+        // Match in the direction AppKit is travelling. The same text can occur at several
+        // undo positions with different attachments, even on consecutive edits.
+        if undoDirection == false, let index = pasteUndo.lastIndex(where: { $0.before.input == input }) {
+            pastedValues = pasteUndo[index].before.values
+            pasteRedo.insert(contentsOf: pasteUndo[index...], at: 0)
+            pasteUndo.removeSubrange(index...)
+            return
+        }
+        if undoDirection == true, let index = pasteRedo.firstIndex(where: { $0.after.input == input }) {
+            pastedValues = pasteRedo[index].after.values
+            pasteUndo.append(contentsOf: pasteRedo[...index])
+            pasteRedo.removeSubrange(...index)
+            return
+        }
+
+        if pasteInput != input, !pastedValues.isEmpty {
+            let change = input.utf16.count - old.utf16.count
+            let edit: NSRange
+            if let editorEdit {
+                let selected = editorEdit.range
+                if selected.length > 0 || change >= 0 { edit = selected }
+                else {
+                    edit = NSRange(location: editorEdit.backspace ? max(0, selected.location + change) : selected.location,
+                                   length: -change)
+                }
+            } else if undoDirection != nil {
+                pastedValues = []
+                return
+            } else {
+                let prefix = zip(old.utf16, input.utf16).prefix { $0 == $1 }.count
+                let suffix = zip(old.utf16.dropFirst(prefix).reversed(), input.utf16.dropFirst(prefix).reversed()).prefix { $0 == $1 }.count
+                edit = NSRange(location: prefix, length: old.utf16.count - prefix - suffix)
+            }
+            let length = edit.length + change
+            pastedValues = length < 0 ? [] : Self.shiftedPastes(pastedValues, across: edit, replacementLength: length)
+        }
+
+        if undoDirection == nil {
+            pasteRedo.removeAll()
+            if !previous.values.isEmpty || !pastedValues.isEmpty {
+                pasteUndo.append(PasteEdit(before: previous, after: PasteState(input: input, values: pastedValues)))
+                if pasteUndo.count > 24 { pasteUndo.removeFirst() }
+            }
+        }
+    }
+
+    @discardableResult
+    func copyFromKeyboard(hasSelection: Bool, beep: () -> Void) -> Bool {
+        guard !hasSelection else { return false }
+        if !copyAnswer() { beep() }
+        return true
+    }
 
     func removeChosenRecent() -> Bool {
         guard input.isEmpty, let index = recentSelection, !recent.isEmpty else { return false }
@@ -705,9 +879,9 @@ final class BarModel {
             if keepRecent {
                 var updated = history
                 if let first = updated.entries.first, first.input == input {
-                    updated.entries[0] = RecentEntry(input, answer, id: first.id)
+                    updated.entries[0] = RecentEntry(input, answer, id: first.id, retained: recentPayload, pastedValues: recentPastes)
                 } else {
-                    updated.entries.insert(RecentEntry(input, answer), at: 0)
+                    updated.entries.insert(RecentEntry(input, answer, retained: recentPayload, pastedValues: recentPastes), at: 0)
                 }
                 if updated.entries.count > Self.recentLimit { updated.entries.removeLast() }
                 saveHistory(updated)
@@ -735,7 +909,8 @@ final class BarModel {
     var note: String? {
         if case let .assign(name, _)? = exact?.intent, presentedInput == input { return "↩ sets \(name)" }
         if answerTooLarge != nil { return nil }
-        if exact?.isPolynomial == true { return exact?.note }
+        if shownForm == .code { return shownLanguage.map { "in \($0.rawValue)" } }
+        if exact?.isPolynomial == true { return lastGood?.answer.conditionText }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
             return MathView.grouped(lastGood?.answer.note ?? note)
         }
@@ -751,6 +926,30 @@ final class BarModel {
         default: nil
         }
     }
+
+    private var visibleConditions: [Condition] {
+        guard !answerStale else { return [] }
+        return lastGood?.answer.visibleConditions ?? []
+    }
+
+    var slot: String? {
+        if case .assign? = exact?.intent, presentedInput == input { return note }
+        let condition = lastGood?.answer.conditionText
+        guard !answerStale, answerTooLarge == nil, let condition else { return note }
+        if shownForm == .code, let note { return "\(note) · without \(condition)" }
+        return condition
+    }
+
+    private var spokenSlotCondition: String? {
+        guard let visible = lastGood?.answer.conditionText, !answerStale, answerTooLarge == nil else { return nil }
+        if case .assign? = exact?.intent, presentedInput == input { return nil }
+        let spoken = visible == "Original denominators must be nonzero"
+            ? visible : visibleConditions.map(\.spoken).joined(separator: ", ")
+        if shownForm == .code, let shownLanguage { return "In \(shownLanguage.rawValue), without \(spoken)" }
+        return spoken
+    }
+
+    var answerStale: Bool { !answer.isEmpty && presentedInput != input && (status ?? pendingStatus)?.isError == true }
 
     var answerTooLarge: String? {
         let digits = exact?.decimalDigitCount ?? lastGood?.answer.decimalDigitCount ?? 0
@@ -805,6 +1004,12 @@ final class BarModel {
         let options = math
         let bindings = scope.bindings
         let expression = pendingConversionSource ?? typed
+        let sourceLength = expression.utf16.count
+        let pastes = pastedValues.filter {
+            $0.range.location >= 0 && $0.range.location <= sourceLength && $0.range.length > 0 &&
+            $0.range.length <= sourceLength - $0.range.location
+        }
+        let pasted = pastes.count == 1 && pastes[0].range == NSRange(location: 0, length: expression.utf16.count) ? pastes[0] : nil
         let end = expression.last { !$0.isWhitespace }
         let newExpression = expression != presentedInput
         if newExpression { clear() }
@@ -873,9 +1078,35 @@ final class BarModel {
             }
             guard !Task.isCancelled, revision == generation else { return }
             let exact: Answer
+            var evaluationSource = expression
+            var evaluationBindings = bindings
+            var pastedBindings: [String: EngineValue] = [:]
+            var restoredFullLine = false
             if expression == presentedInput, let existing = self.exact { exact = existing }
-            else {
-                exact = await engine.evaluate(expression, bindings: bindings, captureValue: true, previewAssignment: true,
+            else if let pasted, let restored = await engine.replay(pasted.payload, math: options) {
+                guard !Task.isCancelled, revision == generation else { return }
+                exact = restored
+                restoredFullLine = true
+            } else {
+                if let pasted {
+                    evaluationSource = pasted.fallback
+                } else if !pastes.isEmpty {
+                    var prefix = "SangiPasted"
+                    while expression.contains(prefix) || evaluationBindings.keys.contains(where: { $0.hasPrefix(prefix) }) { prefix += "_" }
+                    for paste in pastes.sorted(by: { $0.range.location > $1.range.location }) {
+                        guard let range = Range(paste.range, in: evaluationSource) else { continue }
+                        if let native = await engine.restore(paste.payload) {
+                            let name = prefix + String(paste.range.location)
+                            pastedBindings[name] = native
+                            evaluationBindings[name] = native
+                            evaluationSource.replaceSubrange(range, with: "(\(name))")
+                        } else {
+                            evaluationSource.replaceSubrange(range, with: "(\(paste.fallback))")
+                        }
+                        guard !Task.isCancelled, revision == generation else { return }
+                    }
+                }
+                exact = await engine.evaluate(evaluationSource, bindings: evaluationBindings, captureValue: true, previewAssignment: true,
                                               diagnosticInput: typed, canonical: true, resuming: resume?.checkpoint, math: options)
             }
             await waitForQuiet()
@@ -891,6 +1122,9 @@ final class BarModel {
             }
             var next = exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
             var diagnostic = exact.diagnostic
+            if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
+                diagnostic = annotation.diagnostic(in: typed)
+            }
             if next?.isError == true || exact.text.isEmpty {
                 submitWhenEvaluated = false
                 restoreLastGood()
@@ -901,7 +1135,8 @@ final class BarModel {
             if case let .assign(name, rhs) = exact.intent {
                 source = String(rhs)
                 if expression == typed, expression != presentedInput {
-                    let updated = await scope.updating(name, source: source, answer: exact, using: engine, math: options)
+                    let updated = await scope.updating(name, source: source, answer: exact, using: engine,
+                                                       math: options, captured: pastedBindings)
                     guard !Task.isCancelled, revision == generation else { return }
                     guard let updated else {
                         submitWhenEvaluated = false
@@ -911,15 +1146,26 @@ final class BarModel {
                     }
                     pendingDefinitions = updated
                 }
-            } else { source = expression }
+            } else { source = evaluationSource }
             if exact.typed != typedForm || (newExpression && exact.typed?.isPolynomial == true) {
                 if let typed = exact.typed { requestedForm = typed }
                 else if typedForm == requestedForm { requestedForm = .exact }
                 typedForm = exact.typed
             }
+            if restoredFullLine, let pasted, let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue) {
+                requestedForm = exact.isInteger && form == .factored ? .factors : form
+            }
             let language = exact.codeLanguage ?? codeLanguage
             let code = Resolver.availableCode(for: exact, language: language)
-            let available = Resolver.offers(for: exact, code: code)
+            var available = Resolver.offers(for: exact, code: code)
+            if let pasted, restoredFullLine || expression == presentedInput,
+               let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue), !available.contains(form) {
+                switch form {
+                case .decimal where exact.isReal, .latex where exact.tree != nil, .code where code != nil,
+                     .scientific where exact.isReal: available.append(form)
+                default: break
+                }
+            }
             #if DEBUG
             if let launchForm {
                 if let form = available.first(where: { $0.id == launchForm }) { requestedForm = form }
@@ -945,9 +1191,18 @@ final class BarModel {
             switch selected {
             case .exact: break
             case let form where form == exact.polynomialForm: break
-            case .decimal where !exact.hasDecimal && !exact.approximate: break
-            case .latex: shown = Answer(text: exact.tree?.latex ?? exact.text, approximate: exact.approximate)
-            case .code: shown = Answer(text: code ?? exact.text, approximate: exact.approximate, codeLanguage: language)
+            case .decimal where !exact.hasDecimal && !exact.approximate && pasted?.payload.form != .decimal: break
+            case .latex:
+                let latex = exact.tree?.latex ?? exact.text
+                shown = Answer(text: exact.visibleConditions.isEmpty ? latex : AnswerForm.conditionedLatex(latex),
+                               approximate: exact.approximate, conditions: exact.conditions)
+            case .code:
+                shown = Answer(text: code ?? exact.text, approximate: exact.approximate, codeLanguage: language,
+                               conditions: exact.conditions.map { condition in
+                                   var condition = condition
+                                   condition.vanished = true
+                                   return condition
+                               })
             case let other:
                 let captured: EngineValue? = if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve, exact.note == nil {
                     exact.value
@@ -956,10 +1211,18 @@ final class BarModel {
                     else if other == .base, let title = exact.baseTitle { "0 to " + title.lowercased() }
                     else { "" }
                 let formatMath = other == .decimal ? math : options
-                shown = await engine.evaluate(formatSource, form: other, bindings: captured == nil ? bindings : [:],
-                                              captureValue: other == .factors || other.isPolynomial, diagnosticInput: typed,
-                                              resuming: resume?.key == key ? resume?.checkpoint : nil,
-                                              formatting: captured, math: formatMath, preview: !newExpression, hold: hold)
+                if other.isPolynomial, exact.isPolynomial, let value = exact.value {
+                    shown = await engine.format(FormRequest(other.id), value: value, math: formatMath,
+                                                resuming: resume?.key == key ? resume?.checkpoint : nil, hold: hold)
+                } else if !pastes.isEmpty, let value = exact.value, other != .base {
+                    shown = await engine.format(FormRequest(other.id), value: value, math: formatMath,
+                                                resuming: resume?.key == key ? resume?.checkpoint : nil, hold: hold)
+                } else {
+                    shown = await engine.evaluate(formatSource, form: other, bindings: captured == nil ? evaluationBindings : [:],
+                                                  captureValue: other == .factors || other.isPolynomial, diagnosticInput: typed,
+                                                  resuming: resume?.key == key ? resume?.checkpoint : nil,
+                                                  formatting: captured, math: formatMath, preview: !newExpression, hold: hold)
+                }
                 guard !Task.isCancelled, revision == generation else { return }
                 if shown.stopped { return halt(shown, source: expression, key: key, preserve: alternate != nil) }
                 if shown.isBusy {
@@ -979,6 +1242,7 @@ final class BarModel {
                 }
             }
             let publishing = Engine.signposts.beginInterval("Publish answer", id: Engine.signposts.makeSignpostID())
+            if shown.conditions.isEmpty { shown.conditions = exact.conditions }
             if shownForm != selected || answer != shown.text { copied = false }
             self.exact = exact
             recovery = nil
@@ -1201,7 +1465,9 @@ final class BarModel {
                   let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
                   writeCopy(png: png) else { return false }
         } else {
-            guard let copyText, writeCopy(copyText) else { return false }
+            guard let copyText else { return false }
+            let item = retainedPayload.map { ResultClipboard(text: copyText, payload: $0) } ?? ResultClipboard(text: copyText)
+            guard writeCopy(item) else { return false }
         }
         AccessibilityNotification.Announcement("Copied. " + spokenAnswer).post()
         copyReset?.cancel()
@@ -1213,27 +1479,50 @@ final class BarModel {
         return true
     }
 
-    private func writeCopy(_ text: String = "", png: Data? = nil) -> Bool {
+    private func writeCopy(_ item: ResultClipboard? = nil, png: Data? = nil) -> Bool {
         #if DEBUG
         if let e2eClipboard {
             if let png { e2eClipboard.writeImage(png); return true }
-            return e2eClipboard.write(text)
+            return item.map { e2eClipboard.write($0.text, data: $0.data) } ?? false
         }
         #endif
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        if let png { return pasteboard.setData(png, forType: .png) }
-        return pasteboard.setString(text, forType: .string)
+        if let png {
+            pasteboard.clearContents()
+            return pasteboard.setData(png, forType: .png)
+        }
+        return item?.write(to: pasteboard) ?? false
     }
 
-    var canCopyResult: Bool { !isUnfinished && input == presentedInput && !answer.isEmpty }
+    private var recentPastes: [PastedValue]? {
+        if case .assign? = exact?.intent, !pastedValues.isEmpty { return pastedValues }
+        return nil
+    }
+
+    private var recentPayload: ResultClipboard.Payload? {
+        if case .assign? = exact?.intent { return nil }
+        return retainedPayload
+    }
+
+    private var retainedPayload: ResultClipboard.Payload? {
+        guard let exact, let snapshot = exact.value?.snapshot,
+              let source = exact.tree?.exactCopy(.plain, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact.isPolynomial)
+        else { return nil }
+        let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,
+                                                                     caretIsXOR: math.caretIsXOR, searchRange: exact.searchRange)
+        return .init(v: 1, value: snapshot, conditions: exact.conditions, fidelity: exact.isEstimate ? .estimate : exact.retainedFidelity,
+                     interpretation: interpretation, form: shownForm.id)
+    }
+
+    var canCopyResult: Bool { !isUnfinished && !answerStale && input == presentedInput && !answer.isEmpty }
     var canCopy: Bool { plot == nil && canCopyResult }
 
     /// A repeating decimal copies as 0.(476190); the overline mark has no plain-text form.
     var copyText: String? {
         guard canCopy else { return nil }
         return Resolver.copy(answer, tree: tree, form: shownForm.id, style: exactCopy,
-                             caretIsXOR: math.caretIsXOR, algebra: exact?.isPolynomial == true)
+                             caretIsXOR: math.caretIsXOR, algebra: exact?.isPolynomial == true, conditions: visibleConditions,
+                             estimate: exact?.isEstimate == true, searchRange: exact?.searchRange)
     }
 
     /// Divisor count from a prime factorisation: the product of each exponent plus one.

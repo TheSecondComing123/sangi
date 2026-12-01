@@ -76,7 +76,7 @@ class Algebra {
     const std::vector<std::string> &variables;
     Context context;
     std::vector<const char *> names;
-    std::set<std::string> guards;
+    std::vector<std::string> guards;
     bool hadVariableDenominator = false;
 
     slong degree(const fmpz_mpoly_struct *p) const {
@@ -128,15 +128,21 @@ class Algebra {
     void boundProduct(const fmpz_mpoly_struct *a, const fmpz_mpoly_struct *b) const {
         if (degree(a) + degree(b) > degreeLimit || a->length * b->length > 8192) tooLarge();
     }
+    void addGuard(const std::string &guard) {
+        if (std::find(guards.begin(), guards.end(), guard) == guards.end()) guards.push_back(guard);
+        if (guards.size() > 32) tooLarge();
+    }
     void requireNonzero(const Rational &r) {
         if (zero(r)) throw std::runtime_error("Division by zero");
         if (!constant(r.num())) {
             hadVariableDenominator = true;
             Factors factors(r.num(), context);
             if (factors.complete) {
-                for (slong i = 0; i < factors.value->num; ++i) guards.insert(print(factors.value->poly + i));
-            } else guards.insert(print(r.num()));
-            if (guards.size() > 32) tooLarge();
+                std::vector<std::string> divisors;
+                for (slong i = 0; i < factors.value->num; ++i) divisors.push_back(print(factors.value->poly + i));
+                std::sort(divisors.begin(), divisors.end());
+                for (const auto &divisor : divisors) addGuard(divisor);
+            } else addGuard(print(r.num()));
         }
     }
     Rational read(const Expression &e) {
@@ -321,14 +327,11 @@ class Algebra {
         result.value = print(remaining);
     }
 
-    std::string domain(const fmpz_mpoly_struct *denominator, std::vector<Condition> *conditions) {
-        std::string note;
-        Rational guard(context);
-        for (const auto &condition : guards) {
-            if (!note.empty()) note += ", ";
-            const auto start = note.size();
-            const bool parsed = (conditions || variables.size() == 1) &&
-                fmpz_mpoly_set_str_pretty(guard.num(), condition.c_str(), names.data(), context.value) == 0;
+    void domain(const fmpz_mpoly_struct *denominator, Result &result) {
+        Rational guard(context), quotient(context);
+        for (const auto &expression : guards) {
+            Condition condition{expression, expression + " ≠ 0"};
+            const bool parsed = fmpz_mpoly_set_str_pretty(guard.num(), expression.c_str(), names.data(), context.value) == 0;
             if (variables.size() == 1 && parsed && degree(guard.num()) == 1) {
                 Univariate line;
                 univariate(line, guard.num());
@@ -339,17 +342,20 @@ class Algebra {
                 fmpq_poly_get_coeff_fmpq(slope, line.value, 1);
                 fmpq_div(intercept, intercept, slope);
                 fmpq_neg(intercept, intercept);
-                note += variables[0] + " ≠ " + takeString(fmpq_get_str(nullptr, 10, intercept));
+                condition.symbol = variables[0];
+                condition.excluded = takeString(fmpq_get_str(nullptr, 10, intercept));
+                condition.text = condition.symbol + " ≠ " + condition.excluded;
                 fmpq_clear(slope);
                 fmpq_clear(intercept);
-            } else note += condition + " ≠ 0";
-            if (conditions) {
-                Rational quotient(context);
-                conditions->push_back({note.substr(start),
-                    !parsed || !fmpz_mpoly_divides(quotient.num(), denominator, guard.num(), context.value)});
             }
+            condition.vanished = !denominator || !parsed ||
+                !fmpz_mpoly_divides(quotient.num(), denominator, guard.num(), context.value);
+            if (condition.vanished) {
+                if (!result.note.empty()) result.note += ", ";
+                result.note += condition.text;
+            }
+            result.conditions.push_back(std::move(condition));
         }
-        return note;
     }
 
     Result polynomialOperation(std::vector<Rational> &args, Form form) {
@@ -398,7 +404,7 @@ public:
         if (names.empty()) names.push_back("x");
     }
 
-    Result run(const std::vector<Expression> &arguments, Form form, Form preferred, bool collectConditions) {
+    Result run(const std::vector<Expression> &arguments, Form form, Form preferred) {
         std::vector<Rational> args;
         for (const auto &e : arguments) args.push_back(read(e));
         const auto &r = args[0];
@@ -446,18 +452,17 @@ public:
                 }
             }
         }
-        result.note = domain(r.den(), collectConditions ? &result.conditions : nullptr);
+        domain(result.rootVariable.empty() && form < Form::gcd ? r.den() : nullptr, result);
         if (result.display.size() + result.value.size() > 24000 || result.note.size() > 12000) tooLarge();
-        result.restrictions.assign(guards.begin(), guards.end());
         return result;
     }
 };
 }
 
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
-                Form preferred, bool collectConditions) {
+                Form preferred) {
     try {
-        return Algebra(variables).run(arguments, form, preferred, collectConditions);
+        return Algebra(variables).run(arguments, form, preferred);
     } catch (const UnsupportedExponent &) {
         Result result;
         if (form != Form::automatic && form != Form::factored && form != Form::expanded)

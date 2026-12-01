@@ -24,6 +24,7 @@
 #include <memory>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -107,9 +108,10 @@ struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
     std::shared_ptr<const PolynomialWork> polynomial;
-    std::vector<std::string> restrictions;
+    std::vector<polynomial::Condition> conditions;
     std::string solutionVariable;
     bool boolean = false;
+    bool algebra = false;
 };
 
 struct EvaluationEvidence {
@@ -118,7 +120,6 @@ struct EvaluationEvidence {
     const char *kind = nullptr;
     const char *coverage = nullptr;
     bool estimate = false;
-    std::vector<polynomial::Condition> conditions;
 };
 
 struct FlintBarrier {
@@ -165,7 +166,10 @@ struct QalcRequest {
     std::shared_ptr<FlintBarrier> hold;
     const QalcValue *previous = nullptr;
     const QalcValue *formatted = nullptr;
+    std::vector<polynomial::Condition> conditions;
+    std::vector<polynomial::Condition> pastedGuards;
     std::string percent_start;
+    bool approximateInput = false;
     std::vector<std::pair<std::string, const QalcValue *>> bindings;
 };
 
@@ -191,6 +195,13 @@ int qalc_request_enter(QalcRequest *request) {
 
 void qalc_request_destroy(QalcRequest *request) { delete request; }
 void qalc_value_destroy(QalcValue *value) { delete value; }
+
+void qalc_request_approximate(QalcRequest *request) { request->approximateInput = true; }
+
+void qalc_request_add_guard(QalcRequest *request, const char *expression, const char *symbol, const char *excluded) {
+    if (request->pastedGuards.size() >= 32) return;
+    request->pastedGuards.push_back({expression, "", symbol, excluded});
+}
 
 void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *value) {
     request->bindings.emplace_back(name, value);
@@ -847,7 +858,6 @@ struct PolynomialWork {
     std::vector<Expression> arguments;
     PolynomialForm form;
     PolynomialForm preferred;
-    bool collectConditions;
     std::shared_ptr<FlintJob<polynomial::Result>> job;
 };
 
@@ -889,6 +899,21 @@ struct PolynomialSyntax {
         return Expression{'n', value.get_str(), {}};
     }
 
+    std::optional<Expression> retained(const QalcValue &value, unsigned depth = 0) {
+        auto operand = read(value.exact, depth + 1);
+        if (!operand || value.conditions.empty()) return operand;
+        Expression result{'r', {}, {std::move(*operand)}};
+        for (const auto &condition : value.conditions) {
+            ParseOptions symbols;
+            symbols.units_enabled = false;
+            symbols.variables_enabled = false;
+            auto guard = read(calculator->parse(condition.expression, symbols), depth + 1);
+            if (!guard) return {};
+            result.children.push_back(std::move(*guard));
+        }
+        return result;
+    }
+
     std::optional<Expression> read(const MathStructure &m, unsigned depth = 0) {
         if (++nodes > 512 || depth > 48) { tooLarge = true; return {}; }
         if (m.isNumber() && m.number().isRational() && !m.isApproximate()) {
@@ -902,18 +927,7 @@ struct PolynomialSyntax {
         if (m.isVariable() && m.variable()->isKnown()) {
             for (const auto &[name, bound] : request.bindings) {
                 if (m.variable()->referenceName() != name) continue;
-                auto value = read(bound->exact, depth + 1);
-                if (!value || bound->restrictions.empty()) return value;
-                Expression result{'r', {}, {std::move(*value)}};
-                for (const auto &restriction : bound->restrictions) {
-                    ParseOptions symbols;
-                    symbols.units_enabled = false;
-                    symbols.variables_enabled = false;
-                    auto guard = read(calculator->parse(restriction, symbols), depth + 1);
-                    if (!guard) return {};
-                    result.children.push_back(std::move(*guard));
-                }
-                return result;
+                return retained(*bound, depth);
             }
             return {};
         }
@@ -2854,6 +2868,575 @@ static bool containsUnitQuantity(const MathStructure &term) {
     return false;
 }
 
+static std::string domainExpression(const MathStructure &m) {
+    PrintOptions print;
+    print.use_unicode_signs = false;
+    print.number_fraction_format = FRACTION_FRACTIONAL;
+    print.short_multiplication = false;
+    print.min_exp = EXP_NONE;
+    auto display = m;
+    display.format(print);
+    return display.print(print);
+}
+
+static bool domainPureFunction(int id) {
+    return isForwardTrig(id) || id == FUNCTION_ID_SQRT || id == FUNCTION_ID_ROOT ||
+        id == FUNCTION_ID_LOG || id == FUNCTION_ID_LOGN || id == FUNCTION_ID_EXP ||
+        id == FUNCTION_ID_ABS || id == FUNCTION_ID_ASIN || id == FUNCTION_ID_ACOS ||
+        id == FUNCTION_ID_ATAN || id == FUNCTION_ID_SINH || id == FUNCTION_ID_COSH || id == FUNCTION_ID_TANH;
+}
+
+static bool domainCanEvaluate(const MathStructure &m, unsigned depth = 0) {
+    if (depth > 32) return false;
+    if (m.isVariable() && m.variable()->isKnown()) {
+        const auto &name = m.variable()->referenceName();
+        return name == "pi" || name == "e" || name == "i";
+    }
+    if (m.isFunction() && !domainPureFunction(m.function()->id())) return false;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!domainCanEvaluate(m[i], depth + 1)) return false;
+    return true;
+}
+
+// Clipboard snapshots are a bounded value grammar. The decoder constructs nodes
+// directly, so no clipboard string is passed to libqalculate's expression parser.
+class ValueSnapshot {
+    static constexpr unsigned maxNodes = 1100;
+    static constexpr size_t maxBytes = 60 * 1024;
+    unsigned nodes = 0;
+
+    static bool atom(const std::string &s) {
+        return !s.empty() && s.size() <= 128 && s.find_first_of(" \t\n\r") == std::string::npos;
+    }
+
+    static bool hexDigits(const std::string &s) {
+        const auto start = !s.empty() && s[0] == '-' ? 1u : 0u;
+        return s.size() > start && s.size() <= 4097 &&
+            std::all_of(s.begin() + start, s.end(), [](unsigned char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            });
+    }
+
+    static bool writeFloat(std::ostream &out, mpfr_srcptr value) {
+        if (!mpfr_number_p(value) || mpfr_get_prec(value) > 4096) return false;
+        mpz_class mantissa;
+        const auto exponent = mpfr_get_z_2exp(mantissa.get_mpz_t(), value);
+        if (!mpfr_zero_p(value) && (exponent < -1'000'000 || exponent > 1'000'000)) return false;
+        out << (mpfr_zero_p(value) ? 0 : exponent) << ' ' << mantissa.get_str(16) << ' ';
+        return true;
+    }
+
+    static bool readFloat(std::istream &in, Number &number) {
+        long exponent;
+        std::string mantissa;
+        if (!(in >> exponent >> mantissa) || exponent < -1'000'000 || exponent > 1'000'000 || !hexDigits(mantissa))
+            return false;
+        mpz_class value(mantissa, 16);
+        auto bits = mpz_sizeinbase(value.get_mpz_t(), 2);
+        if (bits > 4096) return false;
+        mpfr_t decoded;
+        mpfr_init2(decoded, std::max<size_t>(bits, 2));
+        mpfr_set_z_2exp(decoded, value.get_mpz_t(), exponent, MPFR_RNDN);
+        number.setInternal(decoded);
+        for (auto *endpoint : {&number.internalLowerFloat(), &number.internalUpperFloat()}) {
+            mpfr_set_prec(*endpoint, mpfr_get_prec(decoded));
+            mpfr_set(*endpoint, decoded, MPFR_RNDN);
+        }
+        mpfr_clear(decoded);
+        return true;
+    }
+
+    static bool writeNumber(std::ostream &out, const Number &number) {
+        if (number.hasImaginaryPart()) {
+            out << "j ";
+            return writeNumber(out, number.realPart()) && writeNumber(out, number.imaginaryPart());
+        }
+        if (number.isInfinite()) { out << (number.isNegative() ? "m " : "p "); return true; }
+        const int precision = number.precision();
+        if (precision < -1 || precision > 1233) return false;
+        if (number.isRational()) {
+            mpq_class rational(number.internalRational());
+            if (mpz_sizeinbase(mpq_numref(rational.get_mpq_t()), 2) > 16384 ||
+                mpz_sizeinbase(mpq_denref(rational.get_mpq_t()), 2) > 16384) return false;
+            out << "q " << precision << ' ' << number.isApproximate() << ' '
+                << rational.get_num().get_str(16) << ' ' << rational.get_den().get_str(16) << ' ';
+            return true;
+        }
+        if (!number.isFloatingPoint()) return false;
+        out << (number.isInterval() ? "i " : "f ") << precision << ' ';
+        return writeFloat(out, number.internalLowerFloat()) &&
+            (!number.isInterval() || writeFloat(out, number.internalUpperFloat()));
+    }
+
+    static bool readNumber(std::istream &in, Number &number, bool complex = true) {
+        char tag;
+        if (!(in >> tag)) return false;
+        if (tag == 'j' && complex) {
+            Number imag;
+            if (!readNumber(in, number, false) || !readNumber(in, imag, false)) return false;
+            number.setImaginaryPart(imag);
+            return true;
+        }
+        if (tag == 'p' || tag == 'm') {
+            if (tag == 'p') number.setPlusInfinity(); else number.setMinusInfinity();
+            return true;
+        }
+        int precision;
+        if (!(in >> precision) || precision < -1 || precision > 1233) return false;
+        if (tag == 'q') {
+            bool approximate;
+            std::string numerator, denominator;
+            if (!(in >> approximate >> numerator >> denominator) || !hexDigits(numerator) || !hexDigits(denominator))
+                return false;
+            mpz_class n(numerator, 16), d(denominator, 16);
+            if (d <= 0) return false;
+            mpq_class rational(n, d);
+            rational.canonicalize();
+            number.setInternal(*reinterpret_cast<const mpq_t *>(rational.get_mpq_t()));
+            number.setApproximate(approximate);
+        } else if (tag == 'f' || tag == 'i') {
+            if (!readFloat(in, number)) return false;
+            if (tag == 'i') {
+                Number lower(number), upper;
+                if (!readFloat(in, upper) || lower.isGreaterThan(upper) || !number.setInterval(lower, upper)) return false;
+                if (number.isFloatingPoint()) {
+                    mpfr_set_prec(number.internalLowerFloat(), mpfr_get_prec(lower.internalLowerFloat()));
+                    mpfr_set_prec(number.internalUpperFloat(), mpfr_get_prec(upper.internalUpperFloat()));
+                    mpfr_set(number.internalLowerFloat(), lower.internalLowerFloat(), MPFR_RNDN);
+                    mpfr_set(number.internalUpperFloat(), upper.internalUpperFloat(), MPFR_RNDN);
+                }
+            }
+        } else return false;
+        number.setPrecision(precision);
+        return true;
+    }
+
+    static const std::map<char, StructureType> &operators() {
+        static const std::map<char, StructureType> types{
+            {'+', STRUCT_ADDITION}, {'*', STRUCT_MULTIPLICATION}, {'/', STRUCT_DIVISION},
+            {'^', STRUCT_POWER}, {'-', STRUCT_NEGATE}, {'~', STRUCT_INVERSE}, {'[', STRUCT_VECTOR},
+        };
+        return types;
+    }
+
+    bool writeNode(std::ostream &out, const MathStructure &m, unsigned depth) {
+        if (++nodes > maxNodes || depth >= 32 || out.tellp() > maxBytes) return false;
+        if (m.isNumber()) { out << "n "; return writeNumber(out, m.number()); }
+        if (m.isVariable() || m.isSymbolic()) {
+            const auto &name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
+            if (!atom(name)) return false;
+            if (!m.isSymbolic() && m.variable()->isKnown()) {
+                if (!domainCanEvaluate(m)) return false;
+                out << "c " << name << ' ';
+            } else out << (m.isSymbolic() ? "s " : "v ") << name << ' ';
+            return true;
+        }
+        if (m.isUnit() || (m.isFunction() && dynamic_cast<const AngleUnitToken *>(m.function()))) {
+            const bool opaque = !m.isUnit();
+            const auto *unit = opaque ? static_cast<const AngleUnitToken *>(m.function())->unit : m.unit();
+            const auto &name = unit->referenceName();
+            const auto *prefix = opaque ? nullptr : m.prefix();
+            if (!atom(name) || (prefix && !atom(prefix->referenceName()))) return false;
+            out << (opaque ? "a " : "u ") << name << ' ' << (prefix ? prefix->referenceName() : "-") << ' ';
+            return true;
+        }
+        if (m.isFunction()) {
+            int id = m.function()->id(), angle = -1, implicitLogBase = 0;
+            if (const auto *call = symbolicCall(m)) {
+                id = call->nativeID;
+                if (isForwardTrig(id)) angle = int(call->angle);
+                else implicitLogBase = call->logBase;
+            }
+            if (!domainPureFunction(id)) return false;
+            out << "g " << id << ' ' << angle << ' ' << m.size() + (implicitLogBase != 0) << ' ';
+            for (size_t i = 0; i < m.size(); ++i)
+                if (!writeNode(out, m[i], depth + 1)) return false;
+            return !implicitLogBase || writeNode(out, MathStructure(implicitLogBase), depth + 1);
+        }
+        for (const auto &[tag, type] : operators()) {
+            if (m.type() != type) continue;
+            out << tag << ' ' << m.size() << ' ';
+            for (size_t i = 0; i < m.size(); ++i)
+                if (!writeNode(out, m[i], depth + 1)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    bool readNode(std::istream &in, Calculator *c, MathStructure &m, unsigned depth) {
+        char tag;
+        if (++nodes > maxNodes || depth >= 32 || !(in >> tag)) return false;
+        if (tag == 'n') {
+            Number number;
+            if (!readNumber(in, number)) return false;
+            m.set(number);
+            return true;
+        }
+        if (tag == 's' || tag == 'v' || tag == 'c' || tag == 'u' || tag == 'a') {
+            std::string name;
+            if (!(in >> name) || !atom(name)) return false;
+            if (tag == 's') { m.set(name, false, true); return true; }
+            if (tag == 'v') {
+                auto *variable = c->getActiveVariable(name);
+                if (variable && !variable->isKnown()) m.set(variable);
+                else m.set(name, false, true);
+                return true;
+            }
+            if (tag == 'c') {
+                if (name != "pi" && name != "e" && name != "i") return false;
+                auto *constant = c->getActiveVariable(name);
+                if (!constant) return false;
+                m.set(constant);
+                return true;
+            }
+            std::string prefixName;
+            if (!(in >> prefixName) || !atom(prefixName)) return false;
+            auto *unit = c->getActiveUnit(name);
+            auto *prefix = prefixName == "-" ? nullptr : c->getPrefix(prefixName);
+            if (!unit || (prefixName != "-" && !prefix)) return false;
+            m.set(unit, prefix);
+            return tag == 'u' || substituteAngleUnits(c, m, false);
+        }
+        unsigned count;
+        if (tag == 'g') {
+            int id, angle;
+            if (!(in >> id >> angle >> count) || !domainPureFunction(id) || count < 1 || count > 2)
+                return false;
+            auto *function = c->getFunctionById(id);
+            if (!function || count < function->minargs() || count > function->maxargs()) return false;
+            if (angle != -1) {
+                if (!isForwardTrig(id) || angle < 0 || angle > int(AngleNotation::quantity)) return false;
+                function = symbolicTrig(id, static_cast<AngleNotation>(angle));
+            }
+            m.set(function, nullptr);
+        } else {
+            const auto type = operators().find(tag);
+            if (type == operators().end() || !(in >> count) || count > maxNodes - nodes) return false;
+            if ((tag == '^' || tag == '/') && count != 2) return false;
+            if ((tag == '-' || tag == '~') && count != 1) return false;
+            if ((tag == '+' || tag == '*') && count < 2) return false;
+            m.setType(type->second);
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            MathStructure child;
+            if (!readNode(in, c, child, depth + 1)) return false;
+            m.addChild(child);
+        }
+        return true;
+    }
+
+public:
+    std::string write(const QalcValue &value) {
+        if (value.polynomial) return {};
+        std::ostringstream out;
+        if (!value.solutionVariable.empty()) {
+            if (!atom(value.solutionVariable)) return {};
+            out << "solution " << value.solutionVariable << ' ';
+        } else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
+        if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
+        return out.str();
+    }
+
+    std::optional<QalcValue> read(const char *snapshot) {
+        if (std::strlen(snapshot) > maxBytes) return {};
+        std::istringstream in(snapshot);
+        std::string kind;
+        if (!(in >> kind)) return {};
+        QalcValue value;
+        if (kind == "algebra") value.algebra = true;
+        else if (kind == "boolean") value.boolean = true;
+        else if (kind == "solution") {
+            if (!(in >> value.solutionVariable) || !atom(value.solutionVariable)) return {};
+        } else if (kind != "value") return {};
+        if (!readNode(in, shared(), value.exact, 0)) return {};
+        if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
+        if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
+        in >> std::ws;
+        if (!in.eof()) return {};
+        return value;
+    }
+};
+
+char *qalc_value_snapshot(const QalcValue *value) {
+    const auto snapshot = ValueSnapshot().write(*value);
+    return snapshot.empty() ? nullptr : strdup(snapshot.c_str());
+}
+
+static const MathStructure *divisor(const MathStructure &m) {
+    if (m.isDivision() && m.size() == 2) return &m[1];
+    if (m.isInverse() && m.size() == 1) return &m[0];
+    if (m.isPower() && m.size() == 2 && m[1].representsNegative()) return &m[0];
+    return nullptr;
+}
+
+static bool hasAlgebraicDivisor(const MathStructure &m) {
+    if (const auto *d = divisor(m); d && d->containsType(STRUCT_ADDITION)) return true;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (hasAlgebraicDivisor(m[i])) return true;
+    return false;
+}
+
+static bool algebraSymbol(const MathStructure &m, const std::string &name) {
+    return (m.isSymbolic() && m.symbol() == name) ||
+        (m.isVariable() && m.variable()->referenceName() == name);
+}
+
+static bool containsAlgebraSymbol(const MathStructure &m, const std::string &name) {
+    if (algebraSymbol(m, name)) return true;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (containsAlgebraSymbol(m[i], name)) return true;
+    return false;
+}
+
+static std::string symbolName(const MathStructure &m) {
+    if (m.isSymbolic()) return m.symbol();
+    return m.isVariable() ? m.variable()->referenceName() : "";
+}
+
+static const MathStructure *findAlgebraSymbol(const MathStructure &m, const std::string &name) {
+    if (algebraSymbol(m, name)) return &m;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (const auto *symbol = findAlgebraSymbol(m[i], name)) return symbol;
+    return nullptr;
+}
+
+static void expandGuardBindings(MathStructure &m, Calculator *calculator, const QalcRequest &request) {
+    for (const auto &[name, binding] : request.bindings)
+        if (auto *variable = calculator->getActiveVariable(name))
+            m.replace(MathStructure(variable), binding->exact);
+}
+
+static bool prepareRetainedSubstitutions(MathStructure &m, Calculator *calculator, const QalcRequest &request) {
+    if (calculator->aborted()) return false;
+    bool changed = false;
+    if (isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3) {
+        auto operand = m[0];
+        expandGuardBindings(operand, calculator, request);
+        const auto name = symbolName(m[1]);
+        if (!name.empty()) {
+            if (const auto *symbol = findAlgebraSymbol(operand, name)) {
+                m[1].set(*symbol);
+                m.childUpdated(2);
+            }
+        }
+        m[0].set(operand);
+        m.childUpdated(1);
+        changed = true;
+    }
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (prepareRetainedSubstitutions(m[i], calculator, request)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+static bool showsDivisor(const MathStructure &m, const MathStructure &guard, bool inDenominator = false) {
+    if (inDenominator && (m == guard || domainExpression(m) == domainExpression(guard))) return true;
+    const auto *denominator = divisor(m);
+    for (size_t i = 0; i < m.size(); ++i) {
+        const bool inside = &m[i] == denominator || (inDenominator &&
+            (m.isMultiplication() || (m.isPower() && i == 0) ||
+             ((isCall(m, FUNCTION_ID_SQRT) || isCall(m, FUNCTION_ID_ROOT)) && i == 0)));
+        if (showsDivisor(m[i], guard, inside)) return true;
+    }
+    return false;
+}
+
+class RetainedDomain {
+    Calculator *calculator;
+    const QalcRequest &request;
+    EvaluationOptions options;
+    using Condition = polynomial::Condition;
+    using Conditions = std::vector<Condition>;
+
+    static bool variableDependent(const MathStructure &m) {
+        return m.containsUnknowns() || symbolic(m);
+    }
+
+    void add(Conditions &conditions, Condition condition) {
+        for (const auto &existing : conditions)
+            if (existing.expression == condition.expression ||
+                (!condition.symbol.empty() && condition.symbol == existing.symbol && condition.excluded == existing.excluded))
+                return;
+        if (conditions.size() >= 32 || condition.expression.size() > 4096) { tooLarge = true; return; }
+        conditions.push_back(std::move(condition));
+    }
+
+    Condition makeCondition(const MathStructure &m) {
+        const std::string expression = domainExpression(m);
+        if (m.isSymbolic() || (m.isVariable() && !m.variable()->isKnown())) {
+            const std::string name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
+            return {expression, name + " ≠ 0", name, "0"};
+        }
+        return {expression, expression + " ≠ 0"};
+    }
+
+    MathStructure parse(const std::string &expression) {
+        auto syntax = options.parse_options;
+        syntax.angle_unit = ANGLE_UNIT_RADIANS;
+        // Only explicit angle units are admitted in guard syntax. Keep other ambiguously
+        // named units (notably t) as algebra symbols.
+        syntax.units_enabled = expression.find("deg") != std::string::npos ||
+            expression.find("rad") != std::string::npos || expression.find("°") != std::string::npos ||
+            expression.find("turn") != std::string::npos || expression.find("gon") != std::string::npos;
+        return calculator->parse(expression, syntax);
+    }
+
+    void substitute(Conditions &conditions, const MathStructure &symbol, const MathStructure &value) {
+        Conditions remaining;
+        auto replacement = value;
+        expandGuardBindings(replacement, calculator, request);
+        for (const auto &condition : conditions) {
+            auto guard = parse(condition.expression);
+            bool replaced = guard.replace(symbol, replacement);
+            const auto name = symbolName(symbol);
+            // Polynomial snapshots use literal symbols, which may have a native unknown counterpart.
+            if (!name.empty()) {
+                replaced |= guard.replace(MathStructure(name, true), replacement);
+                auto *variable = calculator->getActiveVariable(name);
+                if (variable && !variable->isKnown()) replaced |= guard.replace(MathStructure(variable), replacement);
+            }
+            if (!replaced) { add(remaining, condition); continue; }
+            if (domainCanEvaluate(guard)) {
+                auto exact = options;
+                exact.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+                auto checked = evaluated(guard, exact);
+                if (checked.isUndefined() || checked.isZero()) { violated = true; continue; }
+                if (!variableDependent(checked) && checked.representsNonZero()) continue;
+                if (variableDependent(checked)) guard = checked;
+            }
+            add(remaining, makeCondition(guard));
+        }
+        conditions = std::move(remaining);
+    }
+
+    void addDivisor(const MathStructure &m, Conditions &conditions) {
+        if (!variableDependent(m)) return;
+        if (m.isMultiplication()) {
+            for (size_t i = 0; i < m.size(); ++i) addDivisor(m[i], conditions);
+        } else add(conditions, makeCondition(m));
+    }
+
+    void collect(const MathStructure &m, Conditions &conditions) {
+        if (calculator->aborted() || violated || tooLarge) return;
+        if (m.isVariable() && m.variable()->isKnown()) {
+            if (request.bindings.empty()) return;
+            for (const auto &[name, value] : request.bindings) {
+                if (m.variable()->referenceName() != name) continue;
+                for (const auto &condition : value->conditions) add(conditions, condition);
+                return;
+            }
+        }
+        if (isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3) {
+            Conditions operand;
+            collect(m[0], operand);
+            substitute(operand, m[1], m[2]);
+            for (auto &condition : operand) add(conditions, std::move(condition));
+            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+            return;
+        }
+        std::string binder;
+        if (m.isFunction() && m.size()) {
+            const int id = m.function()->id();
+            if (id == FUNCTION_ID_LIMIT) binder = m.size() > 2 ? symbolName(m[2]) : "x";
+            else if (id == FUNCTION_ID_SUM || id == FUNCTION_ID_PRODUCT)
+                binder = m.size() > 3 ? symbolName(m[3]) : "x";
+            else if (id == FUNCTION_ID_INTEGRATE && m.size() >= 3 && !m[1].isUndefined() && !m[2].isUndefined())
+                binder = m.size() > 3 ? symbolName(m[3]) : "x";
+            else if (id == FUNCTION_ID_DIFFERENTIATE && m.size() > 3 && !m[3].isUndefined()) {
+                Conditions operand;
+                collect(m[0], operand);
+                substitute(operand, m[1], m[3]);
+                for (auto &condition : operand) add(conditions, std::move(condition));
+                for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+                return;
+            }
+        }
+        if (!binder.empty()) {
+            Conditions operand;
+            collect(m[0], operand);
+            for (auto &condition : operand)
+                if (!containsAlgebraSymbol(parse(condition.expression), binder)) add(conditions, std::move(condition));
+            for (size_t i = 1; i < m.size(); ++i) collect(m[i], conditions);
+            return;
+        }
+        for (size_t i = 0; i < m.size(); ++i) collect(m[i], conditions);
+        if (const auto *denominator = divisor(m)) {
+            auto expanded = *denominator;
+            if (!request.bindings.empty()) expandGuardBindings(expanded, calculator, request);
+            if (options.parse_options.angle_unit == ANGLE_UNIT_DEGREES) applyDegreeDefaults(calculator, expanded);
+            addDivisor(expanded, conditions);
+        }
+    }
+
+public:
+    bool violated = false, tooLarge = false, invalidPaste = false;
+    RetainedDomain(Calculator *c, const QalcRequest &request, EvaluationOptions options)
+        : calculator(c), request(request), options(options) {
+        this->options.parse_options.units_enabled = false;
+        this->options.parse_options.preserve_format = true;
+    }
+
+    void read(const MathStructure &m, Conditions &conditions) {
+        collect(m, conditions);
+        for (const auto &pasted : request.pastedGuards) {
+            const auto guard = parse(pasted.expression);
+            if (!domainCanEvaluate(guard)) { invalidPaste = true; continue; }
+            if (!variableDependent(guard)) {
+                auto exact = options;
+                exact.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+                const auto checked = evaluated(guard, exact);
+                if (checked.isZero() || checked.isUndefined()) { violated = true; continue; }
+            }
+            auto condition = makeCondition(guard);
+            if (!pasted.symbol.empty()) {
+                condition.symbol = pasted.symbol;
+                condition.excluded = pasted.excluded;
+                condition.text = pasted.symbol + " ≠ " + pasted.excluded;
+            }
+            add(conditions, std::move(condition));
+        }
+    }
+
+    void visibility(const MathStructure &display, Conditions &conditions) {
+        for (auto &condition : conditions) {
+            auto guard = parse(condition.expression);
+            if (showsDivisor(display, guard)) { condition.vanished = false; continue; }
+            auto withUnits = options.parse_options;
+            withUnits.units_enabled = true;
+            condition.vanished = !showsDivisor(display, calculator->parse(condition.expression, withUnits));
+        }
+    }
+};
+
+static QalcValue *restoreSnapshot(const char *snapshot, const QalcRequest &request) {
+    auto exact = ValueSnapshot().read(snapshot);
+    if (!exact) return nullptr;
+    Calculator *c = shared();
+    c->beginTemporaryStopMessages();
+    RetainedDomain domain(c, request, EvaluationOptions{});
+    std::vector<polynomial::Condition> conditions;
+    domain.read(MathStructure(0), conditions);
+    c->endTemporaryStopMessages(false);
+    if (domain.violated || domain.tooLarge || domain.invalidPaste || conditions.size() != request.pastedGuards.size()) return nullptr;
+    exact->conditions = std::move(conditions);
+    return new QalcValue(std::move(*exact));
+}
+
+static std::string visibleDomain(const std::vector<polynomial::Condition> &conditions) {
+    std::string text;
+    for (const auto &condition : conditions) {
+        if (!condition.vanished) continue;
+        if (!text.empty()) text += ", ";
+        text += condition.text;
+    }
+    for (size_t pos = 0; (pos = text.find('-', pos)) != std::string::npos; pos += strlen("−"))
+        text.replace(pos, 1, "−");
+    return text.size() <= 180 ? text : "Original denominators must be nonzero";
+}
+
 static char *evaluate(Calculator *c, CalculatorSession &session, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous, EvaluationEvidence *evidence) {
@@ -2963,21 +3546,23 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         *flags = 0;
         return strdup("Plot");
     }
-    if (!request.formatted && to.empty() && !factor_field &&
+    const bool retainedAlgebra = request.formatted && request.formatted->algebra;
+    if ((!request.formatted || retainedAlgebra) && to.empty() && !factor_field &&
         (form == 0 || (form >= int(PolynomialForm::combined) && form <= int(PolynomialForm::division)))) {
         const auto command = polynomialCommand(parsed);
         const bool gcd = command == PolynomialForm::gcd || command == PolynomialForm::lcm;
         const bool explicitCommand = command != PolynomialForm::automatic && !gcd;
         const bool requested = form >= int(PolynomialForm::combined);
         const bool boundAlgebra = std::any_of(request.bindings.begin(), request.bindings.end(), [](const auto &binding) {
-            return !binding.second->restrictions.empty() || binding.second->exact.containsUnknowns();
+            return binding.second->algebra || !binding.second->conditions.empty() || binding.second->exact.containsUnknowns();
         });
-        const bool trySymbolForm = preferred != PolynomialForm::automatic && !requested && !explicitCommand &&
-            hasUnit(parsed) && !containsUnitQuantity(parsed);
-        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra || trySymbolForm) {
+        const bool algebraicRatio = hasUnit(parsed) && hasAlgebraicDivisor(parsed);
+        const bool trySymbolForm = (preferred != PolynomialForm::automatic || algebraicRatio || boundAlgebra) &&
+            !requested && !explicitCommand && hasUnit(parsed) && !containsUnitQuantity(parsed);
+        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra || trySymbolForm || retainedAlgebra) {
             MathStructure original;
             if (trySymbolForm) original = parsed;
-            if (explicitCommand || requested || trySymbolForm) {
+            if (!retainedAlgebra && (explicitCommand || requested || trySymbolForm)) {
                 auto symbols = eo.parse_options;
                 symbols.units_enabled = false;
                 parsed = c->parse(from, symbols);
@@ -2985,7 +3570,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             PolynomialSyntax syntax{c, request, eo};
             std::vector<Expression> arguments;
             bool valid = true;
-            if (command != PolynomialForm::automatic) {
+            if (retainedAlgebra) {
+                if (auto arg = syntax.retained(*request.formatted)) arguments.push_back(std::move(*arg));
+                else valid = false;
+            } else if (command != PolynomialForm::automatic) {
                 const size_t minimum = gcd || (command >= PolynomialForm::quotient && command <= PolynomialForm::divrem) ? 2 : 1;
                 valid = parsed.size() >= minimum && (gcd || parsed.size() == minimum);
                 for (size_t i = 0; valid && i < parsed.size(); ++i) {
@@ -2994,13 +3582,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 }
             } else if (auto arg = syntax.read(parsed)) arguments.push_back(std::move(*arg));
             else valid = false;
-            if (valid && symbolic(parsed)) {
+            if (valid && !retainedAlgebra && symbolic(parsed)) {
                 auto strict = eo.parse_options;
                 strict.limit_implicit_multiplication = true;
                 if (explicitCommand || requested || trySymbolForm) strict.units_enabled = false;
                 if (unknownPolynomialWord(c->parse(from, strict))) valid = false;
             }
-            if (valid && !requested && !factor && !expand && command == PolynomialForm::automatic &&
+            if (valid && !retainedAlgebra && !requested && !factor && !expand && command == PolynomialForm::automatic &&
                 linearDegree(arguments.front()) <= 1) valid = false;
             if (syntax.tooLarge && (requested || explicitCommand || parsed.containsUnknowns()) &&
                 !parsed.containsType(STRUCT_FUNCTION) && !hasUnit(parsed)) {
@@ -3012,7 +3600,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 return syntax.tooLarge ? fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT)
                                        : fail("Use polynomials with rational coefficients");
             }
-            if (valid && (requested || explicitCommand || !syntax.variables.empty())) {
+            if (valid && (requested || explicitCommand || !syntax.variables.empty() || retainedAlgebra)) {
                 auto mode = command;
                 if (!gcd && command < PolynomialForm::quotient) {
                     if (requested) mode = static_cast<PolynomialForm>(form);
@@ -3020,23 +3608,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     else if (expand) mode = PolynomialForm::expanded;
                 }
                 auto work = previous ? previous->polynomial : nullptr;
-                const bool collectConditions = evidence != nullptr;
                 if (!work || work->arguments != arguments || work->form != mode ||
-                    work->preferred != preferred || work->collectConditions != collectConditions) {
+                    work->preferred != preferred) {
                     std::vector<std::string> variables(syntax.variables.begin(), syntax.variables.end());
                     if (!PolynomialAdmission(variables).accepts(arguments)) {
                         c->endTemporaryStopMessages(false);
                         return fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT);
                     }
-                    auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode, preferred, collectConditions] {
-                        return polynomial::evaluate(arguments, variables, mode, preferred, collectConditions);
+                    auto job = FlintJob<polynomial::Result>::start([arguments, variables, mode, preferred] {
+                        return polynomial::evaluate(arguments, variables, mode, preferred);
                     }, &session, true);
                     if (!job) {
                         c->endTemporaryStopMessages(false);
                         return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
                     }
                     work = std::make_shared<PolynomialWork>(PolynomialWork{
-                        std::move(arguments), mode, preferred, collectConditions, std::move(job)});
+                        std::move(arguments), mode, preferred, std::move(job)});
                 }
                 const auto answer = work->job->wait(session, request.deadline, true);
                 if (!answer) {
@@ -3051,11 +3638,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         answer->error == "Polynomial exceeds the exact algebra size limit" ? QALC_STATUS_SIZE_LIMIT : QALC_STATUS_ERROR;
                     return fail(answer->error, status);
                 }
-                const bool accept = !trySymbolForm || answer->form == preferred;
+                const bool accept = !trySymbolForm || answer->form == preferred ||
+                    (preferred == PolynomialForm::automatic && (boundAlgebra || (answer->forms & 1)));
                 if (evidence && accept && (!answer->display.empty() || !answer->rootVariable.empty())) {
                     evidence->kind = !answer->rootVariable.empty() ? "solutions"
                         : (answer->forms & 1) ? "rational-expression" : "polynomial";
-                    evidence->conditions = answer->conditions;
                 }
                 auto emit = [&](const std::string &text, bool expressionResult) {
                     auto parseOptions = eo.parse_options;
@@ -3075,16 +3662,30 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         else { json = "[\"x\","; quote(json, text); json += ']'; }
                         *tree = strdup(json.c_str());
                     }
-                    if (note && !answer->note.empty()) {
-                        std::string domain = answer->note.size() <= 180 ? answer->note :
-                            "Original denominators must be nonzero";
-                        for (size_t pos = 0; (pos = domain.find('-', pos)) != std::string::npos; pos += strlen("−"))
-                            domain.replace(pos, 1, "−");
-                        *note = strdup(domain.c_str());
+                    request.conditions = answer->conditions;
+                    if (!request.pastedGuards.empty()) {
+                        RetainedDomain domain(c, request, eo);
+                        domain.read(MathStructure(0), request.conditions);
+                        if (domain.violated || domain.tooLarge || domain.invalidPaste) {
+                            c->endTemporaryStopMessages(false);
+                            if (domain.violated) return fail("Undefined", QALC_STATUS_UNDEFINED);
+                            if (domain.tooLarge) return fail("Too many conditions", QALC_STATUS_SIZE_LIMIT);
+                            return fail("Invalid condition");
+                        }
                     }
-                    if (value && expressionResult)
-                        *value = new QalcValue{c->parse(answer->value, parseOptions), nullptr, nullptr, answer->restrictions};
-                    *flags = 512 | (answer->forms << 10) |
+                    if (note && !request.conditions.empty()) {
+                        const auto domain = visibleDomain(request.conditions);
+                        if (!domain.empty()) *note = strdup(domain.c_str());
+                    }
+                    if (value && expressionResult) {
+                        auto retained = c->parse(answer->value, parseOptions);
+                        for (const char *name : {"x", "y", "z"})
+                            if (auto *variable = c->getActiveVariable(name); variable && !variable->isKnown())
+                                retained.replace(MathStructure(name, true), MathStructure(variable));
+                        if (request.approximateInput) retained.setApproximate(true, true);
+                        *value = new QalcValue{std::move(retained), nullptr, nullptr, request.conditions, {}, false, true};
+                    }
+                    *flags = 512 | (request.approximateInput ? 1 : 0) | (answer->forms << 10) |
                         ((answer->form == PolynomialForm::automatic ? 0 : int(answer->form) - 8) << 15);
                     c->endTemporaryStopMessages(false);
                     return strdup(output.c_str());
@@ -3101,10 +3702,19 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     from = input = "solve((" + answer->value + ")=0," + answer->rootVariable + ")";
                     parsed = c->parse(from, eo.parse_options);
                     result_note = answer->note;
+                    request.conditions = answer->conditions;
                 } else if (accept && !answer->display.empty()) return emit(answer->display, true);
             }
             if (trySymbolForm) parsed = original;
         }
+    }
+    RetainedDomain domain(c, request, eo);
+    if (request.formatted) request.conditions = request.formatted->conditions;
+    else if (polynomialZeros < 0) domain.read(parsed, request.conditions);
+    if (domain.violated || domain.tooLarge || domain.invalidPaste) {
+        c->endTemporaryStopMessages(false);
+        return domain.violated ? fail("Undefined", QALC_STATUS_UNDEFINED)
+            : domain.tooLarge ? fail("Too many conditions", QALC_STATUS_SIZE_LIMIT) : fail("Invalid condition");
     }
     struct IntegralContext {
         Calculator *calculator;
@@ -3189,6 +3799,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             prepared = c->parse(from, angleSyntax);
         changed = prepareSymbolicCalls(c, prepared, degrees);
     }
+    if (!request.formatted && !request.bindings.empty() &&
+        prepared.containsFunction(c->getFunctionById(FUNCTION_ID_REPLACE)))
+        changed |= prepareRetainedSubstitutions(prepared, c, request);
     changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo)) || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
@@ -3648,6 +4261,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool real = !boolean && result.representsReal() && !result.containsUnknowns();
     std::string sanity_warning;
+    if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
     bool factored = false;
     if (factor || form == 4) {
@@ -3676,7 +4290,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         rest *= power;
                     }
                     if (note) *note = strdup(std::to_string(rest.get_str().size()).c_str());
-                    if (value) *value = new QalcValue{exact, work};
+                    if (value) *value = new QalcValue{exact, work, nullptr, request.conditions};
                     *flags = 8 | 256;
                     if (work->found.empty()) return nullptr;
                     std::string partial = original < 0 ? "−" : "";
@@ -3910,7 +4524,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             }
             if (decimal_digits && form == 0)
                 *decimal_digits = static_cast<int>(mpz_class(n).get_str().size() - negative);
-            if (value && !formatOnly) *value = new QalcValue{exact, nullptr};
+            if (value && !formatOnly) *value = new QalcValue{exact, nullptr, nullptr, request.conditions};
             *flags = result_flags;
             return strdup(digits.c_str());
         }
@@ -4030,11 +4644,17 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (c->aborted()) return nullptr;
     if (!error.empty()) result_flags |= 4;
     *flags = result_flags;
+    if (!request.conditions.empty() && polynomialZeros < 0) {
+        c->beginTemporaryStopMessages();
+        domain.visibility(display, request.conditions);
+        c->endTemporaryStopMessages(false);
+        if (result_note.empty()) result_note = visibleDomain(request.conditions);
+    }
     if (note && !result_note.empty()) *note = strdup(result_note.c_str());
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
     if (value && !formatOnly && error.empty() && !answer.empty())
-        *value = new QalcValue{exact, nullptr, nullptr, {}, solve_variable, boolean};
+        *value = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean};
     if (evidence) {
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
@@ -4049,6 +4669,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
                            int *flags, int *decimal_digits, char **tree, char **message, char **note, QalcValue **value,
                            EvaluationEvidence *evidence) {
     request->status = QALC_STATUS_OK;
+    request->conditions.clear();
     if (qalc_request_cancelled(request)) {
         request->status = QALC_STATUS_STOPPED;
         return nullptr;
@@ -4108,6 +4729,23 @@ static bool onCalculatorThread(std::function<void()> work) {
     if (error != 0) return false;
     pthread_join(thread, nullptr);
     return true;
+}
+
+QalcValue *qalc_value_restore(const char *snapshot, QalcRequest *request) {
+    QalcValue *value = nullptr;
+    if (!onCalculatorThread([&] {
+        if (qalc_request_cancelled(request)) return;
+        request->deadline = Clock::now() + 30s;
+        {
+            CalculatorSession session(shared(), *request);
+            if (session.running()) value = restoreSnapshot(snapshot, *request);
+        }
+        if (request->status != QALC_STATUS_OK) {
+            delete value;
+            value = nullptr;
+        }
+    })) return nullptr;
+    return value;
 }
 
 char *qalc_eval(QalcRequest *request, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
@@ -4184,9 +4822,38 @@ static const char *valueKind(const MathStructure &value) {
     return "other";
 }
 
+static std::string conditionsJSON(const std::vector<polynomial::Condition> &conditions) {
+    std::string json = "[";
+    for (const auto &condition : conditions) {
+        if (json.size() > 1) json += ',';
+        std::string text = condition.text;
+        for (size_t pos = 0; (pos = text.find('-', pos)) != std::string::npos; pos += strlen("−"))
+            text.replace(pos, 1, "−");
+        json += "{\"text\":";
+        quote(json, text);
+        json += condition.vanished ? ",\"vanished\":true" : ",\"vanished\":false";
+        json += ",\"predicate\":{\"kind\":";
+        if (condition.symbol.empty()) {
+            json += "\"nonzero\",\"expression\":";
+            quote(json, condition.expression);
+        } else {
+            json += "\"notEqual\",\"symbol\":";
+            quote(json, condition.symbol);
+            json += ",\"value\":";
+            quote(json, condition.excluded);
+        }
+        json += "}}";
+    }
+    return json + ']';
+}
+
+char *qalc_request_conditions(const QalcRequest *request) {
+    return request->conditions.empty() ? nullptr : strdup(conditionsJSON(request->conditions).c_str());
+}
+
 static void evaluateTyped(QalcRequest *request, const char *expression, const QalcEvalOptions &options, QalcEvalResult *result) {
     EvaluationEvidence evidence;
-    const int form = legacyOptions(options, request->formatted != nullptr, evidence);
+    const int form = legacyOptions(options, request->formatted && !request->formatted->algebra, evidence);
     const int places = std::clamp(options.parameter.kind == QALC_PARAMETER_PLACES
         ? options.parameter.value : options.max_decimals, 0, 30);
     int flags = 8, digits = 0;
@@ -4219,18 +4886,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     else json += "null";
     if (evidence.coverage && std::strcmp(evidence.coverage, "searched") == 0)
         json += ",\"searchLower\":\"" + std::to_string(-rootRange) + "\",\"searchUpper\":\"" + std::to_string(rootRange) + "\"";
-    json += ",\"conditions\":[";
-    for (size_t i = 0; i < evidence.conditions.size(); ++i) {
-        if (i) json += ',';
-        const auto &condition = evidence.conditions[i];
-        std::string text = condition.text;
-        for (size_t pos = 0; (pos = text.find('-', pos)) != std::string::npos; pos += strlen("−"))
-            text.replace(pos, 1, "−");
-        json += "{\"text\":";
-        quote(json, text);
-        json += condition.vanished ? ",\"vanished\":true}" : ",\"vanished\":false}";
-    }
-    json += "],\"decimalDigits\":" + std::to_string(digits);
+    json += ",\"conditions\":" + conditionsJSON(request->conditions);
+    json += ",\"decimalDigits\":" + std::to_string(digits);
     json += ",\"offers\":{";
     auto offer = [&](const char *name, bool available) {
         quote(json, name);
@@ -4278,14 +4935,13 @@ void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalO
 }
 
 void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result) {
-    switch (options->form_id) {
-        case QALC_FORM_COMBINED: case QALC_FORM_EXPANDED:
-        case QALC_FORM_PARTIAL_FRACTIONS: case QALC_FORM_LONG_DIVISION: case QALC_FORM_BASE:
-            qalc_eval_result_clear(result);
-            result->status_code = QALC_STATUS_UNSUPPORTED;
-            result->message = strdup("This form cannot format a retained value");
-            return;
-        default: break;
+    const bool algebraForm = options->form_id == QALC_FORM_COMBINED || options->form_id == QALC_FORM_EXPANDED ||
+        options->form_id == QALC_FORM_PARTIAL_FRACTIONS || options->form_id == QALC_FORM_LONG_DIVISION;
+    if ((algebraForm && !value->algebra) || options->form_id == QALC_FORM_BASE) {
+        qalc_eval_result_clear(result);
+        result->status_code = QALC_STATUS_UNSUPPORTED;
+        result->message = strdup("This form cannot format a retained value");
+        return;
     }
     const auto *previous = request->formatted;
     request->formatted = value;

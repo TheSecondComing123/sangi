@@ -1,0 +1,316 @@
+[
+  {
+    "id": "cancel-poly",
+    "source": "(x^2-1)/(x-1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "x + 1",
+      "copy": "x + 1  (x ≠ 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cancel-poly-latex",
+    "source": "(x^2-1)/(x-1)",
+    "request": {
+      "form": "latex"
+    },
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "latex",
+      "selectedForm": "latex",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "x+1",
+      "copy": "x+1 \\quad (x \\neq 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cancel-scalar",
+    "source": "x/x",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1  (x ≠ 0)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "scalar-plus",
+    "source": "x/x+2",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "3",
+      "copy": "3  (x ≠ 0)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "double-hole",
+    "source": "(x^2-1)/(x-1)/(x+1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1  (x ≠ 1, x ≠ −1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        },
+        {
+          "text": "x ≠ −1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        }
+      ],
+      "visibleConditions": [
+        {
+          "text": "x ≠ 1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          }
+        },
+        {
+          "text": "x ≠ −1",
+          "vanished": true,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          }
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "trigger-visible",
+    "source": "x/(x^2+5x+6)-2/(x^2+4x+4)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": null,
+      "selectedForm": "combined",
+      "rowForms": [
+        "combined",
+        "factored",
+        "expanded",
+        "partial-fractions",
+        "latex"
+      ],
+      "answer": "(x² − 6) ∕ ((x + 2)² (x + 3))",
+      "copy": "(x^2 - 6)/((x + 2)^2*(x + 3))",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "text": "x ≠ −2",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          }
+        },
+        {
+          "text": "x ≠ −3",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-3"
+          }
+        }
+      ],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  }
+]

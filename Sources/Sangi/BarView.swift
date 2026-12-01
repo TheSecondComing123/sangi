@@ -167,13 +167,16 @@ struct BarView: View {
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
     private func answerLabel(_ shown: BarModel.Shown) -> String {
-        if let summary = shown.summary { return summary }
         let value = model.held == nil ? model.spokenAnswer : (shown.tree?.spoken ?? shown.answer)
-        if answerOwnsRelation(shown) { return value }
-        if model.canKeepGoing, let digits = model.partialDigits {
-            return "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
-        }
-        return shown.approximate ? value : "Equals " + value
+        let label: String
+        if let summary = shown.summary { label = summary }
+        else if answerOwnsRelation(shown) { label = value }
+        else if model.canKeepGoing, let digits = model.partialDigits {
+            label = "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
+        } else { label = shown.approximate ? value : "Equals " + value }
+        let prefix = shown.stale ? "Previous answer. " : ""
+        let conditions = shown.spokenConditions.map { ". " + $0 } ?? ""
+        return prefix + label + conditions
     }
 
     private func answerOwnsRelation(_ shown: BarModel.Shown) -> Bool {
@@ -190,10 +193,10 @@ struct BarView: View {
             if shown.plot != nil { EmptyView() }
             else if let summary = shown.summary { Text(summary).font(.system(size: bodySize)).e2eGlyph(summary) }
             else if let tree = shown.tree { MathView(node: tree, size: Theme.answerSize * scale, baselineLayout: inline,
-                                                           leadingFraction: shown.form.isPolynomial && !inline) }
+                                                           leadingFraction: shown.form.isPolynomial && !inline, muted: shown.stale) }
             else { Text(shown.answer).font(answerFont(shown)).e2eGlyph(shown.answer) }
         }
-        .foregroundStyle(Theme.ink)
+        .foregroundStyle(shown.stale ? Theme.ink3 : Theme.ink)
         .fixedSize()
     }
 
@@ -202,7 +205,7 @@ struct BarView: View {
         HStack(alignment: .top, spacing: Theme.rowGap) {
             Text(answerOwnsRelation(shown) ? "" : shown.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
-                .foregroundStyle(Theme.fnc)
+                .foregroundStyle(shown.stale ? Theme.ink3 : Theme.fnc)
                 .frame(width: Theme.gutterWidth * scale, height: longLine)
                 .accessibilityHidden(true)
             Group {
@@ -224,7 +227,7 @@ struct BarView: View {
                         .frame(height: min(max(answerSize.height, longLine), longHeight))
                 }
             }
-            .foregroundStyle(Theme.ink)
+            .foregroundStyle(shown.stale ? Theme.ink3 : Theme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(answerLabel(shown))
@@ -257,7 +260,7 @@ struct BarView: View {
                     if !answerOwnsRelation(shown) {
                         Text(shown.approximate ? "≈" : "=")
                             .font(Theme.math(relationSize))
-                            .foregroundStyle(Theme.fnc)
+                            .foregroundStyle(shown.stale ? Theme.ink3 : Theme.fnc)
                             .padding(.horizontal, relationSize * Theme.relationSpace)
                     }
                     answerView(shown, inline: true).e2eBaseline("answer-baseline").e2eGlyphs("answer")
@@ -710,7 +713,7 @@ struct BarView: View {
                     HStack(spacing: 6) {
                         HStack(spacing: 4) {
                             Text(fix.label).font(.system(size: buttonSize))
-                            InputMath(source: fix.example, size: buttonSize, compact: true)
+                            if !fix.example.isEmpty { InputMath(source: fix.example, size: buttonSize, compact: true) }
                         }
                         Text("⌘↩").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                     }
@@ -793,6 +796,7 @@ struct BarView: View {
     /// The Settings segmented control and "⇥ next", pulled left so the first label sits on the text line; a note on the right.
     private func formsLine(_ shown: BarModel.Shown) -> some View {
         let polynomial = shown.forms.contains(where: \.isPolynomial)
+        let inlineNote = scale < 1.5 && (!polynomial || shown.spokenConditions != nil && (shown.note?.count ?? 0) <= 32)
         let segments = HStack(spacing: 0) {
                 ForEach(shown.forms, id: \.self) { form in
                     let on = form == shown.form
@@ -836,21 +840,21 @@ struct BarView: View {
             Text("⇥ next").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .accessibilityLabel("Tab for next form")
             Spacer(minLength: 0)
-            if scale < 1.5 && !polynomial { formNote(shown.note) }
+            if inlineNote { formNote(shown.note, readWithAnswer: shown.spokenConditions != nil) }
         }
         .frame(minHeight: Theme.hit)
         .padding(.leading, Theme.textColumn)
         .padding(.trailing, Theme.barInset)
-        .padding(.bottom, (scale < 1.5 && !polynomial) || shown.note == nil ? Theme.rowInset : 4)
+        .padding(.bottom, inlineNote || shown.note == nil ? Theme.rowInset : 4)
         .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
-            if scale >= 1.5 || polynomial, shown.note != nil {
-                formNote(shown.note).padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
+            if !inlineNote, shown.note != nil {
+                formNote(shown.note, readWithAnswer: shown.spokenConditions != nil).padding(.leading, Theme.textColumn).padding(.trailing, Theme.barInset)
                     .padding(.bottom, Theme.rowInset)
             }
         }
     }
 
-    @ViewBuilder private func formNote(_ note: String?) -> some View {
+    @ViewBuilder private func formNote(_ note: String?, readWithAnswer: Bool) -> some View {
         if let note {
             let spoken = if note.hasPrefix("↩ ") { "Return " + note.dropFirst(2) }
                 else if note.hasPrefix("≈ ") { "approximately " + note.dropFirst(2) }
@@ -858,6 +862,7 @@ struct BarView: View {
             Text(note).font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                 .lineLimit(note.hasPrefix("↩ ") ? 1 : nil)
                 .accessibilityLabel(spoken)
+                .accessibilityHidden(readWithAnswer)
                 .e2eGlyph(note).e2eGlyphs("note")
                 .e2eView("note")
         }

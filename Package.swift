@@ -21,7 +21,7 @@ let package = Package(
                 .linkedLibrary("xml2"), .linkedLibrary("curl"), .linkedLibrary("iconv"),
             ] : [
                 .unsafeFlags(["-L/opt/homebrew/lib"]),
-                .linkedLibrary("qalculate"), .linkedLibrary("flint"), .linkedLibrary("gmp"),
+                .linkedLibrary("qalculate"), .linkedLibrary("flint"), .linkedLibrary("gmp"), .linkedLibrary("mpfr"),
             ]
         ),
         .testTarget(name: "SangiTests", dependencies: ["Sangi"]),

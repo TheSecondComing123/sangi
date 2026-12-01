@@ -29,6 +29,8 @@ struct Answer: Sendable {
     var polynomialForms: [AnswerForm] = []
     var polynomialForm: AnswerForm?
     var unfinished = false
+    var retainedFidelity: Fidelity = .exact
+    var conditions: [Condition] = []
     var native: NativeResultMetadata?
     var nativeStatus: QalcStatusCode?
     var writtenForm: FormID?
@@ -37,6 +39,22 @@ struct Answer: Sendable {
     var intent: LineIntent = .evaluate
     var codeViews: [CodeLanguage: String] = [:]
     var isBusy: Bool { nativeStatus == QALC_STATUS_BUSY }
+    var visibleConditions: [Condition] { conditions.filter(\.vanished) }
+    var conditionText: String? {
+        let visible = visibleConditions
+        guard !visible.isEmpty else { return nil }
+        let text = visible.map(\.text).joined(separator: ", ")
+        return text.utf8.count <= 180 ? text : "Original denominators must be nonzero"
+    }
+
+    var isEstimate: Bool { retainedFidelity == .estimate || note?.hasPrefix("≈ ") == true }
+    var searchRange: String? {
+        if let lower = native?.searchLower, let upper = native?.searchUpper {
+            return lower.replacingOccurrences(of: "-", with: "−") + "…" + upper
+        }
+        let range = note?.wholeMatch(of: /[0-9]+ real roots? in (−?[0-9]+…−?[0-9]+)/)
+        return range.map { String($0.1) }
+    }
 
     @MainActor var spoken: String {
         if case .solutions = tree { return tree?.spoken ?? text }
@@ -114,9 +132,11 @@ private struct LegacyFlags {
 final class EngineValue: @unchecked Sendable {
     let handle: OpaquePointer
     let symbols: [String: String]
-    init(_ handle: OpaquePointer, symbols: [String: String] = [:]) {
+    let snapshot: String?
+    init(_ handle: OpaquePointer, symbols: [String: String] = [:], snapshot: String? = nil) {
         self.handle = handle
         self.symbols = symbols
+        self.snapshot = snapshot
     }
     deinit {
         let address = UInt(bitPattern: handle)
@@ -161,8 +181,49 @@ final class Engine: Sendable {
         await run(input.source, captureValue: true, canonical: true, math: input.math, typed: input)
     }
 
-    func format(_ form: FormRequest, value: EngineValue, math: MathOptions) async -> Answer {
-        await run("", formatting: value, math: math, formatRequest: form)
+    func restore(_ payload: ResultClipboard.Payload, preview: Bool = false) async -> EngineValue? {
+        guard !Task.isCancelled else { return nil }
+        let request = Request()
+        qalc_request_preview(request.handle, preview ? 1 : 0)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.queue.async {
+                    guard qalc_request_enter(request.handle) != 0 else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    defer { qalc_calculator_leave() }
+                    for condition in payload.conditions { Self.addGuard(condition, to: request) }
+                    let value = qalc_value_restore(payload.value, request.handle).map {
+                        EngineValue($0, snapshot: payload.value)
+                    }
+                    continuation.resume(returning: value)
+                }
+            }
+        } onCancel: {
+            qalc_cancel(request.handle)
+        }
+    }
+
+    func replay(_ payload: ResultClipboard.Payload, form: AnswerForm = .exact,
+                math: MathOptions = MathOptions()) async -> Answer? {
+        guard let restored = await restore(payload) else { return nil }
+        var options = math
+        options.degrees = payload.interpretation.degrees
+        options.caretIsXOR = payload.interpretation.caretIsXOR
+        var answer = await run("", captureValue: true, canonical: form == .exact,
+                               formatting: restored, math: options, formatRequest: FormRequest(form.id))
+        answer.value = restored
+        answer.retainedFidelity = payload.fidelity
+        if let range = payload.interpretation.searchRange, case .solutions(_, _, let roots) = answer.tree {
+            answer.note = "\(roots.count) real root" + (roots.count == 1 ? "" : "s") + " in " + range
+        }
+        return answer
+    }
+
+    func format(_ form: FormRequest, value: EngineValue, math: MathOptions,
+                resuming: EngineValue? = nil, hold: FlintHold? = nil) async -> Answer {
+        await run("", resuming: resuming, formatting: value, math: math, formatRequest: form, hold: hold)
     }
 
     private func run(_ expression: String, form: AnswerForm = .exact, unitPreview: Bool = false,
@@ -239,7 +300,13 @@ final class Engine: Sendable {
                                 }, math: math, variables: Set(bindings.keys), valueKind: { qalc_value_kind($0) },
                                 trackForms: typed != nil, externalForm: typed?.request?.form)
                     }
-                    let reading = formatting == nil ? read(source) : Reading("", math: math)
+                    let annotation = formatting == nil ? Reading.conditionAnnotation(in: source) : nil
+                    var body = annotation?.expression ?? source
+                    if formatting == nil, body.hasPrefix("≈ ") {
+                        qalc_request_approximate(request.handle)
+                        body.removeFirst(2)
+                    }
+                    let reading = formatting == nil ? read(body) : Reading("", math: math)
                     let intent = assignment ?? reading.intent
                     guard qalc_request_cancelled(request.handle) == 0 else {
                         continuation.resume(returning: Answer(text: "", stopped: true, intent: intent))
@@ -292,7 +359,13 @@ final class Engine: Sendable {
                         let denominator = Self.bind(start, scopes: [], values: bindings, request: nil, aliases: bound.aliases)
                         qalc_request_percent_start(request.handle, denominator.source)
                     }
+                    if let annotation {
+                        for condition in annotation.conditions {
+                            Self.addGuard(condition, to: request)
+                        }
+                    }
                     var metadata: NativeResultMetadata?
+                    var conditions: [Condition] = []
                     var nativeStatus: QalcStatusCode?
                     var checkpoint: EngineValue?
                     let text = withExtendedLifetime((bindings, resuming, formatting)) {
@@ -314,6 +387,7 @@ final class Engine: Sendable {
                             if let json = result.metadata_json {
                                 metadata = try? JSONDecoder().decode(NativeResultMetadata.self, from: Data(bytes: json, count: strlen(json)))
                             }
+                            conditions = metadata?.conditions ?? []
                             digits = Int32(clamping: metadata?.decimalDigits ?? 0)
                             nativeStatus = result.status_code
                             checkpoint = result.checkpoint.map { EngineValue($0, symbols: symbols) }
@@ -334,6 +408,10 @@ final class Engine: Sendable {
                                       &flags, &digits, &tree, &message, &note, captureValue ? $0 : nil)
                         }
                         nativeStatus = qalc_request_status(request.handle)
+                        if let json = qalc_request_conditions(request.handle) {
+                            conditions = (try? JSONDecoder().decode([Condition].self, from: Data(bytes: json, count: strlen(json)))) ?? []
+                            free(json)
+                        }
                         return text
                     }
                     defer { free(text); free(tree); free(message); free(note) }
@@ -394,14 +472,31 @@ final class Engine: Sendable {
                             }
                         }
                     }
+                    let snapshot: String?
+                    if canonical, let value, !flagsDecoded.resumable, qalc_request_cancelled(request.handle) == 0,
+                       let encoded = qalc_value_snapshot(value) {
+                        snapshot = restoreSymbols(String(cString: encoded))
+                        free(encoded)
+                    } else { snapshot = nil }
                     // The remaining work uses owned strings and immutable Swift trees.
                     qalc_calculator_leave()
                     onLane = false
+                    if let annotation, !isError, nativeStatus != QALC_STATUS_UNDEFINED {
+                        issue = (offset == 0 ? annotation : Reading.conditionAnnotation(in: expression) ?? annotation)
+                            .diagnostic(in: expression)
+                    }
                     let diagnostic = issue?.message ?? engineMessage
-                    if !symbols.isEmpty, let conditions = metadata?.conditions, !conditions.isEmpty {
-                        metadata?.conditions = conditions.map {
-                            Condition(text: restoreSymbols($0.text), vanished: $0.vanished)
+                    if !symbols.isEmpty {
+                        for index in conditions.indices {
+                            conditions[index].text = restoreSymbols(conditions[index].text)
+                            if let symbol = conditions[index].predicate.symbol {
+                                conditions[index].predicate.symbol = restoreSymbols(symbol)
+                            }
+                            if let expression = conditions[index].predicate.expression {
+                                conditions[index].predicate.expression = restoreSymbols(expression)
+                            }
                         }
+                        metadata?.conditions = conditions
                     }
                     var node = tree.flatMap {
                         let json = String(cString: $0)
@@ -425,7 +520,8 @@ final class Engine: Sendable {
                     }
                     var codeViews: [CodeLanguage: String] = [:]
                     if (canonical || formatRequest != nil), !isError, !stopped, !flagsDecoded.units,
-                       !flagsDecoded.integer || typed == .code, !reading.solving, !flagsDecoded.polynomial, let node {
+                       !flagsDecoded.integer || typed == .code, !reading.solving,
+                       !flagsDecoded.polynomial || !conditions.isEmpty, let node {
                         for language in CodeLanguage.allCases where qalc_request_cancelled(request.handle) == 0 {
                             codeViews[language] = node.code(language)
                         }
@@ -436,7 +532,7 @@ final class Engine: Sendable {
                                                           message: diagnostic,
                                                           tree: node,
                                                           typed: typed, codeLanguage: reading.codeLanguage, decimalDigitCount: Int(digits),
-                                                          value: value.map { EngineValue($0, symbols: symbols) },
+                                                          value: value.map { EngineValue($0, symbols: symbols, snapshot: snapshot) },
                                                           logReading: reading.logReading, references: bound.references,
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
@@ -444,7 +540,9 @@ final class Engine: Sendable {
                                                           isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) }).map(restoreSymbols),
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
-                                                          polynomialForm: flagsDecoded.algebraForm, native: metadata, nativeStatus: nativeStatus,
+                                                          polynomialForm: flagsDecoded.algebraForm,
+                                                          retainedFidelity: metadata?.retainedFidelity ?? (flagsDecoded.approximate ? .rounded : .exact),
+                                                          conditions: conditions, native: metadata, nativeStatus: nativeStatus,
                                                           writtenForm: reading.writtenForm, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews))
                 }
@@ -453,6 +551,11 @@ final class Engine: Sendable {
             qalc_cancel(request.handle)
         }
         return Task.isCancelled ? Answer(text: "", stopped: true) : answer
+    }
+
+    private static func addGuard(_ condition: Condition, to request: Request) {
+        guard let divisor = condition.predicate.divisor else { return }
+        qalc_request_add_guard(request.handle, divisor, condition.predicate.symbol ?? "", condition.predicate.value ?? "")
     }
 
     private static func nativeOptions(form: FormRequest, reading: Reading, canonical: Bool, math: MathOptions) -> QalcEvalOptions {

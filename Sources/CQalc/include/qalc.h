@@ -70,6 +70,10 @@ int qalc_request_enter(QalcRequest *request);
 QalcRequest *qalc_request_create(void);
 void qalc_request_preview(QalcRequest *request, int preview);
 QalcStatusCode qalc_request_status(QalcRequest *request);
+/// The caller frees the result. Returns NULL when there are no conditions.
+char *qalc_request_conditions(const QalcRequest *request);
+void qalc_request_approximate(QalcRequest *request);
+void qalc_request_add_guard(QalcRequest *request, const char *expression, const char *symbol, const char *excluded);
 /// Opt-in barriers for tests and --bench. Normal requests never attach one.
 QalcFlintHold *qalc_flint_hold_create(int count);
 void qalc_flint_hold_destroy(QalcFlintHold *hold);
@@ -82,6 +86,9 @@ unsigned long long qalc_flint_max_nanoseconds(void);
 void qalc_flint_reset_max_nanoseconds(void);
 void qalc_request_destroy(QalcRequest *request);
 void qalc_value_destroy(QalcValue *value);
+/// Bounded structural clipboard encoding; caller frees the string.
+char *qalc_value_snapshot(const QalcValue *value);
+QalcValue *qalc_value_restore(const char *snapshot, QalcRequest *request);
 /// The caller keeps the value alive through qalc_eval. Names must be unused calculator names.
 void qalc_request_bind(QalcRequest *request, const char *name, const QalcValue *value);
 /// Continue a timed-out factorization. The caller retains the checkpoint through qalc_eval.

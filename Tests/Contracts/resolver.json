@@ -173,11 +173,13 @@
       "conditions": [
         {
           "text": "x ≠ −2",
-          "vanished": false
+          "vanished": false,
+          "predicate": {"kind": "notEqual", "symbol": "x", "value": "-2"}
         },
         {
           "text": "x ≠ −3",
-          "vanished": false
+          "vanished": false,
+          "predicate": {"kind": "notEqual", "symbol": "x", "value": "-3"}
         }
       ],
       "visibleConditions": [],
@@ -215,7 +217,8 @@
       "conditions": [
         {
           "text": "x ≠ 1",
-          "vanished": false
+          "vanished": false,
+          "predicate": {"kind": "notEqual", "symbol": "x", "value": "1"}
         }
       ],
       "visibleConditions": [],

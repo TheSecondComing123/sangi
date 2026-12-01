@@ -82,9 +82,11 @@ class BarPanel: NSPanel {
             if needsGroup { undo?.beginUndoGrouping() }
             defer { if needsGroup { undo?.endUndoGrouping() } }
             editor.breakUndoCoalescing()
-            editor.insertText(replacement, replacementRange: range)
+            model.withEditorEdit(range) {
+                editor.insertText(replacement, replacementRange: range)
+                if model.input != editor.string { model.input = editor.string }
+            }
             editor.breakUndoCoalescing()
-            if model.input != editor.string { model.input = editor.string }
             let offset = editor.selectedRange().location
             model.inputSelection = TextSelection(insertionPoint: String.Index(utf16Offset: offset, in: editor.string))
             return true
@@ -230,7 +232,10 @@ class BarPanel: NSPanel {
             }
         }
         let replaced = event.type == .keyDown ? whollySelectedText(in: editor) : nil
-        super.sendEvent(event)
+        model.withEditorEdit(event.type == .keyDown ? editor?.selectedRange() : nil,
+                             backspace: event.type == .keyDown && event.keyCode == kVK_Delete) {
+            super.sendEvent(event)
+        }
         if let replaced, editor?.string != replaced { model.discardPreviousAnswer() }
         let composing = (firstResponder as? NSTextView)?.hasMarkedText() == true
         if model.isComposing != composing { model.isComposing = composing }
@@ -274,35 +279,70 @@ class BarPanel: NSPanel {
         let replaced = key == "x" || key == "v" ? whollySelectedText(in: editor) : nil
         defer { if let replaced, editor?.string != replaced { model.discardPreviousAnswer() } }
         if key == "v", let editor, !editor.hasMarkedText() {
-            let pasted: String? = {
+            let clipboard: ResultClipboard? = {
                 #if DEBUG
-                if let clipboard = model.e2eClipboard { return clipboard.text }
+                if let clipboard = model.e2eClipboard {
+                    return clipboard.text.map { ResultClipboard(text: $0, data: clipboard.data) }
+                }
                 #endif
-                return NSPasteboard.general.string(forType: .string)
+                return ResultClipboard(reading: .general)
             }()
+            if let clipboard, model.input == editor.string,
+               let restored = model.prepareResultPaste(clipboard, replacing: editor.selectedRange()) {
+                editor.insertText(restored, replacementRange: editor.selectedRange())
+                return true
+            }
+            let pasted = clipboard?.text
+            if let pasted, model.input == editor.string,
+               let guarded = model.preparePublicConditionPaste(pasted, replacing: editor.selectedRange()) {
+                editor.insertText(guarded.text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                editor.setSelectedRange(NSRange(location: guarded.caret, length: 0))
+                return true
+            }
             if let pasted, let matrix = Reading.matrixPaste(pasted) {
                 switch matrix {
-                case .input(let text): editor.insertText(text, replacementRange: editor.selectedRange())
+                case .input(let text):
+                    model.withEditorEdit(editor.selectedRange()) { editor.insertText(text, replacementRange: editor.selectedRange()) }
                 case .error(let message): model.rejectPaste(message)
                 }
                 return true
             }
             if let pasted, pasted.contains(where: \.isNewline) {
-                editor.insertText(Reading.singleLine(pasted), replacementRange: editor.selectedRange())
+                model.withEditorEdit(editor.selectedRange()) {
+                    editor.insertText(Reading.singleLine(pasted), replacementRange: editor.selectedRange())
+                }
                 return true
             }
         }
-        if key == "c", (editor?.selectedRange().length ?? 0) == 0, model.copyAnswer() { return true }
+        if key == "c", model.copyFromKeyboard(hasSelection: (editor?.selectedRange().length ?? 0) > 0, beep: {
+            #if DEBUG
+            if model.e2eClipboard != nil { return }
+            #endif
+            NSSound.beep()
+        }) { return true }
         if key == ".", model.stop() { return true }
         let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)),
                                            "a": #selector(NSText.selectAll(_:)), "z": Selector(("undo:")), "⇧z": Selector(("redo:"))]
         #if DEBUG
         if let clipboard = model.e2eClipboard, let action = actions[key] {
-            if let editor { clipboard.edit(key, action: action, editor: editor) }
+            if let editor {
+                if key == "z" || key == "⇧z" { model.withPasteUndo(redo: key == "⇧z") { clipboard.edit(key, action: action, editor: editor) } }
+                else { model.withEditorEdit(editor.selectedRange()) { clipboard.edit(key, action: action, editor: editor) } }
+            }
             return true
         }
         #endif
-        if let action = actions[key], NSApp.sendAction(action, to: nil, from: self) { return true }
+        if let action = actions[key] {
+            if key == "z" || key == "⇧z" {
+                var handled = false
+                model.withPasteUndo(redo: key == "⇧z") { handled = NSApp.sendAction(action, to: nil, from: self) }
+                if handled { return true }
+            } else {
+                var handled = false
+                model.withEditorEdit(editor?.selectedRange()) { handled = NSApp.sendAction(action, to: nil, from: self) }
+                if handled { return true }
+            }
+        }
         return super.performKeyEquivalent(with: event)
     }
 

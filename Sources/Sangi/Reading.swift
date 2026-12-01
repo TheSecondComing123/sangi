@@ -1040,10 +1040,10 @@ struct Reading: Equatable {
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
             "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
             "sum": (3, .sumIndex), "product": (3, .sumIndex),
-            "zeros": (1, .solveTarget), "roots": (1, .solveTarget),
+            "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
         ]
         guard !plot else { return [ScopeRegion(range: source.startIndex..<source.endIndex, binder: "x", kind: .calculusVariable)] }
-        guard source.firstMatch(of: /\b(?:solve|det|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|det|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return [] }
         struct Frame {
             let call: String
@@ -1077,7 +1077,8 @@ struct Reading: Equatable {
                 for range in [operand, declaration].compactMap({ $0 }) where !range.isEmpty {
                     scopes.append(ScopeRegion(range: range, binder: binder, kind: signature.kind,
                                               binding: declaration?.lowerBound ?? operand.lowerBound,
-                                              eliminatesBinder: eliminates, quotedBinder: quoted))
+                                              eliminatesBinder: eliminates,
+                                              quotedBinder: quoted || frame.call == "replace" && !nativeSymbols.contains(binder)))
                 }
             }
         }
@@ -1270,4 +1271,133 @@ struct Reading: Equatable {
 
 extension Substring {
     var indicesRange: Range<String.Index> { startIndex..<endIndex }
+}
+
+extension Reading {
+    struct ConditionAnnotation {
+        let expression: String
+        let conditions: [Condition]
+
+        func diagnostic(in input: String) -> InputDiagnostic {
+            let text = conditions.map(\.text).joined(separator: ", ")
+            return .issue("Pasted with condition \(text)", in: input,
+                          replacing: input.startIndex..<input.endIndex, with: expression,
+                          label: "Paste expression only", example: "", error: false)
+        }
+    }
+
+    static func conditionAnnotation(in input: String) -> ConditionAnnotation? {
+        guard input.hasSuffix(")"), input.contains("≠") || input.contains(#"\neq"#) else { return nil }
+        let latex = input.range(of: #" \quad ("#, options: .backwards)
+        guard let separator = latex ?? input.range(of: "  (", options: .backwards),
+              separator.lowerBound != input.startIndex,
+              !input[input.index(before: separator.lowerBound)].isWhitespace else { return nil }
+        var activeDepth = 0
+        var start = separator.upperBound
+        let end = input.index(before: input.endIndex)
+        var clauses: [Substring] = []
+        for index in input[start..<end].indices {
+            switch input[index] {
+            case "(":
+                activeDepth += 1
+                if activeDepth > 32 { return nil }
+            case ")":
+                activeDepth -= 1
+                if activeDepth < 0 { return nil }
+            case "," where activeDepth == 0:
+                let next = input.index(after: index)
+                guard next < end, input[next] == " ", clauses.count < 31 else { return nil }
+                clauses.append(input[start..<index])
+                start = input.index(after: next)
+            default: break
+            }
+        }
+        guard activeDepth == 0 else { return nil }
+        clauses.append(input[start..<end])
+        let relation = latex == nil ? " ≠ " : #" \neq "#
+        var conditions: [Condition] = []
+        for clause in clauses {
+            let parts = clause.components(separatedBy: relation)
+            guard parts.count == 2, parts[0].utf8.count <= 4096 else { return nil }
+            let left = parts[0]
+            let right = parts[1].replacingOccurrences(of: "−", with: "-")
+            let predicate: Condition.Predicate
+            if left.wholeMatch(of: /[\p{L}_][\p{L}\p{Nd}_]*/) != nil,
+               right.wholeMatch(of: /-?[0-9]+(?:\/[1-9][0-9]*)?/) != nil, right.count <= 1235 {
+                predicate = .init(kind: .notEqual, symbol: left, value: right)
+            } else {
+                guard right == "0", left == left.trimmingCharacters(in: .whitespaces),
+                      left.wholeMatch(of: /[\p{L}\p{Nd}_.+−\-*×∕\/^()'", °]+/) != nil,
+                      left.contains(where: \.isLetter) else { return nil }
+                predicate = .init(kind: .nonzero, expression: left.replacingOccurrences(of: "−", with: "-"))
+            }
+            conditions.append(Condition(text: left + " ≠ " + right.replacingOccurrences(of: "-", with: "−"),
+                                        vanished: true, predicate: predicate))
+        }
+        let body = String(input[..<separator.lowerBound])
+        if latex != nil {
+            var parser = GuardedTeX(remaining: body[...])
+            guard let expression = parser.read() else { return nil }
+            return ConditionAnnotation(expression: expression, conditions: conditions)
+        }
+        return ConditionAnnotation(expression: body, conditions: conditions)
+    }
+}
+
+/// Reads the math emitted around a guarded LaTeX suffix. No TeX commands run.
+private struct GuardedTeX {
+    var remaining: Substring
+
+    mutating func read() -> String? {
+        if case .input(let matrix)? = Reading.matrixPaste(String(remaining)) { return matrix }
+        guard let expression = sequence(depth: 0), remaining.isEmpty else { return nil }
+        return expression
+    }
+
+    private mutating func group(depth: Int) -> String? {
+        guard remaining.popFirst() == "{",
+              let inner = sequence(depth: depth + 1), remaining.popFirst() == "}" else { return nil }
+        return inner
+    }
+
+    private mutating func sequence(depth: Int) -> String? {
+        guard depth <= 32 else { return nil }
+        var expression = ""
+        while let character = remaining.first, character != "}" {
+            remaining.removeFirst()
+            switch character {
+            case "{":
+                guard let inner = sequence(depth: depth + 1), remaining.popFirst() == "}" else { return nil }
+                expression += "(" + inner + ")"
+            case "\\":
+                if remaining.first == "," { remaining.removeFirst(); expression += " "; continue }
+                let command = remaining.prefix(while: \.isLetter)
+                remaining.removeFirst(command.count)
+                switch command {
+                case "left", "right": continue
+                case "frac":
+                    guard let numerator = group(depth: depth), let denominator = group(depth: depth) else { return nil }
+                    expression += "((" + numerator + ")/(" + denominator + "))"
+                case "sqrt", "operatorname", "mathrm":
+                    guard let inner = group(depth: depth) else { return nil }
+                    if command == "sqrt" { expression += "sqrt(" + inner + ")" }
+                    else { expression += inner }
+                case "approx": expression += "≈"
+                case "pi": expression += "pi"
+                case "infty": expression += "inf"
+                case "cdot", "times": expression += "*"
+                case "circ": expression += "°"
+                case "arcsin": expression += "asin"
+                case "arccos": expression += "acos"
+                case "arctan": expression += "atan"
+                case "sin", "cos", "tan", "sec", "csc", "cot", "sinh", "cosh", "tanh", "ln", "log", "exp", "min", "max", "gcd", "det":
+                    expression += command
+                default: return nil
+                }
+            default:
+                expression.append(character)
+            }
+        }
+        return expression.replacingOccurrences(of: "^(°)", with: "°")
+    }
 }

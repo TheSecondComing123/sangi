@@ -495,15 +495,18 @@ final class E2E {
     final class Clipboard {
         private(set) var text: String?
         private(set) var image: Data?
+        private(set) var data: Data?
 
-        func write(_ text: String) -> Bool {
+        func write(_ text: String, data: Data? = nil) -> Bool {
             self.text = text
+            self.data = data
             image = nil
             return true
         }
 
         func writeImage(_ data: Data) {
             text = nil
+            self.data = nil
             image = data
         }
 
@@ -675,6 +678,10 @@ final class E2E {
             "barWidth": { panel.contentView?.bounds.width ?? 0 },
             "unfinished": { model.isUnfinished },
             "note": { model.note as Any? ?? NSNull() },
+            "slot": { model.slot as Any? ?? NSNull() },
+            "canCopy": { model.canCopy },
+            "answerStale": { model.answerStale },
+            "clipboardPayload": { clipboard.data != nil },
             "approximate": { model.approximate },
             "digits": { model.answer.count },
             "suggestions": { model.suggestions.map(\.insertion) },
