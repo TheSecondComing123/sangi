@@ -1,0 +1,454 @@
+[
+  {
+    "id": "mean",
+    "source": "mean([1,2,6])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "3",
+      "copy": "3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "median",
+    "source": "median([1,2,9,10])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "11 ∕ 2",
+      "copy": "11/2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "stdev",
+    "source": "stdev([1,2,6])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "measurement",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 2.64575",
+      "copy": "2.64575",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "stdev-exact",
+    "source": "stdev([1,2,6])",
+    "request": {
+      "form": "exact"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "exact",
+      "selectedForm": "exact",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "√(7)",
+      "copy": "sqrt(7)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "pstdev",
+    "source": "pstdev([1,2,3])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "measurement",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.816497",
+      "copy": "0.816497",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "var",
+    "source": "var([1,2,3])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "pvar",
+    "source": "pvar([1,2,3])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "2 ∕ 3",
+      "copy": "2/3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "var-short",
+    "source": "var([1])",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "var needs at least 2 values"
+      }
+    }
+  },
+  {
+    "id": "cov-sample",
+    "source": "cov([1,2,3],[3,2,1])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "−1",
+      "copy": "-1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "covar",
+    "source": "covar([1,2,3],[3,2,1])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "−1",
+      "copy": "-1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "pcov",
+    "source": "pcov([1,2,3],[3,2,1])",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "−2 ∕ 3",
+      "copy": "-2/3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "samplecov-absent",
+    "source": "samplecov([1,2,3],[3,2,1])",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Unknown name `samplecov`"
+      }
+    }
+  },
+  {
+    "id": "percentile",
+    "source": "percentile([1,2,3,4], 25)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "7 ∕ 4",
+      "copy": "7/4",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "percentile-method1",
+    "source": "percentile([1,2,3,4], 25, 1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "quantile",
+    "source": "quantile([1,2,3,4],0.25)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "7 ∕ 4",
+      "copy": "7/4",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "binompmf-short",
+    "source": "binompmf(3,10,1/2)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Unknown name `binompmf`"
+      }
+    }
+  }
+]

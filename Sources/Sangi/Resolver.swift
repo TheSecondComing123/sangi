@@ -301,7 +301,15 @@ struct Resolution: Sendable {
             forms.append(id)
         }
         // Some explicitly requested views are absent from the default row.
-        for id: FormID in [.decimal, .scientific, .engineering, .percent, .latex, .code] where !forms.contains(id) {
+        var additional: [FormID] = [.decimal, .scientific, .engineering, .percent, .latex, .code]
+        if sourceAnswer.native?.statistics == true {
+            if sourceAnswer.isInteger {
+                additional += [.hex, .binary, .octal, .roman, .factored]
+            } else {
+                additional += [.fraction, .mixed]
+            }
+        }
+        for id in additional where !forms.contains(id) {
             let language = sourceAnswer.codeLanguage ?? input.codeLanguage
             let offers = Resolver.offers(for: sourceAnswer,
                                          code: Resolver.availableCode(for: sourceAnswer, language: language), requested: id)
@@ -365,6 +373,7 @@ struct Resolver: Sendable {
         let scalar = answer.isReal && !answer.isQuantity && !answer.isSolve && !answer.isPolynomial
             && answer.tree?.isVector != true && !answer.text.contains("∞")
             && answer.intent != .compare && kind != .boolean && answer.native?.conversion != true
+            && answer.native?.statistics != true
             && answer.native?.authoredUncertainty != true
         if scalar {
             switch answer.native?.authoredConstant == true ? .exact : answer.scalarNotation {
@@ -391,7 +400,7 @@ struct Resolver: Sendable {
     static func exactChoice(for answer: Answer) -> AnswerForm {
         if let form = answer.matrixForm { return form }
         if answer.native?.offers.rectangular == true { return .rectangular }
-        if answer.isDefiniteCalculus { return .exact }
+        if answer.isDefiniteCalculus || answer.native?.statistics == true { return .exact }
         return answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
     }
 
@@ -852,7 +861,9 @@ struct Resolver: Sendable {
         let solution = exact.native?.kind == .solutions || exact.isSolve
         let matrix = exact.tree?.matrixRows != nil
         let integer = exact.isInteger && hasExactView(exact)
-        var forms: [AnswerForm] = if exact.isDefiniteCalculus || matrix || solution {
+        let statistics = exact.native?.statistics == true
+        let compactRealRow = exact.isDefiniteCalculus || statistics
+        var forms: [AnswerForm] = if compactRealRow || matrix || solution {
             [.exact, .decimal, .latex]
         } else {
             integer ? AnswerForm.integer : AnswerForm.result
@@ -868,25 +879,31 @@ struct Resolver: Sendable {
         }
         if matrix, code != nil { named.append(.code) }
         if integer {
-            if !exact.isDefiniteCalculus || requested == .scientific || authored == .scientific {
+            if !compactRealRow || requested == .scientific || authored == .scientific {
                 if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
             }
-            for form in [AnswerForm.hex, .binary, .factors] where exact.isDefiniteCalculus &&
+            for form in [AnswerForm.hex, .binary, .factors] where compactRealRow &&
                 (requested == form.id || authored == form) { named.append(form) }
-            if !exact.isDefiniteCalculus || requested == .octal || authored == .octal { named.append(.octal) }
-            if exact.supportsRoman, !exact.isDefiniteCalculus || requested == .roman || authored == .roman { named.append(.roman) }
-            if requested == .latex || authored == .latex, exact.tree != nil { named.append(.latex) }
+            if !compactRealRow || requested == .octal || authored == .octal { named.append(.octal) }
+            if exact.supportsRoman, !compactRealRow || requested == .roman || authored == .roman { named.append(.roman) }
+            if (requested == .latex || authored == .latex), exact.tree != nil, !forms.contains(.latex) {
+                named.append(.latex)
+            }
             if (requested == .code || authored == .code), code != nil || exact.tree?.code(.python) != nil { named.append(.code) }
-            if requested == .decimal || authored == .decimal || automatic == .decimal { named.append(.decimal) }
+            if (requested == .decimal || authored == .decimal || automatic == .decimal), !forms.contains(.decimal) {
+                named.append(.decimal)
+            }
         } else if acceptsRadix(exact) {
             for form: AnswerForm in [.hex, .binary, .octal] where requested == form.id ||
                 authored == form && exact.native?.offers.offersRadixFraction(form.id) == true {
                 named.append(form)
             }
         }
-        if exact.isDefiniteCalculus, requested == .code || authored == .code, code != nil { named.append(.code) }
-        if exact.isDefiniteCalculus, exact.native?.kind == .rational, hasExactView(exact),
-           requested == .fraction || authored == .fraction { named.append(.fraction) }
+        if compactRealRow, !integer, requested == .code || authored == .code, code != nil { named.append(.code) }
+        if compactRealRow, exact.native?.kind == .rational, hasExactView(exact) {
+            if requested == .fraction || authored == .fraction { named.append(.fraction) }
+            if statistics, exact.native?.offers.mixed == true, requested == .mixed || authored == .mixed { named.append(.mixed) }
+        }
         if exact.isReal, !exact.text.contains("∞"), !forms.contains(.scientific),
            requested == .scientific || authored == .scientific || automatic == .scientific { named.append(.scientific) }
         if exact.isReal, !exact.isQuantity, !exact.isSolve, !exact.text.contains("∞") {

@@ -375,8 +375,7 @@
       "rowForms": [
         "exact",
         "decimal",
-        "latex",
-        "code"
+        "latex"
       ],
       "answer": "≈ 2.64575",
       "copy": "2.64575",

@@ -822,11 +822,13 @@ struct Reading: Equatable {
         }
         s = String(body)
         guard !s.isEmpty else { unfinished = !input.isEmpty; return }
-        if s.contains("N") || s.lowercased().contains("samplecov") {
+        let unavailableCalls = ["samplecov", "binompmf"]
+        let lowerSource = s.lowercased()
+        if s.contains("N") || unavailableCalls.contains(where: lowerSource.contains) {
             let tokens = body.matches(of: Self.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
             if let i = tokens.indices.first(where: { i in
                 guard tokens.indices.contains(i + 1), tokens[i + 1].0 == "(" else { return false }
-                if tokens[i].0.lowercased() == "samplecov" { return true }
+                if unavailableCalls.contains(tokens[i].0.lowercased()) { return true }
                 return tokens[i].0 == "N" && (i == 0 ||
                     tokens[i - 1].0.last.map { !$0.isLetter && !$0.isNumber && !")]".contains($0) } == true)
             }) {
@@ -1921,6 +1923,37 @@ struct Reading: Equatable {
         return source
     }
 
+    // Preserve comma-delimited observations before libqalculate flattens
+    // vector-valued entries. Column and row matrix spellings keep their shape.
+    private static func statisticsListOpenings(in source: String) -> Set<String.Index> {
+        let lower = source.lowercased()
+        guard lower.contains("cov") || lower.contains("quantile") else { return [] }
+        let calls = #/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(cov|covar|pcov|quantile)\s*\(/#.ignoresCase()
+        func ungroup(_ text: Substring) -> Substring {
+            var body = text
+            while body.first == "(", let end = closing(body), end == body.indices.last {
+                body = trimmed(body.dropFirst().dropLast())
+            }
+            return body
+        }
+        var openings = Set<String.Index>()
+        for match in source.matches(of: calls) {
+            guard let name = match.1 else { continue }
+            let call = source[source.index(before: match.range.upperBound)...]
+            guard let close = closing(call) else { continue }
+            let count = name.lowercased() == "quantile" ? 1 : 2
+            for argument in split(call[call.index(after: call.startIndex)..<close], on: ",").prefix(count) {
+                let list = ungroup(argument)
+                guard list.first == "[", list.last == "]" else { continue }
+                let members = split(list.dropFirst().dropLast(), on: ",")
+                if members.count > 1, members.contains(where: { ungroup($0).first != "[" }) {
+                    openings.insert(list.startIndex)
+                }
+            }
+        }
+        return openings
+    }
+
     // libqalculate's bracket parser drops each singleton wrapper. vector()
     // preserves the distinction between [a], [[a]], and a before argument checks.
     private static func rewriteSingletonBrackets(_ source: String) -> String {
@@ -1931,8 +1964,10 @@ struct Reading: Equatable {
             let parent: Int?
             var close: Range<String.Index>?
             var multiple = false
+            var otherSeparators = false
             var rewrite = false
         }
+        let statisticsLists = statisticsListOpenings(in: source)
         let spaces = matrixSpaces(in: source)
         var groups: [Group] = []
         var stack: [Int] = []
@@ -1945,16 +1980,18 @@ struct Reading: Equatable {
             case "]", ")", "}":
                 if let index = stack.popLast(), token.0 == "]" { groups[index].close = token.range }
             default:
-                if let index = stack.last, groups[index].bracket,
-                   [",", ";", ":"].contains(token.0) || spaces.contains(token.range.lowerBound) {
-                    groups[index].multiple = true
+                if let index = stack.last, groups[index].bracket {
+                    let otherSeparator = token.0 == ";" || token.0 == ":" || spaces.contains(token.range.lowerBound)
+                    groups[index].multiple = groups[index].multiple || token.0 == "," || otherSeparator
+                    groups[index].otherSeparators = groups[index].otherSeparators || otherSeparator
                 }
             }
         }
         var edits: [(Range<String.Index>, String)] = []
         for index in groups.indices {
             let group = groups[index]
-            guard group.bracket, let close = group.close, !group.multiple,
+            let preservesStatisticsList = statisticsLists.contains(group.open.lowerBound) && !group.otherSeparators
+            guard group.bracket, let close = group.close, !group.multiple || preservesStatisticsList,
                   !source[group.open.upperBound..<close.lowerBound].allSatisfy(\.isWhitespace)
             else { continue }
             if let parent = group.parent, groups[parent].bracket, !groups[parent].rewrite { continue }

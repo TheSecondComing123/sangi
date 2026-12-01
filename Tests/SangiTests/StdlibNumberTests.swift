@@ -32,7 +32,7 @@ import Testing
 @Test func shortRationalDefaultHasDefinedBoundary() async {
     let resolver = Resolver()
     let cases: [(String, FormID, SelectionRule, String)] = [
-        ("mean([998/999,998/999])", .fraction, .canonical, "998/999"),
+        ("mean([998/999,998/999])", .exact, .canonical, "998/999"),
         ("mean([999/1000,999/1000])", .decimal, .measurement, "0.999"),
         ("mean([1000/999,1000/999])", .decimal, .measurement, "1.001"),
         ("mean([-1000/999,-1000/999])", .decimal, .measurement, "−1.001"),

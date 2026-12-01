@@ -197,6 +197,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let offers: Offers
     let decimalDigits: Int
     let measurementDecimal: Bool
+    let statistics: Bool?
     let conversion: Bool
     let authoredConstant: Bool
     let authoredUncertainty: Bool

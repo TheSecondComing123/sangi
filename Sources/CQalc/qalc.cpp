@@ -84,7 +84,7 @@ static Calculator *shared() {
         }
         // Names people type that libqalculate knows by others.
         for (auto [name, alias] : {std::pair{"mean", "avg"}, {"mean", "average"}, {"factorial", "fact"}, {"binomial", "nCr"},
-                                   {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"}, {"stdevp", "pstdev"},
+                                   {"binomial", "choose"}, {"perm", "nPr"}, {"fibonacci", "fib"},
                                    {"rk", "rank"}, {"frac", "fpart"}}) {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
@@ -177,6 +177,7 @@ struct EvaluationEvidence {
     bool complexRetry = false;
     bool estimate = false, spectrumEstimate = false;
     bool measurementDecimal = false;
+    bool statistics = false;
     bool conversion = false;
     bool authoredConstant = false;
     bool authoredUncertainty = false;
@@ -307,7 +308,7 @@ int qalc_function_arity(const char *name) {
     if (strcasecmp(name, "pow") == 0) return 3;
     if (strcasecmp(name, "inv") == 0) return 2;
     if (function->referenceName() == "normcdf" || function->referenceName() == "normsf") return 3;
-    for (const char *list : {"mean", "median", "stdev", "stdevp", "min", "max", "total", "gcd", "lcm"}) {
+    for (const char *list : {"mean", "median", "stdev", "stdevp", "var", "varp", "min", "max", "total", "gcd", "lcm"}) {
         if (function->referenceName() == list) return -1;
     }
     return function->maxargs();
@@ -1696,6 +1697,177 @@ static bool vectorOperand(const MathStructure &value) {
     return true;
 }
 
+static bool datasetCount(const MathStructure &data, size_t minimum, const std::string &name) {
+    if (data.size() > 4096) {
+        runtimeFailure = {datasetSizeLimit, QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    if (data.size() < minimum) {
+        runtimeFailure = {name + (minimum == 2 ? " needs at least 2 values" : " needs at least 1 value")};
+        return false;
+    }
+    return true;
+}
+
+// Preserve the vector's shape while resolving entries. A computed vector-valued
+// entry is not another set of observations.
+static bool realDataset(const MathStructure &input, MathStructure &data, size_t minimum,
+                        const std::string &name, const EvaluationOptions &eo, const char *shape) {
+    if (isCall(input, FUNCTION_ID_VECTOR)) {
+        data.clearVector();
+        for (size_t i = 0; i < input.size(); ++i) data.addChild(input[i]);
+    } else {
+        data = input.isVector() ? input : evaluated(input, eo);
+    }
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (data.isMatrix() && data.columns() == 1 && data.rows() > 1 && !data.transposeMatrix()) return false;
+    if (data.isMatrix() && data.rows() == 1) {
+        MathStructure row(data[0]);
+        data = std::move(row);
+    }
+    if (!data.isVector()) {
+        if (!data.isFunction() || eo.approximation != APPROXIMATION_EXACT)
+            runtimeFailure = {name + shape};
+        return false;
+    }
+    if (!datasetCount(data, minimum, name)) return false;
+    for (size_t i = 0; i < data.size(); ++i) {
+        if (data[i].isVector()) {
+            runtimeFailure = {name + shape};
+            return false;
+        }
+        auto value = evaluated(data[i], eo);
+        if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+        if (!value.representsReal(true) || value.containsInfinity(false, true, true)) {
+            // Let exact evaluation defer a real approximation to the numeric pass.
+            if (eo.approximation != APPROXIMATION_EXACT || value.isNumber() || value.isVector())
+                runtimeFailure = {name + " needs finite real values"};
+            return false;
+        }
+        data.setChild(value, i + 1);
+    }
+    return true;
+}
+
+static bool finiteAggregate(const MathStructure &data, const std::string &name, const EvaluationOptions &eo) {
+    if (!data.containsInfinity(false, true, true)) return true;
+    const auto values = evaluated(data, eo);
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (!values.containsInfinity(false, true, true)) return true;
+    runtimeFailure = {name + " needs finite values"};
+    return false;
+}
+
+class StatisticsAggregate final : public UserFunction {
+    const size_t minimum;
+    const bool paired;
+
+    void copyNames(const MathFunction &source) {
+        clearNames();
+        for (size_t i = 1; i <= source.countNames(); ++i) addName(source.getName(i));
+    }
+
+    explicit StatisticsAggregate(const StatisticsAggregate *source)
+        : UserFunction(source), minimum(source->minimum), paired(source->paired) {
+        copyNames(*source);
+    }
+
+public:
+    StatisticsAggregate(const UserFunction *source, size_t minimum)
+        : UserFunction(source), minimum(minimum), paired(false) {
+        copyNames(*source);
+    }
+
+    explicit StatisticsAggregate(bool sample)
+        : UserFunction("", sample ? "cov" : "pcov",
+                       sample ? R"(total((\x-\1).*(\y-\2))/(dimension(\x)-1))"
+                              : R"(total((\x-\1).*(\y-\2))/dimension(\x))", false),
+          minimum(sample ? 2 : 1), paired(true) {
+        setArgumentDefinition(1, new VectorArgument("", false));
+        setArgumentDefinition(2, new VectorArgument("", false));
+        addSubfunction(R"(mean(\x))");
+        addSubfunction(R"(mean(\y))");
+        if (sample) addName("covar");
+    }
+
+    ExpressionItem *copy() const override { return new StatisticsAggregate(this); }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        if (!paired) {
+            if (!datasetCount(args[0], minimum, referenceName()) ||
+                !finiteAggregate(args[0], referenceName(), eo)) return 0;
+            return UserFunction::calculate(result, args, eo);
+        }
+        MathStructure left, right;
+        const auto &name = referenceName();
+        if (!realDataset(args[0], left, minimum, name, eo, " needs two lists of values") ||
+            !realDataset(args[1], right, minimum, name, eo, " needs two lists of values")) return 0;
+        if (left.size() != right.size()) {
+            runtimeFailure = {name + " needs lists of the same length"};
+            return 0;
+        }
+        MathStructure checked;
+        checked.clearVector();
+        checked.addChild(left);
+        checked.addChild(right);
+        return UserFunction::calculate(result, checked, eo);
+    }
+
+    static void install(Calculator *c) {
+        for (auto [name, minimum, alias] : {
+                std::tuple{"mean", 1, ""}, {"median", 1, ""}, {"stdev", 2, ""},
+                {"stdevp", 1, "pstdev"}, {"var", 2, "variance"}, {"varp", 1, "pvar"}}) {
+            auto *original = c->getActiveFunction(name);
+            if (!original || original->subtype() != SUBTYPE_USER_FUNCTION) continue;
+            auto *guarded = new StatisticsAggregate(static_cast<UserFunction *>(original), minimum);
+            if (*alias) guarded->addName(alias);
+            original->setActive(false);
+            c->addFunction(guarded, false, false);
+        }
+        if (auto *original = c->getActiveFunction("cov")) original->setActive(false);
+        c->addFunction(new StatisticsAggregate(true));
+        c->addFunction(new StatisticsAggregate(false));
+    }
+};
+
+static bool percentileCutoff(Number &result, const MathStructure &input, int maximum, const std::string &name,
+                             const EvaluationOptions &eo) {
+    const auto cutoff = evaluated(input, eo);
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (cutoff.isNumber() && cutoff.number().isReal() && !cutoff.containsInterval(true, false, false, 1) &&
+        cutoff.number().isGreaterThanOrEqualTo(0) &&
+        cutoff.number().isLessThanOrEqualTo(maximum)) {
+        result = cutoff.number();
+        return true;
+    }
+    if (eo.approximation != APPROXIMATION_EXACT || cutoff.isNumber() || cutoff.isVector())
+        runtimeFailure = {name + (maximum == 100 ? " needs a percentile from 0 to 100" : " needs a probability from 0 to 1")};
+    return false;
+}
+
+// The upstream percentile fast path takes the median at 50% even when an
+// explicitly selected method gives a different rank.
+static int percentileMidpoint(MathStructure &result, MathStructure data, int method, EvaluationOptions eo) {
+    eo.approximation = APPROXIMATION_EXACT;
+    for (size_t i = 0; i < data.size(); ++i) {
+        if (CALCULATOR->aborted()) return 0;
+        data[i].eval(eo);
+        data.childUpdated(i + 1);
+    }
+    if (!data.sortVector() || CALCULATOR->aborted()) return 0;
+    Number rank(static_cast<long>(data.size()), 2);
+    if (method == 1) rank.ceil();
+    if (method == 3) rank.round();
+    if (method == 4) rank.floor();
+    const auto index = std::max(1U, rank.uintValue()) - 1;
+    result = data[index];
+    if (method == 4 && data.size() > 1 && data.size() % 2 != 0) {
+        result.add(data[index + 1], true);
+        result.multiply(Number(1, 2), true);
+    }
+    return 1;
+}
+
 static MathStructure matrixRow(const MathStructure &row) {
     MathStructure result;
     result.clearVector();
@@ -1725,6 +1897,10 @@ public:
         }
         if constexpr (std::is_same_v<Builtin, PowerModFunction>)
             this->setArgumentDefinition(3, new IntegerArgument(""));
+        if constexpr (std::is_same_v<Builtin, PercentileFunction>) {
+            this->setArgumentDefinition(2, new Argument());
+            this->setArgumentDefinition(3, new Argument());
+        }
         if constexpr (std::is_same_v<Builtin, FactorialFunction>)
             this->getArgumentDefinition(1)->setAlerts(false);
         if constexpr (std::is_same_v<Builtin, SumFunction> || std::is_same_v<Builtin, ProductFunction>) {
@@ -1987,6 +2163,24 @@ public:
             return Builtin::calculate(result, checked, eo);
         }
         MathStructure checked(arguments);
+        if constexpr (std::is_same_v<Builtin, PercentileFunction>) {
+            Number cutoff;
+            if (!datasetCount(arguments[0], 1, "percentile") || !finiteAggregate(arguments[0], "percentile", eo) ||
+                !percentileCutoff(cutoff, arguments[1], 100, "percentile", eo)) return 0;
+            const auto method = evaluated(arguments[2], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if (!exactInteger(method) || method.number().isLessThan(1) || method.number().isGreaterThan(9)) {
+                if (eo.approximation != APPROXIMATION_EXACT || method.isNumber() || method.isVector())
+                    runtimeFailure = {"percentile needs a whole-number method from 1 to 9"};
+                return 0;
+            }
+            const auto variant = method.number().intValue();
+            if (cutoff == 50 && (variant == 1 || variant == 3 || variant == 4))
+                return percentileMidpoint(result, arguments[0], variant, eo);
+            checked.setChild(MathStructure(cutoff), 2);
+            checked.setChild(method, 3);
+            return Builtin::calculate(result, checked, eo);
+        }
         if constexpr (std::is_same_v<Builtin, BaseFunction>) {
             if (arguments[0].isSymbolic() && arguments[2].isSymbolic() &&
                 arguments[2].symbol() == "0" && !arguments[3].number().getBoolean()) {
@@ -2352,6 +2546,29 @@ private:
         z.setApproximate(true);
         result.set(z);
         return 1;
+    }
+};
+
+class QuantileFunction final : public MathFunction {
+public:
+    QuantileFunction() : MathFunction("quantile", 2) {
+        setArgumentDefinition(1, new VectorArgument("", false));
+    }
+    explicit QuantileFunction(const QuantileFunction *source) : MathFunction(source) {}
+    ExpressionItem *copy() const override { return new QuantileFunction(this); }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        MathStructure data;
+        Number cutoff;
+        if (!realDataset(args[0], data, 1, "quantile", eo, " needs a list of values") ||
+            !percentileCutoff(cutoff, args[1], 1, "quantile", eo)) return 0;
+        if (!cutoff.multiply(100)) return 0;
+        MathStructure checked;
+        checked.clearVector();
+        checked.addChild(data);
+        checked.addChild(MathStructure(cutoff));
+        checked.addChild(MathStructure(7));
+        return CALCULATOR->getActiveFunction("percentile")->calculate(result, checked, eo);
     }
 };
 
@@ -2877,6 +3094,8 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
 
 static void registerMathFunctions(Calculator *c) {
     MathCommand::install(c);
+    StatisticsAggregate::install(c);
+    c->addFunction(new QuantileFunction());
     c->addFunction(new NormalProbability(false));
     c->addFunction(new NormalProbability(true));
 }
@@ -4697,7 +4916,18 @@ static MathStructure *numericMagnitude(MathStructure &value) {
     return part;
 }
 
-static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathStructure &value, bool conversion) {
+static bool statisticsResult(const MathStructure &parsed, const MathStructure &value) {
+    if (!parsed.isFunction() || value.isVector() || hasUnit(value) || !value.representsReal() ||
+        value.containsUnknowns() || value.isInfinity()) return false;
+    const auto &name = parsed.function()->referenceName();
+    for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "pcov", "percentile", "quantile"}) {
+        if (name == statistic) return true;
+    }
+    return false;
+}
+
+static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathStructure &value, bool conversion,
+                               bool statistics = false) {
     if (conversion && hasUnit(value)) {
         MathStructure magnitude;
         if (const auto angle = angleQuantity(c, value, &magnitude)) {
@@ -4722,11 +4952,11 @@ static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathS
         if (pi && !angle) return true;
         return false;
     }
+    if (statistics) return !value.isNumber() || !shortRational(value.number());
     if (!parsed.isFunction() || hasUnit(value) || !value.representsReal() ||
         value.containsUnknowns() || value.isInfinity()) return false;
     const auto &name = parsed.function()->referenceName();
-    for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "covar",
-                                  "corr", "percentile", "normcdf", "normsf", "normdist", "norminv", "binomdist",
+    for (const auto *statistic : {"corr", "normcdf", "normsf", "normdist", "norminv", "binomdist",
                                   "poissondist", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
         if (name == statistic) return !value.isNumber() || !shortRational(value.number());
     }
@@ -7326,8 +7556,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (oversized_fib) return fail("Fibonacci index too large for exact evaluation", QALC_STATUS_SIZE_LIMIT);
     if (parsed.isVector() && !parsed.isMatrix() && from.find(';') != std::string::npos && from.front() == '[')
         return fail("Matrix rows have different lengths");
-    if (parsed.isFunction() && parsed.function()->referenceName() == "stdev" && parsed.size() == 1 &&
-        (!parsed[0].isVector() || parsed[0].size() < 2)) return fail("stdev needs at least two values");
     if (to.empty() && hasUnit(parsed) && thermalDenominator(c, parsed)) {
         eo.auto_post_conversion = POST_CONVERSION_NONE;
         eo.sync_nonlinear_unit_relations = false;
@@ -8137,7 +8365,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (evidence && !formatOnly && !preview && !boolean && solve_variable.empty()) {
         evidence->authoredUncertainty = from.find("±") != std::string::npos ||
             from.find("+/-") != std::string::npos || authoredUncertainty(parsed);
-        evidence->measurementDecimal = !evidence->authoredUncertainty && measurementDecimal(c, parsed, result, !units.empty());
+        evidence->statistics = statisticsResult(parsed, result);
+        evidence->measurementDecimal = !evidence->authoredUncertainty &&
+            measurementDecimal(c, parsed, result, !units.empty(), evidence->statistics);
         if (!evidence->conversion && real && !hasUnit(result) && !result.isNumber())
             evidence->authoredConstant = authoredConstant(parsed);
     }
@@ -8855,6 +9085,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     json += ",\"conditions\":" + conditionsJSON(request->conditions);
     json += ",\"decimalDigits\":" + std::to_string(digits);
     json += evidence.measurementDecimal ? ",\"measurementDecimal\":true" : ",\"measurementDecimal\":false";
+    if (evidence.statistics) json += ",\"statistics\":true";
     json += evidence.conversion ? ",\"conversion\":true" : ",\"conversion\":false";
     json += evidence.authoredConstant ? ",\"authoredConstant\":true" : ",\"authoredConstant\":false";
     json += evidence.authoredUncertainty ? ",\"authoredUncertainty\":true" : ",\"authoredUncertainty\":false";
