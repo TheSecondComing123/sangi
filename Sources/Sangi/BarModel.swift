@@ -730,7 +730,8 @@ final class BarModel {
     func loadExample(_ expression: String) async {
         guard libraryExamples[expression] == nil else { return }
         let options = math
-        let answer = await engine.evaluate(expression, math: options, preview: true)
+        let form = LibraryEntry.entries.first { $0.example == expression }?.previewForm ?? .exact
+        let answer = await engine.evaluate(expression, form: form, math: options, preview: true)
         if !Task.isCancelled, !answer.stopped, !answer.isBusy, options == math { libraryExamples[expression] = answer }
     }
 
@@ -1059,6 +1060,9 @@ final class BarModel {
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
         if shownForm.isCode { return answer }
+        if case .integerResult(.sequence(let values))? = tree {
+            return IntegerResult.sequence(values).text(numeral: MathView.grouped)
+        }
         if case .text(let numeral)? = tree, exact?.isInteger == true { return numeral }
         if case .number(let v)? = tree, !v.contains("/"), !v.contains("¯"),
            v.wholeMatch(of: /[−-]?[\d.]+[Ee][+−-]?\d+/) == nil { return MathView.grouped(v) }
@@ -1366,6 +1370,14 @@ final class BarModel {
                 restoreDraftPlot(for: expression)
                 return await say(nil)
             }
+            if exact.native?.kind == .congruence, exact.native?.coverage == .provedEmpty, let message = exact.message {
+                submitWhenEvaluated = false
+                clear()
+                lastGood = nil
+                release()
+                progress.cancel()
+                return await say(.info(AttributedString(message)))
+            }
             var next = exact.message.flatMap { Status.from($0, isError: exact.isError, input: typed) }
             var diagnostic = exact.diagnostic
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
@@ -1466,6 +1478,8 @@ final class BarModel {
             var shown = exact
             switch selected {
             case .exact, .fraction: break
+            case let form where form.isIntegerView:
+                shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break
             case _ where retainedRequest != nil && exact.value != nil:
                 if let retainedRequest, let value = exact.value {
@@ -1592,9 +1606,11 @@ final class BarModel {
         submitWhenEvaluated = false
         pendingForm = nil
         recovery = nil
-        partialDigits = nil
         if presentedInput == input, !answer.isEmpty { requestedForm = shownForm }
-        else { clear() }
+        else {
+            partialDigits = nil
+            clear()
+        }
         release()
         statusInput = input
         evaluationDiagnostic = nil
@@ -1833,9 +1849,10 @@ final class BarModel {
     }
 
     private var retainedPayload: ResultClipboard.Payload? {
-        guard let exact, let snapshot = exact.value?.snapshot,
-              let source = exact.tree?.exactCopy(.plain, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact.isPolynomial)
-        else { return nil }
+        guard let exact, let snapshot = exact.value?.snapshot else { return nil }
+        let source = exact.displayingIntegerForm(.number)?.text
+            ?? exact.tree?.exactCopy(.plain, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact.isPolynomial)
+        guard let source else { return nil }
         let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,
                                                                      caretIsXOR: math.caretIsXOR, searchRange: exact.searchRange)
         let radix: Int? = if shownForm == .base, case .base(let base) = resolution?.requested?.parameter { base }

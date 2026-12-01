@@ -167,7 +167,7 @@ enum Completion: Equatable {
     private func matches(_ word: FormWord, prefix: String, kind: ResultKind) -> Bool {
         guard word.shipped, word.id != .base else { return false }
         return word.canonical.hasPrefix(prefix) || word.aliases.contains {
-            $0.hasPrefix(prefix) && (!$0.hasPrefix("prime") || kind == .integer)
+            $0.hasPrefix(prefix) && (!Words.primeFactorAliases.contains($0) || kind == .integer)
         }
     }
 

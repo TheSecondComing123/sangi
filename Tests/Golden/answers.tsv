@@ -29,7 +29,7 @@ dsum(12)	exact	28
 dcount(12)	exact	6
 phi(12)	exact	4
 nthprime(10)	exact	29
-nextprime(13)	exact	13
+nextprime(13)	exact	17
 nCr(5, 2)	exact	10
 nPr(5, 2)	exact	20
 catalan(4)	exact	14
@@ -407,3 +407,12 @@ clip(9,1,5)	exact	5
 0b10.11	exact	11 ∕ 4
 5 xor 3	exact	6
 -5 >> 1	exact	−3
+
+# Integers and number theory
+nextprime(97)	exact	101
+prevprime(97)	exact	89
+isqrt(27)	exact	5
+issquare(36)	exact	true
+egcd(-18, 24)	bezout	6 = 1·(−18) + 1·24
+crt([2,6;5,9])	congruence	x ≡ 14 (mod 18)
+rem(-17, 5)	exact	−2

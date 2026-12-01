@@ -163,6 +163,7 @@ enum EvaluationCLI {
             "rowForms": (resolution?.rowForms ?? []).map(\.rawValue),
             "namedForms": (resolution?.namedForms ?? []).map(\.rawValue),
             "answer": nullable(view?.text), "copy": nullable(view?.copyText),
+            "slot": nullable(resolution?.slot),
             "retainedFidelity": nullable(status.validity == .valid && status.request == .completed
                 ? metadata?.retainedFidelity.rawValue : nil),
             "displayFidelity": nullable(view?.displayFidelity.rawValue),

@@ -357,7 +357,7 @@ struct InputDiagnostic: Equatable, Sendable {
             switch token.0 {
             case "(", "[", "{": depth += 1
             case ")", "]", "}": depth -= 1
-            case let word where word.lowercased() == "mod" && depth == 0:
+            case let word where ["mod", "modulo"].contains(word.lowercased()) && depth == 0:
                 guard token.range.lowerBound > input.startIndex,
                       input[input.index(before: token.range.lowerBound)].isWhitespace,
                       token.range.upperBound == input.endIndex || input[token.range.upperBound].isWhitespace,

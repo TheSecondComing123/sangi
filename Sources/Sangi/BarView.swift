@@ -30,7 +30,8 @@ struct BarView: View {
                         } else if isLong && !shown.answer.isEmpty { longRow(shown) }
                         if let status = shown.status {
                             let hidden = model.held != nil || model.status == nil
-                            statusLine(status, fix: shown.fix, recoveryAction: shown.recoveryAction, modulus: shown.modulus)
+                            statusLine(status, fix: shown.fix, recoveryAction: shown.recoveryAction, modulus: shown.modulus,
+                                       cofactorDigits: model.partialDigits)
                                 .opacity(hidden ? 0 : 1)
                                 .disabled(hidden)
                                 .allowsHitTesting(!hidden)
@@ -187,8 +188,8 @@ struct BarView: View {
         let label: String
         if let summary = shown.summary { label = summary }
         else if answerOwnsRelation(shown) { label = value }
-        else if model.canKeepGoing, let digits = model.partialDigits {
-            label = "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits) digit number")
+        else if value.contains("…"), let digits = model.partialDigits {
+            label = "Partial: " + value.replacingOccurrences(of: "…", with: "a \(digits)-digit unfactored cofactor")
         } else { label = shown.approximate ? value : "Equals " + value }
         let prefix = shown.stale ? "Previous answer. " : ""
         let conditions = shown.spokenConditions.map { ". " + $0 } ?? ""
@@ -199,6 +200,7 @@ struct BarView: View {
         if shown.summary != nil { return true }
         if case .solutions = shown.tree { return true }
         if case .interval = shown.tree { return true }
+        if shown.form == .congruence || shown.form == .bezout { return true }
         return false
     }
 
@@ -739,7 +741,8 @@ struct BarView: View {
     }
 
     /// Errors, warnings and slow work, inline: the gutter glyph on the 18 pt line, the words on the 52 pt line.
-    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, recoveryAction: String? = nil, modulus: String? = nil) -> some View {
+    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, recoveryAction: String? = nil,
+                            modulus: String? = nil, cofactorDigits: String? = nil) -> some View {
         HStack(spacing: Theme.rowGap) {
             Group {
                 switch status {
@@ -766,6 +769,12 @@ struct BarView: View {
                 .font(.system(size: bodySize))
                 .foregroundStyle(status.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let cofactorDigits {
+                Text("\(cofactorDigits)-digit unfactored cofactor")
+                    .font(.system(size: hintSize))
+                    .foregroundStyle(Theme.ink2)
+                    .accessibilityHidden(model.answer.contains("…"))
+            }
             if let fix {
                 Button {
                     model.applyFix()
@@ -860,7 +869,7 @@ struct BarView: View {
         let pickedMore = shown.moreForms.contains(shown.form)
         let pendingMore = model.pendingForm.map(shown.moreForms.contains) ?? false
         let formFocus = model.keyboardFocus == .forms
-        let hint = formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
+        let hint = shown.form == .list ? "" : formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
         return FormsLayout(slotOnOwnLine: scale >= 1.5) {
             ForEach(0..<count, id: \.self) { line in
                 RoundedRectangle(cornerRadius: Theme.formTrackRadius).fill(Theme.wash)

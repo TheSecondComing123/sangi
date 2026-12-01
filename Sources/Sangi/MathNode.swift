@@ -42,6 +42,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     }
     case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
+    case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
     case solutions(String, approximate: Bool, [MathNode])
     case plot([PlotSeries])

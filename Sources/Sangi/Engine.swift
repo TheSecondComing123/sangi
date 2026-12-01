@@ -156,6 +156,8 @@ struct NativeResultMetadata: Decodable, Sendable {
     let roundDecimal: Bool
     let roundedToZero: Bool
     let note: String?
+    let integerForm: FormID?
+    let bezoutOperands: [String]?
 }
 
 /// The old engine output flags exist only at the bridge boundary.
@@ -233,9 +235,12 @@ final class Engine: Sendable {
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                   formatting: EngineValue? = nil, math: MathOptions = MathOptions(), preview: Bool = false,
                   hold: FlintHold? = nil, allowPartialTargets: Bool = false) async -> Answer {
-        await run(expression, form: form, unitPreview: unitPreview, bindings: bindings, captureValue: captureValue,
-                  previewAssignment: previewAssignment, diagnosticInput: diagnosticInput, canonical: canonical, resuming: resuming,
-                  formatting: formatting, math: math, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
+        let answer = await run(expression, form: form.isIntegerView ? .exact : form, unitPreview: unitPreview,
+                               bindings: bindings, captureValue: captureValue || form.isIntegerView,
+                               previewAssignment: previewAssignment, diagnosticInput: diagnosticInput,
+                               canonical: canonical || form.isIntegerView, resuming: resuming, formatting: formatting,
+                               math: math, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
+        return form.isIntegerView ? answer.displayingIntegerForm(form) ?? answer : answer
     }
 
     func evaluate(_ input: EvaluationInput) async -> Resolution {
@@ -249,6 +254,11 @@ final class Engine: Sendable {
     func evaluateLegacyCLI(_ source: String) async -> Answer {
         let math = MathOptions()
         let answer = await run(source, math: math, legacyDefaults: true)
+        if let form = answer.authoredForm ?? answer.integerForms.first,
+           let shown = answer.displayingIntegerForm(form) { return shown }
+        if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
+            return await format(FormRequest(.factored), value: value, math: math)
+        }
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap { $0.isNumberView ? FormRequest($0.id) : nil }
         guard !answer.isError, !answer.stopped, let value = answer.value,
@@ -502,7 +512,7 @@ final class Engine: Sendable {
                         let plainLegacy = legacyDefaults && intent == .evaluate && reading.form == nil &&
                             !reading.factor && !reading.expand && !reading.simplify
                         let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
-                            legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true)
+                            legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || typedNumber || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
@@ -709,7 +719,7 @@ final class Engine: Sendable {
                                                           diagnostic: issue ?? diagnostic.flatMap { InputDiagnostic.from($0, in: diagnosticInput ?? expression) },
                                                           baseTitle: reading.baseTitle, isQuantity: flagsDecoded.units,
                                                           isReal: flagsDecoded.real, isFactored: flagsDecoded.factored,
-                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) }).map(restoreSymbols),
+                                                          isSolve: reading.solving, note: (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map(restoreSymbols),
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
                                                           polynomialForm: flagsDecoded.algebraForm,

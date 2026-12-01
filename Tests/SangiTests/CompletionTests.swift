@@ -104,8 +104,8 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
 
 @Test func libraryPrimeAndAngleChoices() async {
     let engine = Engine()
-    #expect(LibraryEntry.byName["nextprime"]?.description == "smallest prime ≥ n")
-    #expect(await engine.evaluate("nextprime(13)").text == "13")
+    #expect(LibraryEntry.byName["nextprime"]?.description == "smallest prime > n")
+    #expect(await engine.evaluate("nextprime(13)").text == "17")
     #expect(await engine.evaluate("nextprime(14)").text == "17")
     #expect(Completion.word("atan").words(in: "atan", recent: []).map(\.insertion) == ["atan(x)", "atan2(y, x)"])
 }

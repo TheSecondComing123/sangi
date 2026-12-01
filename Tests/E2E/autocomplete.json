@@ -185,5 +185,9 @@
 
   {"type":"5 "},
   {"key":"return"},
-  {"expect":{"input":"","recent":9}}
+  {"expect":{"input":"","recent":9}},
+
+  {"type":"nextpr"},
+  {"expect":{"suggestion":"nextprime(n)","example":"17"}},
+  {"snap":"nextprime-example"}
 ]

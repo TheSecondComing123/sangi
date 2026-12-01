@@ -2,7 +2,7 @@
   {"type":"factor(2^512+1)"},
   {"expect":{"status":"Calculating…","answer":""}},
   {"wait":"idle"},
-  {"snap":{"name":"timed-out","expect":{"status":"Stopped after 30 s","answer":"2424833 ⋅ …","canKeepGoing":true,"statusKind":"stopped","statusAction":"Keep going"}}},
+  {"snap":{"name":"timed-out","expect":{"status":"Stopped after 30 s","answer":"2424833 ⋅ …","unfactoredDigits":"148","canKeepGoing":true,"statusKind":"stopped","statusAction":"Keep going"}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"2424833*..."}},
   {"setting":{"exactCopy":"Unicode"}},

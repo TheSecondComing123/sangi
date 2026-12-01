@@ -4,6 +4,7 @@
 #include <gmpxx.h>
 #include <flint/fmpz.h>
 #include <flint/fmpz_factor.h>
+#include <flint/ulong_extras.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -106,6 +107,17 @@ static Calculator *shared() {
 
 struct FactorWork;
 struct PolynomialWork;
+enum class IntegerForm { none, boolean, bezout, congruence, list };
+
+static const char *integerFormName(IntegerForm form) {
+    switch (form) {
+        case IntegerForm::boolean: return "boolean";
+        case IntegerForm::bezout: return "bezout";
+        case IntegerForm::congruence: return "congruence";
+        case IntegerForm::list: return "list";
+        default: return nullptr;
+    }
+}
 
 struct QalcValue {
     MathStructure exact;
@@ -115,6 +127,8 @@ struct QalcValue {
     std::string solutionVariable;
     bool boolean = false;
     bool algebra = false;
+    IntegerForm integerForm = IntegerForm::none;
+    std::vector<std::string> bezoutOperands;
 };
 
 struct EvaluationEvidence {
@@ -1243,9 +1257,16 @@ static bool flintPrime(mpz_srcptr n) {
     return fmpz_is_prime(value.raw);
 }
 
-// Modular arithmetic keeps its existing probable-prime test on large moduli.
-static bool prime(mpz_srcptr n) {
-    return mpz_fits_ulong_p(n) ? flintPrime(n) : mpz_cmp_ui(n, 2) >= 0 && mpz_probab_prime_p(n, 25) != 0;
+static constexpr size_t primeProofBits = 1024;
+static constexpr size_t integerOperandBits = 4096;
+static constexpr unsigned long combinationWorkBits = 16'000'000;
+
+enum class Primality { composite, prime, probable };
+
+static Primality primality(mpz_srcptr n) {
+    if (mpz_sizeinbase(n, 2) <= primeProofBits)
+        return flintPrime(n) ? Primality::prime : Primality::composite;
+    return mpz_sgn(n) > 0 && mpz_probab_prime_p(n, 25) ? Primality::probable : Primality::composite;
 }
 
 using Factors = std::map<mpz_class, unsigned long>;
@@ -1293,13 +1314,13 @@ static FactorStep factorStep(FactorPiece piece) {
         fmpz_factor_clear(factors);
         if (complete) return step;
     } else if (piece.batch == 1) {
-        if (fmpz_is_prime(n.raw)) {
-            step.found[piece.n] += piece.exponent;
-            return step;
-        }
         FlintInteger root;
         if (const int power = fmpz_is_perfect_power(root.raw, n.raw)) {
             step.pending.push_back({integer(root.raw), piece.exponent * power});
+            return step;
+        }
+        if (bits <= primeProofBits && fmpz_is_prime(n.raw)) {
+            step.found[piece.n] += piece.exponent;
             return step;
         }
     } else {
@@ -1387,10 +1408,64 @@ static constexpr const char *matrixEntryLimit = "Exact matrix entries are limite
 static constexpr const char *datasetSizeLimit = "Dataset size limit is 4,096 values";
 static constexpr const char *finiteRangeLimit = "Finite sums and products are limited to 10,000 terms";
 struct RuntimeFailure {
-    const char *message = nullptr;
+    std::string message;
     QalcStatusCode status = QALC_STATUS_ERROR;
+    const char *coverage = nullptr;
 };
 static thread_local RuntimeFailure runtimeFailure;
+
+enum class DivisorOperation { count, sum, totient, list };
+static bool divisorFunction(const MathStructure &, DivisorOperation, MathStructure &, CalculatorSession * = nullptr);
+
+static int noModularInverse(const mpz_class &a, const mpz_class &m) {
+    runtimeFailure = {a.get_str() + " has no inverse mod " + m.get_str(), QALC_STATUS_UNDEFINED};
+    return 0;
+}
+
+static int adjacentPrime(MathStructure &result, const Number &input, bool next) {
+    if (!input.isRational() || input.isApproximate()) return 0;
+    const auto &q = input.internalRational();
+    mpz_class candidate;
+    if (next) mpz_fdiv_q(candidate.get_mpz_t(), mpq_numref(q), mpq_denref(q));
+    else mpz_cdiv_q(candidate.get_mpz_t(), mpq_numref(q), mpq_denref(q));
+    if (next && candidate < 2) {
+        result.set(2);
+        return 1;
+    }
+    if (!next && candidate <= 2) {
+        runtimeFailure = {"No prime below this value", QALC_STATUS_UNDEFINED};
+        return 0;
+    }
+    if (mpz_sizeinbase(candidate.get_mpz_t(), 2) > 64) {
+        runtimeFailure = {"Prime search is limited to 64-bit bounds", QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    candidate += next ? 1 : -1;
+    if (candidate == 2) {
+        result.set(2);
+        return 1;
+    }
+    if (mpz_even_p(candidate.get_mpz_t())) candidate += next ? 1 : -1;
+    for (unsigned i = 0; i < 4096 && !shared()->aborted(); ++i) {
+        if (flintPrime(candidate.get_mpz_t())) {
+            result.set(number(candidate));
+            return 1;
+        }
+        candidate += next ? 2 : -2;
+    }
+    runtimeFailure = {"Prime search exceeds the candidate limit", QALC_STATUS_SIZE_LIMIT};
+    return 0;
+}
+
+// Bound both the number of factors and the largest factor before GMP allocates
+// an exact binomial. Negative upper arguments use C(n,k) = (-1)^k C(k-n-1,k).
+static bool combinationExceedsBudget(mpz_class n, const mpz_class &k) {
+    if (k < 0) return false;
+    if (n < 0) n = k - n - 1;
+    if (k > n) return false;
+    const mpz_class complement = n - k;
+    return std::min(k, complement) > combinationWorkBits / mpz_sizeinbase(n.get_mpz_t(), 2);
+}
 
 static bool validBaseDigits(const std::string &text, int base) {
     std::string_view digits(text);
@@ -1533,11 +1608,79 @@ public:
         // libqalculate 5.13's ExpressionItem::set copies the first name repeatedly.
         this->clearNames();
         for (size_t i = 1; i <= source->countNames(); ++i) this->addName(source->getName(i));
+        if constexpr (std::is_same_v<Builtin, NextPrimeFunction> || std::is_same_v<Builtin, PrevPrimeFunction>) {
+            auto *argument = new NumberArgument("");
+            argument->setComplexAllowed(false);
+            this->setArgumentDefinition(1, argument);
+        }
+        if constexpr (std::is_same_v<Builtin, PowerModFunction>)
+            this->setArgumentDefinition(3, new IntegerArgument(""));
+        if constexpr (std::is_same_v<Builtin, FactorialFunction>)
+            this->getArgumentDefinition(1)->setAlerts(false);
     }
     ExpressionItem *copy() const override { return new BoundedFunction(this); }
 
     int calculate(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) override {
-        if (runtimeFailure.message) return 0;
+        if (!runtimeFailure.message.empty()) return 0;
+        if constexpr (std::is_same_v<Builtin, NextPrimeFunction> || std::is_same_v<Builtin, PrevPrimeFunction>)
+            return adjacentPrime(result, arguments[0].number(), std::is_same_v<Builtin, NextPrimeFunction>);
+        if constexpr (std::is_same_v<Builtin, NthPrimeFunction>) {
+            const auto &index = arguments[0].number();
+            if (index.isGreaterThan(100'000)) {
+                runtimeFailure = {"nthprime is limited to the first 100,000 primes", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            result.set(Number(static_cast<long>(n_nth_prime(index.uintValue()))));
+            return 1;
+        }
+        if constexpr (std::is_same_v<Builtin, IsPrimeFunction>) {
+            const auto n = integer(arguments[0].number());
+            if (mpz_sizeinbase(n, 2) > 64) {
+                runtimeFailure = {"Use isprime as a whole-line command for integers over 64 bits", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            result.set(flintPrime(n) ? 1 : 0);
+            return 1;
+        }
+        if constexpr (std::is_same_v<Builtin, DivisorsFunction>)
+            return divisorFunction(arguments[0], DivisorOperation::list, result);
+        if constexpr (std::is_same_v<Builtin, TotientFunction>)
+            return divisorFunction(arguments[0], DivisorOperation::totient, result);
+        if constexpr (std::is_same_v<Builtin, PowerModFunction>) {
+            const mpz_class m(integer(arguments[2].number()));
+            if (m <= 0) {
+                runtimeFailure = {"Modulus must be positive"};
+                return 0;
+            }
+            for (size_t i = 0; i < 3; ++i) {
+                if (oversizedExact(arguments[i], integerOperandBits)) {
+                    runtimeFailure = {"Modular operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
+            }
+            mpz_class a(integer(arguments[0].number())), e(integer(arguments[1].number())), residue;
+            if (e < 0) {
+                if (!mpz_invert(residue.get_mpz_t(), a.get_mpz_t(), m.get_mpz_t())) return noModularInverse(a, m);
+                a = std::move(residue);
+                e = -e;
+            }
+            mpz_powm(residue.get_mpz_t(), a.get_mpz_t(), e.get_mpz_t(), m.get_mpz_t());
+            result.set(number(residue));
+            return 1;
+        }
+        if constexpr (std::is_same_v<Builtin, BinomialFunction>) {
+            if (exactInteger(arguments[0]) && exactInteger(arguments[1]) &&
+                combinationExceedsBudget(mpz_class(integer(arguments[0].number())), mpz_class(integer(arguments[1].number())))) {
+                runtimeFailure = {"Binomial coefficient exceeds the size limit", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+        }
+        if constexpr (std::is_same_v<Builtin, FactorialFunction> || std::is_same_v<Builtin, DoubleFactorialFunction>) {
+            if (arguments[0].number().isGreaterThan(250'000)) {
+                runtimeFailure = {"Factorial is limited to 250,000", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+        }
         if constexpr (std::is_same_v<Builtin, BitCmpFunction>) {
             if (arguments[2].number().getBoolean()) return Builtin::calculate(result, arguments, eo);
             const auto operand = integer(arguments[0].number());
@@ -1595,6 +1738,16 @@ public:
 };
 
 static void installBoundedFunctions(Calculator *c) {
+    BoundedFunction<NextPrimeFunction>::install(c, FUNCTION_ID_NEXT_PRIME);
+    BoundedFunction<PrevPrimeFunction>::install(c, FUNCTION_ID_PREV_PRIME);
+    BoundedFunction<NthPrimeFunction>::install(c, FUNCTION_ID_NTH_PRIME);
+    BoundedFunction<IsPrimeFunction>::install(c, FUNCTION_ID_IS_PRIME);
+    BoundedFunction<DivisorsFunction>::install(c, FUNCTION_ID_DIVISORS);
+    BoundedFunction<TotientFunction>::install(c, FUNCTION_ID_TOTIENT);
+    BoundedFunction<PowerModFunction>::install(c, FUNCTION_ID_POWER_MOD);
+    BoundedFunction<BinomialFunction>::install(c, FUNCTION_ID_BINOMIAL);
+    BoundedFunction<FactorialFunction>::install(c, FUNCTION_ID_FACTORIAL);
+    BoundedFunction<DoubleFactorialFunction>::install(c, FUNCTION_ID_DOUBLE_FACTORIAL);
     BoundedFunction<BaseFunction>::install(c, FUNCTION_ID_BASE);
     BoundedFunction<BitCmpFunction>::install(c, FUNCTION_ID_BIT_CMP);
     BoundedFunction<ShiftFunction>::install(c, FUNCTION_ID_SHIFT);
@@ -1724,34 +1877,75 @@ static bool repeatedEigenvalues(Calculator *c, const MathStructure &polynomial,
     return true;
 }
 
-// A short budget keeps routine number-theory queries responsive on hard inputs.
-static bool divisorFunction(const MathStructure &input, int operation, MathStructure &result,
-                            CalculatorSession *session = nullptr) {
+static bool divisorFunction(const MathStructure &input, DivisorOperation operation, MathStructure &result,
+                            CalculatorSession *session) {
     if (!exactInteger(input)) return false;
     const mpz_class n = abs(mpz_class(integer(input.number())));
     if (n == 0) {
-        if (operation != 2) return false;
+        if (operation != DivisorOperation::totient) return false;
         result.set(0);
         return true;
     }
-    if (mpz_sizeinbase(n.get_mpz_t(), 2) > 65) return false;
-    auto calculate = [n, operation] {
+    const auto bits = mpz_sizeinbase(n.get_mpz_t(), 2);
+    if (bits > 65) {
+        runtimeFailure = {"Divisor operations are limited to 65-bit integers", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    auto calculate = [n, operation]() -> std::vector<mpz_class> {
         const FlintInteger input(n.get_mpz_t());
         FlintInteger value;
-        if (operation == 2) fmpz_euler_phi(value.raw, input.raw);
-        else fmpz_divisor_sigma(value.raw, operation, input.raw);
-        return integer(value.raw);
+        if (operation == DivisorOperation::totient) {
+            fmpz_euler_phi(value.raw, input.raw);
+            return {integer(value.raw)};
+        }
+        if (operation != DivisorOperation::list) {
+            fmpz_divisor_sigma(value.raw, operation == DivisorOperation::sum ? 1 : 0, input.raw);
+            return {integer(value.raw)};
+        }
+        fmpz_factor_t factors;
+        fmpz_factor_init(factors);
+        fmpz_factor(factors, input.raw);
+        const size_t cap = std::min<size_t>(4096, 20'000 / (mpz_sizeinbase(n.get_mpz_t(), 10) + 2));
+        size_t count = 1;
+        for (slong i = 0; i < factors->num && count <= cap; ++i) count *= factors->exp[i] + 1;
+        std::vector<mpz_class> divisors;
+        if (count <= cap) {
+            divisors.reserve(count);
+            divisors.emplace_back(1);
+            for (slong i = 0; i < factors->num; ++i) {
+                const size_t previous = divisors.size();
+                const auto prime = integer(factors->p + i);
+                mpz_class power = 1;
+                for (ulong e = 0; e < factors->exp[i]; ++e) {
+                    power *= prime;
+                    for (size_t j = 0; j < previous; ++j) divisors.push_back(power * divisors[j]);
+                }
+            }
+            std::sort(divisors.begin(), divisors.end());
+        }
+        fmpz_factor_clear(factors);
+        return divisors;
     };
-    if (mpz_sizeinbase(n.get_mpz_t(), 2) <= 32) {
-        result.set(number(calculate()));
+    std::optional<std::vector<mpz_class>> values;
+    if (bits <= 32) {
+        values = calculate();
     } else {
-        const auto job = FlintJob<mpz_class>::start(calculate, session, false, false);
+        const auto job = FlintJob<std::vector<mpz_class>>::start(calculate, session, false, session != nullptr);
         if (!job && session) session->owner().status = QALC_STATUS_BUSY;
-        const auto deadline = Clock::now() + 200ms;
-        const auto value = !job ? std::nullopt : session ? job->wait(*session, std::min(deadline, session->owner().deadline))
-                                                        : job->waitInCallback(shared(), deadline);
-        if (!value) return false;
-        result.set(number(*value));
+        if (!job && !session) runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+        values = !job ? std::nullopt : session ? job->wait(*session, session->owner().deadline)
+            : job->waitInCallback(shared(), Clock::now() + 30s);
+        if (!values) return false;
+    }
+    if (values->empty()) {
+        runtimeFailure = {"Divisor list exceeds the display limit", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    if (operation == DivisorOperation::list) {
+        result.clearVector();
+        for (const auto &value : *values) result.addChild(MathStructure(number(value)));
+    } else {
+        result.set(number(values->front()));
     }
     return true;
 }
@@ -1764,7 +1958,8 @@ static std::string divisorError(const MathStructure &argument, const std::string
 }
 
 class MathCommand final : public MathFunction {
-    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount, nearest, algebra };
+    enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
+                     squareRoot, squareTest, permutation, nearest, algebra };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -1780,6 +1975,15 @@ public:
         c->addFunction(new MathCommand("dsum", divisorSum, 1));
         c->addFunction(new MathCommand("dcount", divisorCount, 1));
         c->addFunction(new MathCommand("crt", crt, 1));
+        c->addFunction(new MathCommand("isqrt", squareRoot, 1));
+        c->addFunction(new MathCommand("issquare", squareTest, 1));
+        auto *perm = new MathCommand("perm", permutation, 2);
+        if (auto *original = c->getActiveFunction("perm")) {
+            perm->clearNames();
+            for (size_t i = 1; i <= original->countNames(); ++i) perm->addName(original->getName(i));
+            original->setActive(false);
+        }
+        c->addFunction(perm);
         for (auto [name, op] : {std::pair{"clz", clz}, {"ctz", ctz}}) {
             auto f = new MathCommand(name, op, 1, 2);
             f->setDefaultValue(2, "64");
@@ -1823,7 +2027,26 @@ public:
             return 1;
         }
         if (operation == divisorSum || operation == divisorCount) {
-            return divisorFunction(a, operation == divisorSum ? 1 : 0, result);
+            return divisorFunction(a, operation == divisorSum ? DivisorOperation::sum : DivisorOperation::count, result);
+        }
+        if (operation == squareRoot || operation == squareTest) {
+            if (!exactInteger(a) || a.isApproximate() || (operation == squareRoot && a.number().isNegative())) {
+                if (a.containsUnknowns()) return 0;
+                runtimeFailure = {operation == squareRoot ? "isqrt needs a nonnegative whole number" : "issquare needs a whole number"};
+                return 0;
+            }
+            if (oversizedExact(a, integerOperandBits)) {
+                runtimeFailure = {"Integer square operations are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            const auto n = integer(a.number());
+            if (operation == squareTest) result.set(mpz_sgn(n) >= 0 && mpz_perfect_square_p(n) ? 1 : 0);
+            else {
+                mpz_class root;
+                mpz_sqrt(root.get_mpz_t(), n);
+                result.set(number(root));
+            }
+            return 1;
         }
         if (a.isVector() && !a.isMatrix() &&
             (operation == nullspace || (operation == eigenvalues && a.size() == 1))) {
@@ -1912,16 +2135,26 @@ public:
                 a.addChild(row);
             }
             if (!a.isMatrix() || a.columns() != 2) return 0;
+            for (size_t row = 0; row < a.rows(); ++row)
+                if (!exactInteger(a[row][0]) || !exactInteger(a[row][1]) || !a[row][1].number().isPositive())
+                    return 0;
             mpz_class residue = 0, modulus = 1;
             for (size_t row = 0; row < a.rows(); ++row) {
                 const auto &r = a[row][0], &m = a[row][1];
-                if (!exactInteger(r) || !exactInteger(m) || !m.number().isPositive()) return 0;
                 const mpz_class p(integer(m.number())), diff = mpz_class(integer(r.number())) - residue;
                 mpz_class gcd, coefficient;
                 mpz_gcdext(gcd.get_mpz_t(), coefficient.get_mpz_t(), nullptr, modulus.get_mpz_t(), p.get_mpz_t());
-                if (diff % gcd != 0) return 0;
+                if (diff % gcd != 0) {
+                    runtimeFailure = {"No common solution", QALC_STATUS_UNDEFINED, "proved-empty"};
+                    return 0;
+                }
+                const mpz_class combined = modulus * (p / gcd);
+                if (mpz_sizeinbase(combined.get_mpz_t(), 2) > integerOperandBits) {
+                    runtimeFailure = {"Combined modulus exceeds 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
                 residue += modulus * coefficient * (diff / gcd);
-                modulus *= p / gcd;
+                modulus = combined;
                 mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), modulus.get_mpz_t());
             }
             result.clearVector();
@@ -1930,10 +2163,46 @@ public:
             return 1;
         }
         const auto b = evaluated(args[1], eo);
+        if (operation == permutation) {
+            if (exactInteger(a) && exactInteger(b) && a.number().isNonNegative() && b.number().isNonNegative()) {
+                const mpz_class n(integer(a.number())), k(integer(b.number()));
+                if (k > n) {
+                    result.set(0);
+                    return 1;
+                }
+                if (k > 250'000 || k > combinationWorkBits / mpz_sizeinbase(n.get_mpz_t(), 2)) {
+                    runtimeFailure = {"Permutation count exceeds the size limit", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+                }
+                mpz_class combinations, factorial;
+                mpz_bin_ui(combinations.get_mpz_t(), n.get_mpz_t(), k.get_ui());
+                mpz_fac_ui(factorial.get_mpz_t(), k.get_ui());
+                result.set(number(combinations * factorial));
+                return 1;
+            }
+            if (!a.isNumber() || !b.isNumber() || !a.number().isNonNegative() || !b.number().isNonNegative()) return 0;
+            if (b.number().isGreaterThan(250'000)) {
+                runtimeFailure = {"Permutation count exceeds the size limit", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            auto k = b;
+            k.number().add(1);
+            MathStructure binomial(shared()->getFunctionById(FUNCTION_ID_BINOMIAL), &a, &b, nullptr);
+            binomial.multiply(MathStructure(shared()->getFunctionById(FUNCTION_ID_GAMMA), &k, nullptr));
+            result = binomial;
+            return 1;
+        }
         if (!exactInteger(b)) return 0;
         const mpz_class right(integer(b.number()));
         if (operation == modularInverse) {
-            if (right <= 1) return 0;
+            if (right <= 0) {
+                runtimeFailure = {"Modulus must be positive"};
+                return 0;
+            }
+            if (oversizedExact(a, integerOperandBits) || oversizedExact(b, integerOperandBits)) {
+                runtimeFailure = {"Modular operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
             auto reduce = [&](MathStructure &value, bool invert) {
                 if (!value.isNumber() || !value.number().isRational()) return false;
                 const auto &rational = value.number().internalRational();
@@ -1946,7 +2215,12 @@ public:
                 return true;
             };
             result = a;
-            if (!a.isMatrix()) return exactInteger(a) && reduce(result, true);
+            if (!a.isMatrix()) {
+                if (!exactInteger(a)) return 0;
+                if (!reduce(result, true)) return noModularInverse(mpz_class(integer(a.number())), right);
+                return 1;
+            }
+            if (right == 1) return 0;
             for (size_t r = 0; r < a.rows(); ++r)
                 for (size_t col = 0; col < a.columns(); ++col)
                     if (!exactInteger(a[r][col])) return 0;
@@ -1961,6 +2235,10 @@ public:
         if (!exactInteger(a)) return 0;
         const mpz_class left(integer(a.number()));
         if (operation == egcd) {
+            if (oversizedExact(a, integerOperandBits) || oversizedExact(b, integerOperandBits)) {
+                runtimeFailure = {"egcd operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
             mpz_class gcd, x, y;
             mpz_gcdext(gcd.get_mpz_t(), x.get_mpz_t(), y.get_mpz_t(), left.get_mpz_t(), right.get_mpz_t());
             result.clearVector();
@@ -1982,7 +2260,46 @@ public:
 
 static void registerMathFunctions(Calculator *c) { MathCommand::install(c); }
 
-static bool modular(CalculatorSession &session, const MathStructure &call, const EvaluationOptions &eo, MathStructure &result) {
+static bool resolveNestedPrimality(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo, bool top = true) {
+    if (!session.running() || !runtimeFailure.message.empty()) return false;
+    if (m.isFunction()) {
+        switch (m.function()->id()) {
+            case FUNCTION_ID_IF: case FUNCTION_ID_FOR: case FUNCTION_ID_FOREACH: case FUNCTION_ID_SUM:
+            case FUNCTION_ID_PRODUCT: case FUNCTION_ID_GENERATE_VECTOR: return false;
+            default: break;
+        }
+    }
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (resolveNestedPrimality(m[i], session, eo, false)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    if (top || !isCall(m, FUNCTION_ID_IS_PRIME) || m.size() != 1 || !simpleConstant(m[0])) return changed;
+    const auto operand = evaluated(m[0], eo);
+    if (!exactInteger(operand) || operand.isApproximate()) return changed;
+    const mpz_class n(integer(operand.number()));
+    const auto bits = mpz_sizeinbase(n.get_mpz_t(), 2);
+    if (bits <= 64 || n < 2) return changed;
+    if (bits > primeProofBits) {
+        runtimeFailure = {"Primality proof is limited to 1,024 bits", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    const auto job = FlintJob<bool>::start([n] { return flintPrime(n.get_mpz_t()); }, &session, true);
+    if (!job) {
+        runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+        return false;
+    }
+    if (const auto proof = job->wait(session, session.owner().deadline, true)) {
+        m.set(*proof ? 1 : 0);
+        return true;
+    }
+    return false;
+}
+
+static bool modular(CalculatorSession &session, const MathStructure &call, const EvaluationOptions &eo,
+                    MathStructure &result, std::string &note, bool &composite) {
     const bool remainder = isCall(call, FUNCTION_ID_REM);
     if ((!isCall(call, FUNCTION_ID_MOD) && !remainder) || call.size() != 2) return false;
     const auto &left = call[0];
@@ -1994,7 +2311,7 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
     const mpz_class modulus(integer(m.number())), index(integer(n.number()));
     auto &request = session.owner();
     const auto deadline = request.deadline;
-    const auto capped = [](const mpz_class &value) { return mpz_sizeinbase(value.get_mpz_t(), 2) <= 4096; };
+    const auto capped = [](const mpz_class &value) { return mpz_sizeinbase(value.get_mpz_t(), 2) <= integerOperandBits; };
     if (!capped(modulus) || !capped(index)) {
         request.status = QALC_STATUS_SIZE_LIMIT;
         return false;
@@ -2002,7 +2319,7 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
 
     mpz_class lower;
     if (choose) {
-        if (modulus <= 1) return false;
+        if (modulus < 1) return false;
         const auto k = evaluated(left[1], eo);
         if (!exactInteger(k) || !k.number().isNonNegative()) return false;
         lower = mpz_class(integer(k.number()));
@@ -2011,10 +2328,18 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
             return false;
         }
     }
+    const auto modulusBits = mpz_sizeinbase(modulus.get_mpz_t(), 2);
+    const bool knownComposite = choose && ((modulus != 2 && mpz_even_p(modulus.get_mpz_t())) ||
+        (modulus > 1 && modulusBits <= 64 && !flintPrime(modulus.get_mpz_t())));
+    if (knownComposite && combinationExceedsBudget(index, lower)) {
+        request.status = QALC_STATUS_SIZE_LIMIT;
+        return false;
+    }
     const auto stopped = std::make_shared<std::atomic<bool>>(false);
     struct ModularResult {
         mpz_class number = 0;
-        bool fallback = false, limited = false;
+        Primality modulus = Primality::prime;
+        bool limited = false;
     };
     auto compute = [=]() -> ModularResult {
         auto running = [&] { return !*stopped && Clock::now() < deadline; };
@@ -2028,13 +2353,16 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
             }
             return {a};
         }
-        if (!prime(modulus.get_mpz_t())) {
-            if (lower > index) return {0};
+        if (modulus == 1) return {0};
+        const auto proof = knownComposite ? Primality::composite
+            : modulusBits <= 64 ? Primality::prime : primality(modulus.get_mpz_t());
+        if (lower > index) return {0, proof};
+        if (proof != Primality::prime) {
             const mpz_class complement = index - lower, terms = std::min(lower, complement);
-            if (terms > 16'000'000 / mpz_sizeinbase(index.get_mpz_t(), 2)) return {{}, false, true};
+            if (combinationExceedsBudget(index, lower)) return {{}, proof, true};
             mpz_class coefficient;
             mpz_bin_ui(coefficient.get_mpz_t(), index.get_mpz_t(), terms.get_ui());
-            return {coefficient % modulus};
+            return {coefficient % modulus, proof};
         }
         mpz_class top = index, bottom = lower, coefficient = 1;
         unsigned budget = 1'000'000;
@@ -2043,7 +2371,7 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
             if (b > a) return {0};
             const mpz_class remaining = a - b;
             const mpz_class count = std::min(b, remaining);
-            if (count > budget) return {{}, false, true};
+            if (count > budget) return {{}, proof, true};
             const auto iterations = count.get_ui();
             budget -= iterations;
             mpz_class numerator = 1, denominator = 1;
@@ -2052,7 +2380,8 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
                 numerator = (numerator * (a - count + i)) % modulus;
                 denominator = (denominator * i) % modulus;
             }
-            if (!mpz_invert(denominator.get_mpz_t(), denominator.get_mpz_t(), modulus.get_mpz_t())) return {{}, true};
+            if (!running()) return {};
+            if (!mpz_invert(denominator.get_mpz_t(), denominator.get_mpz_t(), modulus.get_mpz_t())) return {{}, proof, true};
             coefficient = (coefficient * numerator * denominator) % modulus;
             top /= modulus;
             bottom /= modulus;
@@ -2060,7 +2389,6 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
         return {coefficient};
     };
     std::optional<ModularResult> answer;
-    const auto modulusBits = mpz_sizeinbase(modulus.get_mpz_t(), 2);
     if (modulusBits <= 64 && (fib && mpz_sizeinbase(index.get_mpz_t(), 2) <= 64 || choose && lower <= 128)) {
         answer = compute();
     } else {
@@ -2072,11 +2400,13 @@ static bool modular(CalculatorSession &session, const MathStructure &call, const
         answer = job->wait(session, deadline, true);
         *stopped = true;
     }
-    if (!answer || answer->fallback) return false;
+    if (!answer) return false;
     if (answer->limited) {
         request.status = QALC_STATUS_SIZE_LIMIT;
         return false;
     }
+    composite = !remainder && answer->modulus == Primality::composite;
+    if (answer->modulus == Primality::probable) note = "Modulus is a probable prime";
     Number value = number(answer->number);
     if (remainder) { if (value.isNegative()) value.add(number(abs(modulus))); }
     else value.mod(m.number());
@@ -2825,17 +3155,6 @@ static bool splitQuadratics(Calculator *c, MathStructure &polynomial, const Eval
     return true;
 }
 
-// A composite modulus is fine for ordinary remainder. The combination board flags it for modular combinatorics.
-static bool compositeBinomialModulus(Calculator *c, const MathStructure &parsed, const EvaluationOptions &eo) {
-    if (!isCall(parsed, FUNCTION_ID_MOD) || parsed.size() != 2 || !isCall(parsed[0], FUNCTION_ID_BINOMIAL)) return false;
-    MathStructure modulus(parsed[1]);
-    modulus.eval(eo);
-    if (!modulus.isInteger() || !modulus.number().isGreaterThan(1)) return false;
-    MathStructure args;
-    args.addChild(modulus);
-    return c->getFunctionById(FUNCTION_ID_IS_PRIME)->calculate(args, eo).isZero();
-}
-
 // A calculation may simplify an XOR away before printing it (for example 0 * (x xor 2)).
 static bool invalidXOR(const MathStructure &parsed, const EvaluationOptions &eo) {
     for (size_t i = 0; i < parsed.size(); ++i) {
@@ -3292,6 +3611,13 @@ class ValueSnapshot {
         return !s.empty() && s.size() <= 128 && s.find_first_of(" \t\n\r") == std::string::npos;
     }
 
+    static bool integerText(const std::string &s) {
+        const auto start = !s.empty() && s.front() == '-' ? 1u : 0u;
+        return s.size() > start && std::all_of(s.begin() + start, s.end(), [](unsigned char c) {
+            return c >= '0' && c <= '9';
+        });
+    }
+
     static bool hexDigits(const std::string &s) {
         const auto start = !s.empty() && s[0] == '-' ? 1u : 0u;
         return s.size() > start && s.size() <= 4097 &&
@@ -3518,7 +3844,11 @@ public:
         if (!value.solutionVariable.empty()) {
             if (!atom(value.solutionVariable)) return {};
             out << "solution " << value.solutionVariable << ' ';
-        } else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
+        } else if (value.integerForm == IntegerForm::bezout) {
+            out << "bezout " << value.bezoutOperands[0] << ' ' << value.bezoutOperands[1] << ' ';
+        } else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
+        else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
+        else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
         if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
         return out.str();
     }
@@ -3531,12 +3861,42 @@ public:
         QalcValue value;
         if (kind == "algebra") value.algebra = true;
         else if (kind == "boolean") value.boolean = true;
-        else if (kind == "solution") {
+        else if (kind == "integer-predicate") {
+            value.boolean = true;
+            value.integerForm = IntegerForm::boolean;
+        } else if (kind == "congruence") value.integerForm = IntegerForm::congruence;
+        else if (kind == "list") value.integerForm = IntegerForm::list;
+        else if (kind == "bezout") {
+            value.integerForm = IntegerForm::bezout;
+            value.bezoutOperands.resize(2);
+            for (auto &text : value.bezoutOperands)
+                if (!(in >> text) || text.size() > 1235 || !integerText(text)) return {};
+        } else if (kind == "solution") {
             if (!(in >> value.solutionVariable) || !atom(value.solutionVariable)) return {};
         } else if (kind != "value") return {};
         if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
+        const auto &exact = value.exact;
+        if (value.integerForm == IntegerForm::bezout || value.integerForm == IntegerForm::congruence ||
+            value.integerForm == IntegerForm::list) {
+            if (!exact.isVector() || exact.size() == 0) return {};
+            for (size_t i = 0; i < exact.size(); ++i)
+                if (!exactInteger(exact[i]) || oversizedExact(exact[i], integerOperandBits)) return {};
+        }
+        if (value.integerForm == IntegerForm::congruence &&
+            (exact.size() != 2 || !exact[0].number().isNonNegative() || !exact[1].number().isPositive() ||
+             !exact[0].number().isLessThan(exact[1].number()))) return {};
+        if (value.integerForm == IntegerForm::bezout) {
+            if (exact.size() != 3) return {};
+            const mpz_class a(value.bezoutOperands[0], 10), b(value.bezoutOperands[1], 10);
+            if (mpz_sizeinbase(a.get_mpz_t(), 2) > integerOperandBits ||
+                mpz_sizeinbase(b.get_mpz_t(), 2) > integerOperandBits) return {};
+            const mpz_class g(integer(exact[0].number())), s(integer(exact[1].number())), t(integer(exact[2].number()));
+            mpz_class gcd;
+            mpz_gcd(gcd.get_mpz_t(), a.get_mpz_t(), b.get_mpz_t());
+            if (g != gcd || g != s * a + t * b) return {};
+        }
         in >> std::ws;
         if (!in.eof()) return {};
         return value;
@@ -4128,11 +4488,14 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     } integral_context{c, c->getPrecision(), false};
     MathStructure result, prepared(parsed);
-    bool boolean = false, changed = false;
+    bool boolean = false, changed = false, composite_modulus = false;
+    IntegerForm integerForm = IntegerForm::none;
+    std::vector<std::string> bezoutOperands;
     if (formatOnly) {
         result = request.formatted->exact;
         solve_variable = request.formatted->solutionVariable;
         boolean = request.formatted->boolean;
+        integerForm = request.formatted->integerForm;
         c->endTemporaryStopMessages(false);
     } else {
     // Source evaluation. Retained values enter directly at the display stage below.
@@ -4204,6 +4567,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (!request.formatted && !request.bindings.empty() &&
         prepared.containsFunction(c->getFunctionById(FUNCTION_ID_REPLACE)))
         changed |= prepareRetainedSubstitutions(prepared, c, request);
+    if (!undefined && prepared.containsFunction(c->getFunctionById(FUNCTION_ID_IS_PRIME)))
+        changed |= resolveNestedPrimality(prepared, session, eo);
+    if (!session.running() || !runtimeFailure.message.empty()) {
+        c->endTemporaryStopMessages(false);
+        return nullptr;
+    }
     changed = request.formatted || (!undefined && normalizeCalls(c, prepared, eo)) || changed;
     if (guardedShift) changed = useBoundedShift(prepared, guardedShift) || guardedOperator || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
@@ -4216,7 +4585,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     const bool zero_modulus = (isCall(prepared, FUNCTION_ID_MOD) || isCall(prepared, FUNCTION_ID_REM)) &&
         prepared.size() == 2 && evaluated(prepared[1], eo).isZero();
-    const bool kept_modular = !undefined && units.empty() && modular(session, prepared, eo, result);
+    const bool kept_modular = !undefined && units.empty() && modular(session, prepared, eo, result, result_note, composite_modulus);
     if (!session.running() || request.status == QALC_STATUS_BUSY || request.status == QALC_STATUS_SIZE_LIMIT) {
         c->endTemporaryStopMessages(false);
         if (!session.running()) return nullptr;
@@ -4229,16 +4598,17 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (!zero_modulus && !kept_modular && prepared.containsFunction(fib_function))
         changed |= exactFibonacci(prepared, fib_function, eo, oversized_fib);
     if (!undefined && units.empty() && isCall(parsed, FUNCTION_ID_IS_PRIME) && parsed.size() == 1) {
-        const auto n = evaluated(parsed[0], eo);
+        const auto n = evaluated(prepared[0], eo);
         if (n.isInteger() && n.number().isRational()) {
             boolean = true;
             const mpz_class value(integer(n.number()));
-            if (value > 0 && mpz_sizeinbase(value.get_mpz_t(), 2) > 1024) {
+            if (value > 0 && mpz_sizeinbase(value.get_mpz_t(), 2) > primeProofBits) {
                 c->endTemporaryStopMessages(false);
                 return fail("Primality proof is limited to 1,024 bits", QALC_STATUS_SIZE_LIMIT);
             }
+            bool proof;
             if (mpz_sizeinbase(value.get_mpz_t(), 2) <= 64 || value < 2) {
-                result.set(flintPrime(value.get_mpz_t()) ? 1 : 0);
+                proof = flintPrime(value.get_mpz_t());
             } else {
                 const auto job = FlintJob<bool>::start([value] { return flintPrime(value.get_mpz_t()); }, &session, true);
                 if (!job) {
@@ -4250,15 +4620,17 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     c->endTemporaryStopMessages(false);
                     return nullptr;
                 }
-                result.set(*is_prime ? 1 : 0);
+                proof = *is_prime;
             }
+            result.set(proof ? 1 : 0);
+            integerForm = IntegerForm::boolean;
         }
     }
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
     if (undefined) return fail("Undefined", QALC_STATUS_UNDEFINED);
     if (zero_modulus) return fail("Can't take mod 0", QALC_STATUS_UNDEFINED);
-    if (oversized_fib) return fail("Fibonacci index too large for exact evaluation");
+    if (oversized_fib) return fail("Fibonacci index too large for exact evaluation", QALC_STATUS_SIZE_LIMIT);
     if (parsed.isVector() && !parsed.isMatrix() && from.find(';') != std::string::npos && from.front() == '[')
         return fail("Matrix rows have different lengths");
     if (parsed.isFunction() && parsed.function()->referenceName() == "stdev" && parsed.size() == 1 &&
@@ -4268,17 +4640,21 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         eo.auto_post_conversion = POST_CONVERSION_NONE;
         eo.sync_nonlinear_unit_relations = false;
     }
-    const std::string divisor = !parsed.isFunction() || parsed.size() != 1 ? "" :
-        isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" : parsed.function()->referenceName();
-    if (divisor == "phi" || divisor == "dsum" || divisor == "dcount") {
+    const std::string name = parsed.isFunction() ? parsed.function()->referenceName() : "";
+    const std::string divisor = parsed.size() != 1 ? "" : isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" :
+        isCall(parsed, FUNCTION_ID_DIVISORS) ? "divisors" : name;
+    if (divisor == "phi" || divisor == "dsum" || divisor == "dcount" || divisor == "divisors") {
         const auto argument = evaluated(prepared[0], eo);
-        const int operation = divisor == "phi" ? 2 : divisor == "dsum" ? 1 : 0;
+        const auto operation = divisor == "phi" ? DivisorOperation::totient : divisor == "dsum" ? DivisorOperation::sum :
+            divisor == "dcount" ? DivisorOperation::count : DivisorOperation::list;
         if (!divisorFunction(argument, operation, result, &session)) {
             if (!session.running()) return nullptr;
             if (request.status == QALC_STATUS_BUSY)
                 return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
-            return fail(divisorError(argument, operation == 2 ? "phi" : operation == 1 ? "σ" : "d"));
+            return fail(divisorError(argument, divisor == "dsum" ? "σ" : divisor == "dcount" ? "d" : divisor),
+                        argument.isZero() ? QALC_STATUS_UNDEFINED : QALC_STATUS_ERROR);
         }
+        if (operation == DivisorOperation::list) integerForm = IntegerForm::list;
     } else if (integral_context.active) {
         auto remaining = [&] {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4303,8 +4679,32 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             c->startControl(static_cast<int>(time));
         }
     } else if (!kept_modular && !boolean) {
+        if (name == "egcd" && prepared.size() == 2) {
+            for (size_t i = 0; i < 2; ++i) {
+                const auto operand = evaluated(prepared[i], eo);
+                if (!exactInteger(operand) || oversizedExact(operand, integerOperandBits)) break;
+                prepared[i] = operand;
+                prepared.childUpdated(i + 1);
+                bezoutOperands.push_back(mpz_class(integer(operand.number())).get_str());
+            }
+            changed = true;
+        }
         result = changed ? c->calculate(prepared, eo, preview ? "" : units)
             : c->calculate(preview ? from : input, eo, &parsed, &target);
+        if (!runtimeFailure.message.empty()) {
+            if (name == "crt" && runtimeFailure.coverage && units.empty())
+                runtimeFailure.status = QALC_STATUS_OK;
+            else runtimeFailure.coverage = nullptr;
+            return nullptr;
+        }
+        if (units.empty() && result.isVector()) {
+            if (name == "egcd" && bezoutOperands.size() == 2) integerForm = IntegerForm::bezout;
+            if (name == "crt") integerForm = IntegerForm::congruence;
+        }
+        if (units.empty() && name == "issquare" && (result.isZero() || result.isOne())) {
+            boolean = true;
+            integerForm = IntegerForm::boolean;
+        }
     }
     const MathStructure *typed_unit = nullptr;
     if (to.empty() && !result.isAddition() && from.find('%') == std::string::npos && from.find(" per ") == std::string::npos &&
@@ -4334,6 +4734,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         result = changed ? c->calculate(prepared, eo, preview ? "" : units)
             : c->calculate(preview ? from : input, eo, &parsed, &target);
         if (c->aborted()) return nullptr;
+        if (!runtimeFailure.message.empty()) return nullptr;
         if (const MathStructure *call = failedInverse(result)) {
             const auto operand = (*call)[0].isMatrix() ? "Matrix" : (*call)[0].print(po);
             return fail(operand + " has no inverse mod " + (*call)[call->size() - 1].print(po));
@@ -4631,7 +5032,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (isCall(parsed, FUNCTION_ID_MOD) && parsed.size() == 2 && parsed[0].isPower())) && parsed.size()) {
         c->beginTemporaryStopMessages();
         const auto modulus = evaluated(parsed[parsed.size() - 1], eo);
-        if (exactInteger(modulus) && prime(integer(modulus.number()))) {
+        if (exactInteger(modulus) && mpz_fits_ulong_p(integer(modulus.number())) && flintPrime(integer(modulus.number()))) {
             PrintOptions plain = po;
             plain.min_exp = EXP_NONE;
             result_note = modulus.print(plain) + " is prime";
@@ -4670,6 +5071,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     bool factored = false;
     if (factor || form == 4) {
         if (original_integer) {
+            if (result.isZero() && (!canonical || form == 4))
+                sanity_warning = "Zero has no prime factorization";
             factored = true;
             if ((!canonical || form == 4) && !result.isZero() &&
                 !result.isOne() && !result.isMinusOne()) {
@@ -4695,6 +5098,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     }
                     if (note) *note = strdup(std::to_string(rest.get_str().size()).c_str());
                     if (value) *value = new QalcValue{exact, work, nullptr, request.conditions};
+                    if (evidence) {
+                        evidence->kind = "integer";
+                        evidence->coverage = "partial";
+                    }
                     *flags = 8 | 256;
                     if (work->found.empty()) return nullptr;
                     std::string partial = original < 0 ? "−" : "";
@@ -4849,7 +5256,6 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             }
         }
     }
-    const bool composite_modulus = !formatOnly && compositeBinomialModulus(c, parsed, eo);
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
     if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
@@ -5159,6 +5565,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 write(json, root, po);
             }
             json += ']';
+        } else if (integerForm != IntegerForm::none && integerForm != IntegerForm::boolean) {
+            auto integral = po;
+            integral.min_exp = EXP_NONE;
+            write(json, exact, integral);
         } else if (!numberTree.empty()) {
             json = std::move(numberTree);
         } else if (decimalComponents) {
@@ -5195,7 +5605,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
     if (value && !formatOnly && error.empty() && !answer.empty())
-        *value = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean};
+        *value = new QalcValue{exact, nullptr, nullptr, request.conditions, solve_variable, boolean,
+                              false, integerForm, std::move(bezoutOperands)};
     if (evidence) {
         if (boolean) evidence->kind = "boolean";
         evidence->estimate |= integral_error >= 0;
@@ -5229,7 +5640,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     }
     const bool discarded = request->status == QALC_STATUS_STOPPED ||
         (request->status == QALC_STATUS_TIMEOUT && !(*flags & 256));
-    if (discarded || runtimeFailure.message) {
+    if (discarded || !runtimeFailure.message.empty()) {
         free(answer);
         answer = nullptr;
         for (char **field : {tree, message, note}) {
@@ -5243,8 +5654,10 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
             if (evidence) {
                 *evidence = {};
                 evidence->status = request->status;
+                evidence->coverage = runtimeFailure.coverage;
+                if (runtimeFailure.coverage) evidence->kind = "congruence";
             }
-            if (message) *message = strdup(runtimeFailure.message);
+            if (message) *message = strdup(runtimeFailure.message.c_str());
         }
     }
     return answer;
@@ -5427,11 +5840,23 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     else qalc_value_destroy(value);
 
     const auto *retained = request->formatted ? request->formatted : result->value;
-    const char *kind = evidence.kind ? evidence.kind : retained ? valueKind(retained->exact) : "other";
+    const auto *integerForm = retained ? integerFormName(retained->integerForm) : nullptr;
+    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : retained ? valueKind(retained->exact) : "other";
     const char *fidelity = evidence.estimate ? "estimate"
         : retained && retained->exact.isApproximate() ? "rounded" : "exact";
     std::string json = "{\"kind\":";
     quote(json, kind);
+    if (integerForm) {
+        json += ",\"integerForm\":";
+        quote(json, integerForm);
+        if (retained->integerForm == IntegerForm::bezout) {
+            json += ",\"bezoutOperands\":[";
+            quote(json, retained->bezoutOperands[0]);
+            json += ',';
+            quote(json, retained->bezoutOperands[1]);
+            json += ']';
+        }
+    }
     json += ",\"retainedFidelity\":";
     quote(json, fidelity);
     json += ",\"displayFidelity\":";

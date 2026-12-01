@@ -48,6 +48,14 @@ struct MathView: View {
                 return AnyView(glyph("=", s).padding(.horizontal, s * Theme.relationSpace))
             }
             return glyph(inputLayout && v == "-" ? "−" : v, s)
+        case .integerResult(let result):
+            let text = result.text(numeral: Self.grouped, variable: Self.mathItalic("x"))
+            if case .bezout(let gcd, _, _, _, _) = result, let relation = text.range(of: " = ") {
+                let equals = AnyView(glyph("=", s * Theme.relationSize / Theme.answerSize)
+                    .foregroundStyle(functionInk).padding(.horizontal, s * Theme.relationSpace))
+                return AnyView(row([render(.number(gcd), s), equals, glyph(String(text[relation.upperBound...]), s)]))
+            }
+            return glyph(text, s)
         case .parens(let inner): return AnyView(row([glyph("(", s), render(inner, s), glyph(")", s)]))
         case .negate(let inner): return AnyView(row([glyph("−", s), render(inner.isSum ? .parens(inner) : inner, s)]))
         case .divide(.unit(let a), .unit(let b)):

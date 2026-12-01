@@ -107,6 +107,7 @@ struct EvaluationInput: Sendable {
 
 enum ResultKind: String, Codable, Sendable {
     case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, other
+    case bezout, congruence, list
     case exactReal = "exact-real"
     case rationalExpression = "rational-expression"
 }
@@ -249,6 +250,10 @@ struct DefaultSelection {
 
 struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
+    var slot: String? {
+        if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
+        return view == nil ? nil : sourceAnswer.note
+    }
     var value: EngineValue?
     var checkpoint: EngineValue?
     var metadata: ResultMetadata
@@ -265,6 +270,7 @@ struct Resolution: Sendable {
     fileprivate var defaultView: RenderedView?
     fileprivate var availableForms: FormOffers
     fileprivate let defaultStatus: ResultStatus
+    fileprivate var partialCofactorDigits: String? = nil
 
     var presentationOffers: FormOffers { availableForms }
     var completionMath: MathOptions { input.math }
@@ -333,6 +339,7 @@ struct Resolver: Sendable {
     }
 
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
+        if let form = answer.integerForms.first { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
         let canonical = answer.polynomialForm ?? (hasExactView(answer) ? exactChoice(for: answer) : .decimal)
         let scalar = answer.isReal && !answer.isQuantity && !answer.isSolve && !answer.isPolynomial
@@ -399,11 +406,13 @@ struct Resolver: Sendable {
         let available = offersAnswer
             ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language), requested: requested?.form)
             : FormOffers()
-        let sourceForm = answer.polynomialForm?.id ??
+        let primaryIntegerForm = answer.integerForms.first
+        let sourceForm = primaryIntegerForm?.id ?? answer.polynomialForm?.id ??
             (answer.authoredForm.flatMap { $0.isRadix && answer.numericRadixRequest == nil && available.contains($0) ? $0.id : nil }
              ?? (Self.hasExactView(answer) ? Self.exactChoice(for: answer).id : .decimal))
+        let shown = primaryIntegerForm.flatMap(answer.displayingIntegerForm) ?? answer
         let defaultView = offersAnswer
-            ? Self.render(answer, as: sourceForm, in: input, metadata: metadata, original: answer, language: language) : nil
+            ? Self.render(shown, as: sourceForm, in: input, metadata: metadata, original: answer, language: language) : nil
         var resolution = Resolution(value: answer.value, checkpoint: answer.checkpoint, metadata: metadata,
                                     requested: requested, selected: defaultView?.form, selectedBy: .canonical,
                                     rowForms: available.selecting(nil).row.map(\.id),
@@ -512,6 +521,9 @@ struct Resolver: Sendable {
                form != .decimal || rule != .notationDecimal,
                request.parameter == nil || request == source.radixRequest {
                 shown = resolution.defaultView
+            } else if let choice, let integerView = source.displayingIntegerForm(choice) {
+                shown = Self.render(integerView, as: form, in: resolution.input, metadata: resolution.metadata,
+                                    original: source, language: language)
             } else if form == .decimal, !source.isInteger, !source.hasDecimal, !source.approximate,
                       request.parameter == nil {
                 shown = Self.render(source, as: form, in: resolution.input, metadata: resolution.metadata,
@@ -538,6 +550,14 @@ struct Resolver: Sendable {
                     next.status = status
                     next.checkpoint = formatted.checkpoint
                     next.selectedBy = .fallback
+                    if form == .factored, source.authoredForm?.id == .factored, formatted.checkpoint != nil {
+                        next.metadata.coverage = .partial
+                        next.partialCofactorDigits = formatted.note
+                        next.selected = formatted.text.isEmpty ? nil : .factored
+                        next.view = formatted.text.isEmpty ? nil
+                            : Self.render(formatted, as: form, in: resolution.input, metadata: next.metadata,
+                                          original: source, language: language)
+                    }
                     return next
                 }
                 if status.validity == .valid && !formatted.text.isEmpty {
@@ -714,6 +734,8 @@ struct Resolver: Sendable {
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
+        let integerForms = exact.integerForms
+        if !integerForms.isEmpty { return FormOffers(row: integerForms, order: integerForms) }
         if case .plot = exact.tree { return FormOffers() }
         let authored = exact.authoredForm
         let automatic = defaultSelection(for: exact).form
@@ -802,6 +824,9 @@ struct Resolver: Sendable {
 
     private static func copyExpression(_ text: String, tree: MathNode?, form: FormID, style: ExactCopy,
                                        caretIsXOR: Bool, algebra: Bool) -> String {
+        if style == .plain, [.list, .pair, .tuple].contains(form) {
+            return text.replacingOccurrences(of: "−", with: "-")
+        }
         if form.isNumericRadix {
             return style == .unicode ? text : Radix.plainCopy(text)
         }
@@ -809,7 +834,7 @@ struct Resolver: Sendable {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if (form == .exact || form == .fraction || form.isAlgebra), !text.hasPrefix("\"") {
-            if form == .factored, !algebra, !caretIsXOR { return text }
+            if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }
         guard form == .decimal else { return text }

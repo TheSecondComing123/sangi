@@ -6,6 +6,7 @@ enum AnswerForm: Int, CaseIterable {
     case exact, decimal, hex, binary, factors, scientific, latex, code, base
     case combined, factored, expanded, partialFractions, division
     case octal, roman, fraction, mixed, percent, engineering
+    case boolean, number, bezout, tuple, congruence, pair, list
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let integer: [AnswerForm] = [.exact, .hex, .binary, .factors]   // Scientific joins them when the number is long
@@ -13,7 +14,7 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list][rawValue]
     }
 
     var title: String { id.label }
@@ -31,6 +32,7 @@ enum AnswerForm: Int, CaseIterable {
     }
     var isCode: Bool { self == .latex || self == .code }
     var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering }
+    var isIntegerView: Bool { rawValue >= Self.boolean.rawValue }
     var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
@@ -64,6 +66,7 @@ extension MathNode {
         case .variable(let v): return ["π": "\\pi", "∞": "\\infty"][v] ?? v
         case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
         case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
+        case .integerResult(let result): return Self.plain(result.text())
         case .add(let terms): return Self.signed(terms.map(\.latex))
         case .multiply(let factors):
             if factors.last == .unit("°"), factors.count > 1 {
@@ -146,6 +149,7 @@ extension MathNode {
         case .variable(let v): return ["π": "pi", "∞": "infinity", "%": "percent"][v] ?? v
         case .unit(let v): return Self.spokenUnit(v)
         case .formWord(let v), .filler(let v): return v
+        case .integerResult(let result): return result.spoken
         case .text(let v):
             if let operation = Self.operators[v.trimmingCharacters(in: .whitespaces)] { return operation }
             if let speech = Radix.speech(v) { return speech }
@@ -377,7 +381,7 @@ extension MathNode {
             }
             return style.isCode ? nil : style == .unicode ? value : Self.plain(value)
         case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
-        case .text, .formWord, .filler, .plot: return nil
+        case .text, .formWord, .filler, .integerResult, .plot: return nil
         case .add(let terms):
             return list(terms).map(Self.signed)
         case .multiply(let factors):

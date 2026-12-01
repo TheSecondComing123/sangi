@@ -31,6 +31,16 @@ enum Words {
     static var leadingFiller: Regex<(Substring, Substring)> { /\s*(what\s+is|find|compute|express|write|convert|show)\s+/.ignoresCase() }
     static var article: Regex<Substring> { /(?:a|an|the)\s+/.ignoresCase() }
     static var trailingFiller: Regex<(Substring, Substring)> { /\s+(form|notation|number)$/.ignoresCase() }
+    static var divisorPhrase: Regex<(Substring, Substring, Substring)> {
+        /((?:prime\s+)?factors|prime\s+factori[sz]ation|primes)\s+of\s+(.+)/.ignoresCase()
+    }
+    static var primeBoundPhrase: Regex<(Substring, Substring, Substring)> { /prime\s+(after|before)\s+(.+)/.ignoresCase() }
+    static var primalityQuestion: Regex<(Substring, Substring)> { /is\s+(.+?)\s+prime\??/.ignoresCase() }
+    static var squareQuestion: Regex<(Substring, Substring)> { /is\s+(.+?)\s+(?:a\s+)?perfect\s+square\??/.ignoresCase() }
+    static var integerRootPhrase: Regex<(Substring, Substring)> { /integer\s+square\s+root\s+of\s+(.+)/.ignoresCase() }
+    static var nthPrimePhrase: Regex<(Substring, Substring)> { /nth\s+prime\s+(.+)/.ignoresCase() }
+    static let primeFactorAliases: Set<String> = ["prime", "primes", "prime factors", "prime factorization",
+                                                   "prime factorisation", "product of primes"]
     static let participles: Set<String> = [
         "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rounded", "decomposed",
     ]
@@ -108,7 +118,7 @@ enum Words {
         .init(.base, "digits in another radix", kinds: rational.union(quantity)),
         .init(.roman, "roman numerals", kinds: [.integer]),
         .init(.factored, "product of factors", aliases: ["factor", "factors", "factorization", "factorisation",
-              "factorized", "factorised", "prime", "primes", "prime factors", "prime factorization", "prime factorisation"],
+              "factorized", "factorised"] + primeFactorAliases.sorted(),
               kinds: algebra.union([.integer])),
         .init(.expanded, "multiply out an expression", aliases: ["expand", "expansion", "standard form"], kinds: algebra),
         .init(.combined, "combine into one fraction", aliases: ["together", "reduced"], kinds: [.rationalExpression]),
@@ -123,16 +133,16 @@ enum Words {
         .init(.degrees, "angle measured in degrees", kinds: angle, shipped: false),
         .init(.turns, "angle measured in turns", kinds: angle, shipped: false),
         .init(.mixedUnits, "quantity in several units", label: "Mixed units", aliases: ["mixed"], kinds: quantity, shipped: false),
-        .init(.boolean, "truth value", label: "true/false", kinds: [.boolean], shipped: false),
-        .init(.number, "truth value as zero or one", kinds: [.boolean], shipped: false),
+        .init(.boolean, "truth value", label: "true/false", aliases: ["true/false"], kinds: [.boolean]),
+        .init(.number, "truth value as zero or one", kinds: [.boolean]),
         .init(.rref, "reduced row echelon form", label: "RREF", kinds: [.matrix], shipped: false),
         .init(.basis, "basis vectors", kinds: [.matrix], shipped: false),
         .init(.solutions, "solutions of an equation", kinds: [.solutions], shipped: false),
-        .init(.congruence, "residue and modulus", kinds: [.other], shipped: false),
-        .init(.pair, "pair of values", kinds: [.other], shipped: false),
-        .init(.bezout, "greatest divisor and coefficients", label: "Bézout", aliases: ["bézout"], kinds: [.other], shipped: false),
-        .init(.tuple, "ordered values", kinds: [.other], shipped: false),
-        .init(.list, "list of values", kinds: [.other], shipped: false),
+        .init(.congruence, "residue and modulus", kinds: [.congruence]),
+        .init(.pair, "residue and modulus as a pair", kinds: [.congruence]),
+        .init(.bezout, "greatest divisor and coefficients", label: "Bézout", aliases: ["bézout"], kinds: [.bezout]),
+        .init(.tuple, "ordered values", kinds: [.bezout]),
+        .init(.list, "list of values", kinds: [.list]),
         .init(.latex, "latex source", label: "LaTeX", aliases: ["tex"]),
         .init(.code, "source code", aliases: ["python"]),
     ]

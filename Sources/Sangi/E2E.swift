@@ -704,6 +704,7 @@ final class E2E {
                 return visible.contains(BarPanel.clamped(frame, to: visible))
             },
             "canKeepGoing": { model.canKeepGoing },
+            "unfactoredDigits": { model.partialDigits as Any? ?? NSNull() },
             "clipboardSHA256": {
                 clipboard.text.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() as Any } ?? NSNull()
             },

@@ -77,6 +77,7 @@ struct Reading: Equatable {
     var wordSpans: [WordSpan] = []
     var contextualForm: String?
     var primeAlias = false
+    var infoNote: String?
     var draftTarget = false
     enum ScalarNotation: Equatable, Sendable {
         case none, exact, scientific, decimal
@@ -876,7 +877,7 @@ struct Reading: Equatable {
             wordSpans += target.filler.map { span($0, .filler) }
             baseTitle = target.baseTitle
             codeLanguage = target.key == "python" ? .python : nil
-            primeAlias = target.key == "prime"
+            primeAlias = Words.primeFactorAliases.contains(target.key)
             contextualForm = target.forms.count > 1 ? target.key : nil
             let mixedUnit = (target.id == .mixedUnits || target.key == "mixed") &&
                 (unitTargets > 0 || sourceMentionsUnits())
@@ -1048,18 +1049,26 @@ struct Reading: Equatable {
             }.joined(separator: "\u{1E}") // CQalc parses each curve separately.
         }
         // Verbs at the front, each with every spelling.
-        if let command = s.wholeMatch(of: /(prime\s+)?factors\s+of\s+(.+)/.ignoresCase()) {
+        if let command = s.wholeMatch(of: Words.divisorPhrase) {
             s = String(command.2)
-            if command.1 != nil {
-                factor = true
+            if Words.spelling(command.1) != "factors" {
+                primeAlias = true
                 viewVerb = .factored
-                if let prefix = authoredSource.prefixMatch(of: /prime\s+factors\s+of\s+/.ignoresCase()) {
-                    verbRange = prefix.range
-                }
+                verbRange = authoredSource.wholeMatch(of: Words.divisorPhrase).map { authoredSource.startIndex..<$0.2.startIndex }
             } else {
                 s = "divisors(\(s))"
-                diagnostic = .issue("Prime factors: \(command.2) factored", in: typed, error: false)
+                infoNote = command.2.utf8.count <= 36 ? "Prime factors: \(command.2) factored" : "Use n factored for prime factors"
             }
+        } else if let command = s.wholeMatch(of: Words.primeBoundPhrase) {
+            s = "\(command.1.lowercased() == "after" ? "nextprime" : "prevprime")(\(command.2))"
+        } else if let command = s.wholeMatch(of: Words.primalityQuestion) {
+            s = "isprime(\(command.1))"
+        } else if let command = s.wholeMatch(of: Words.squareQuestion) {
+            s = "issquare(\(command.1))"
+        } else if let command = s.wholeMatch(of: Words.integerRootPhrase) {
+            s = "isqrt(\(command.1))"
+        } else if let command = s.wholeMatch(of: Words.nthPrimePhrase) {
+            s = "nthprime(\(command.1))"
         } else if let command = Words.leadingVerb(in: s), let rest = Self.verb(after: command.endIndex, in: s) {
             let name = Words.spelling(command)
             s = rest
@@ -1353,7 +1362,7 @@ struct Reading: Equatable {
         return result
     }
 
-    static let infixWords: Set<String> = ["mod", "rem", "xor", "and", "or", "nand", "nor",
+    static let infixWords: Set<String> = ["mod", "modulo", "rem", "xor", "and", "or", "nand", "nor",
                                           "times", "div", "choose", "perm", "plus", "minus"]
 
     static let constants: Set<String> = ["π", "pi", "e", "i", "∞", "inf", "true", "false"]

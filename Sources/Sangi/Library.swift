@@ -10,9 +10,11 @@ struct LibraryEntry: Sendable {
     let description: String
     let example: String
     let lastArgumentNote: String?
+    let previewForm: AnswerForm
 
     init(_ signature: String, _ description: String, _ example: String, note: String? = nil, name: String? = nil,
-         id: String? = nil, aliases: [String] = [], operand: Operand? = nil, shipped: Bool = true) {
+         id: String? = nil, aliases: [String] = [], operand: Operand? = nil, shipped: Bool = true,
+         previewForm: AnswerForm = .exact) {
         let parts = signature.split(separator: " ").map(String.init)
         self.name = name ?? parts[0]
         self.id = id ?? self.name.lowercased()
@@ -23,6 +25,7 @@ struct LibraryEntry: Sendable {
         self.description = description
         self.example = example
         lastArgumentNote = note
+        self.previewForm = previewForm
     }
 
     var template: String {
@@ -53,15 +56,16 @@ struct LibraryEntry: Sendable {
         .init("simplify f", "simplify an expression", "simplify(sin(x)^2 + cos(x)^2)"),
         .init("gcd a b", "greatest common divisor", "gcd(12, 18)"),
         .init("lcm a b", "least common multiple", "lcm(12, 18)"),
-        .init("mod a m", "nonnegative remainder for a positive modulus", "mod(-7, 3)", note: "is the modulus"),
+        .init("mod a m", "nonnegative residue for positive m", "mod(-7, 3)", note: "is the modulus"),
         .init("pow a b m", "modular or element-wise power", "pow(2, 10^18, 7)", note: "is the modulus"),
         .init("isprime n", "test whether an integer is prime", "isprime(10^9+7)"),
-        .init("divisors n", "list the positive divisors", "divisors(12)"),
+        .init("divisors n", "list the positive divisors", "divisors(12)", previewForm: .list),
         .init("dsum n", "sum the positive divisors", "dsum(12)"),
         .init("dcount n", "count the positive divisors", "dcount(12)"),
         .init("phi n", "Euler’s totient", "phi(12)"),
         .init("nthprime n", "nth prime number", "nthprime(10)"),
-        .init("nextprime n", "smallest prime ≥ n", "nextprime(13)"),
+        .init("nextprime n", "smallest prime > n", "nextprime(13)"),
+        .init("prevprime n", "largest prime < n", "prevprime(97)"),
         .init("nCr n r", "unordered choices", "nCr(5, 2)", aliases: ["choose"]),
         .init("nPr n r", "ordered choices", "nPr(5, 2)", aliases: ["perm"]),
         .init("catalan n", "nth Catalan number", "catalan(4)"),
@@ -102,8 +106,8 @@ struct LibraryEntry: Sendable {
         .init("bitcmp n width", "flip bits at a given width", "bitcmp(5, 4)"),
         .init("nounit quantity", "strip units from a quantity", "nounit(5 kg)"),
         .init("atan2 y x", "angle in the correct quadrant", "atan2(1, -1)"),
-        .init("egcd a b", "greatest common divisor and Bézout coefficients", "egcd(30, 12)"),
-        .init("crt pairs", "combine congruences", "crt([2, 3; 3, 5])"),
+        .init("egcd a b", "greatest divisor and Bézout coefficients", "egcd(30, 12)", previewForm: .bezout),
+        .init("crt pairs", "combine congruences", "crt([2, 3; 3, 5])", previewForm: .congruence),
         .init("clz n width", "count leading zero bits", "clz(12, 8)"),
         .init("ctz n width", "count trailing zero bits", "ctz(12, 8)"),
         .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])", aliases: ["rk"]),
@@ -118,6 +122,9 @@ struct LibraryEntry: Sendable {
         .init("divrem f g", "returns [quotient, remainder]", "divrem(x^2+1,x-1)"),
         .init("zeros f", "find the real zeros in the domain", "zeros(x^2-4)"),
         .init("fpart x", "fractional part", "fpart(-8/3)", aliases: ["frac"]),
+        .init("isqrt n", "floor of the square root", "isqrt(27)"),
+        .init("issquare n", "test for a perfect square", "issquare(36)"),
+        .init("rem a b", "remainder after truncating division", "rem(-17, 5)"),
     ]
 
     private static let modularInverse = Self("inv a m", "modular or matrix inverse", "inv(3, 7)",
