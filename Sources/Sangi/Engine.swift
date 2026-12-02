@@ -367,7 +367,23 @@ final class EngineValue: @unchecked Sendable {
     }
 }
 
-/// Calculator access is serialized by CQalc. Only waits on detached native jobs release its lane.
+/// Debug observation and fault injection for a single integer factor request.
+final class FactorWorkerProbe: @unchecked Sendable {
+    let handle: OpaquePointer
+
+    init(executable: String = "", fault: Int = QALC_FACTOR_HOLD, stage: UInt32 = 0) {
+        handle = qalc_factor_probe_create(executable, UInt32(fault), stage)!
+    }
+
+    deinit { qalc_factor_probe_destroy(handle) }
+
+    var pid: pid_t { qalc_factor_probe_pid(handle) }
+    var entered: Bool { qalc_factor_probe_entered(handle) != 0 }
+    var reaped: Bool { pid > 0 && kill(pid, 0) == -1 && errno == ESRCH }
+    func expire() { qalc_factor_probe_expire(handle) }
+}
+
+/// Calculator access is serialized by CQalc. Native-only waits release its lane.
 final class Engine: Sendable {
     fileprivate static let queue = DispatchQueue(label: "sangi.engine", qos: .userInitiated, attributes: .concurrent)
 
@@ -377,10 +393,13 @@ final class Engine: Sendable {
 
     private let observeNative: (@Sendable (NativeOperation) -> Void)?
     private let clock: @Sendable () -> Date
+    private let factorWorkerProbe: FactorWorkerProbe?
 
-    init(clock: @escaping @Sendable () -> Date = { Date() }, observeNative: (@Sendable (NativeOperation) -> Void)? = nil) {
+    init(clock: @escaping @Sendable () -> Date = { Date() }, observeNative: (@Sendable (NativeOperation) -> Void)? = nil,
+         factorWorkerProbe: FactorWorkerProbe? = nil) {
         self.clock = clock
         self.observeNative = observeNative
+        self.factorWorkerProbe = factorWorkerProbe
     }
 
     /// Evaluates exactly, then shows the result in `form` (exact, decimal, hex, binary or factors).
@@ -618,6 +637,9 @@ final class Engine: Sendable {
         let isPreview = preview || unitPreview || formatRequest != nil
         qalc_request_preview(request.handle, isPreview ? 1 : 0)
         if let hold { qalc_request_hold(request.handle, hold.handle) }
+        #if DEBUG
+        if let factorWorkerProbe { qalc_request_factor_probe(request.handle, factorWorkerProbe.handle) }
+        #endif
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let waiting = Self.signposts.beginInterval("Calculator queue", id: Self.signposts.makeSignpostID())

@@ -729,11 +729,12 @@ struct Resolver: Sendable {
                     next.namedForms = []
                     return next
                 }
-                if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT {
+                if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT ||
+                    (form == .factored && source.isInteger && formatted.nativeStatus == QALC_STATUS_ERROR) {
                     next.status = status
                     next.checkpoint = formatted.checkpoint
                     next.selectedBy = .fallback
-                    if form == .factored, source.authoredForm?.id == .factored, formatted.checkpoint != nil {
+                    if form == .factored, source.authoredForm?.id == .factored, formatted.coverage == .partial {
                         next.metadata.coverage = .partial
                         next.partialCofactorDigits = formatted.note
                         next.selected = formatted.text.isEmpty ? nil : .factored

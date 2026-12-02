@@ -1,4 +1,5 @@
 #include "qalc.h"
+#include "FactorWorker.hpp"
 #include "Polynomial.hpp"
 #include "LinearAlgebra.hpp"
 #include <libqalculate/qalculate.h>
@@ -47,6 +48,8 @@ static bool roundToStep(Number &number, const Number &step);
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+
+static constexpr int partialWithoutCheckpoint = 1 << 29;
 
 // A lease can pass from Engine's dispatch worker to the large-stack Calculator
 // thread. Only that thread can park the lease, at a native-only wait.
@@ -335,6 +338,7 @@ struct QalcRequest {
     bool preview = false;
     QalcStatusCode status = QALC_STATUS_OK;
     std::shared_ptr<FlintBarrier> hold;
+    QalcFactorProbe *factorProbe = nullptr;
     const QalcValue *previous = nullptr;
     const QalcValue *formatted = nullptr;
     std::vector<polynomial::Condition> conditions;
@@ -348,6 +352,12 @@ struct QalcRequest {
 QalcRequest *qalc_request_create(void) { return new QalcRequest; }
 void qalc_request_preview(QalcRequest *request, int preview) { request->preview = preview; }
 QalcStatusCode qalc_request_status(QalcRequest *request) { return request->status; }
+void qalc_request_factor_probe(QalcRequest *request, QalcFactorProbe *probe) {
+#ifdef DEBUG
+    request->factorProbe = probe;
+#endif
+}
+
 void qalc_request_hold(QalcRequest *request, const QalcFlintHold *hold) { request->hold = hold->barrier; }
 
 int qalc_request_enter(QalcRequest *request) {
@@ -977,6 +987,13 @@ unsigned long long qalc_flint_started() { return flintStarted.load(); }
 unsigned long long qalc_flint_max_nanoseconds() { return flintMaxNanoseconds.load(); }
 void qalc_flint_reset_max_nanoseconds() { flintMaxNanoseconds = 0; }
 
+static void recordFlintDuration(Clock::duration duration) {
+    const auto elapsed = static_cast<unsigned long long>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+    auto longest = flintMaxNanoseconds.load();
+    while (elapsed > longest && !flintMaxNanoseconds.compare_exchange_weak(longest, elapsed)) {}
+}
+
 static void prepareFlint() {
     static const bool initialized = [] {
         flint_set_num_threads(4);
@@ -1146,10 +1163,7 @@ public:
                 const auto start = Clock::now();
                 auto result = operation();
                 flint_cleanup();
-                const auto elapsed = static_cast<unsigned long long>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
-                auto longest = flintMaxNanoseconds.load();
-                while (elapsed > longest && !flintMaxNanoseconds.compare_exchange_weak(longest, elapsed)) {}
+                recordFlintDuration(Clock::now() - start);
                 {
                     std::lock_guard lock(job->mutex);
                     job->result = std::move(result);
@@ -1608,102 +1622,47 @@ static Primality primality(mpz_srcptr n) {
     return mpz_sgn(n) > 0 && mpz_probab_prime_p(n, 25) ? Primality::probable : Primality::composite;
 }
 
-using Factors = std::map<mpz_class, unsigned long>;
-
-struct FactorPiece {
-    mpz_class n;
-    unsigned long exponent = 1;
-    unsigned long batch = 0;
+struct FactorWork : factor_worker::Step {
+    // Only the fallback may still have an in-process stage running on timeout.
+    std::shared_ptr<FlintJob<factor_worker::Step>> job;
+    std::string source;
+    int form = 0;
+    bool hasCheckpoint = false;
 };
 
-struct FactorStep {
-    Factors found;
-    std::vector<FactorPiece> pending;
-};
-
-struct FactorWork : FactorStep {
-    std::shared_ptr<FlintJob<FactorStep>> job;
-};
-
-static FactorStep factorStep(FactorPiece piece) {
-    const auto bits = mpz_sizeinbase(piece.n.get_mpz_t(), 2);
-    const bool trial = bits > 32 && piece.batch == 0;
-    const FlintInteger n(piece.n.get_mpz_t());
-    FactorStep step;
-    if (trial || (bits <= 200 && piece.batch <= 1)) {
-        fmpz_factor_t factors;
-        fmpz_factor_init(factors);
-        bool complete = true;
-        // Publish small factors before entering the sieve or an expensive prime proof.
-        if (trial) complete = fmpz_factor_trial_range(factors, n.raw, 0, bits > 270 && bits <= 1024 ? 200000 : 1000);
-        else fmpz_factor(factors, n.raw);
-        for (slong i = 0; i < factors->num; ++i) {
-            auto factor = integer(factors->p + i);
-            const auto exponent = factors->exp[i] * piece.exponent;
-            if (!trial && !fmpz_is_prime(factors->p + i)) {
-                // FLINT's smooth factoring path can return the composite base of a perfect power.
-                const unsigned long batch = factor == piece.n ? 2 : 0;
-                step.pending.push_back({std::move(factor), exponent, batch});
-            } else {
-                step.found[factor] += exponent;
-                if (trial && !complete)
-                    mpz_remove(piece.n.get_mpz_t(), piece.n.get_mpz_t(), factor.get_mpz_t());
-            }
-        }
-        fmpz_factor_clear(factors);
-        if (complete) return step;
-    } else if (piece.batch == 1) {
-        FlintInteger root;
-        if (const int power = fmpz_is_perfect_power(root.raw, n.raw)) {
-            step.pending.push_back({integer(root.raw), piece.exponent * power});
-            return step;
-        }
-        if (bits <= primeProofBits && fmpz_is_prime(n.raw)) {
-            step.found[piece.n] += piece.exponent;
-            return step;
-        }
-    } else {
-        FlintInteger divisor;
-        flint_rand_t random;
-        flint_rand_init(random);
-        flint_rand_set_seed(random, piece.batch, 1);
-        // Raise the bound in stages and keep the next curve queued in the checkpoint.
-        const ulong bound = piece.batch <= 8 ? 2000 : piece.batch <= 32 ? 11000 : 50000;
-        const int split = fmpz_factor_ecm(divisor.raw, 8, bound, 10 * bound, random, n.raw);
-        flint_rand_clear(random);
-        if (split) {
-            auto factor = integer(divisor.raw);
-            if (factor > 1 && factor < piece.n) {
-                step.pending.push_back({piece.n / factor, piece.exponent});
-                step.pending.push_back({std::move(factor), piece.exponent});
-                return step;
-            }
-        }
+static factor_worker::Outcome factorInteger(CalculatorSession &session, FactorWork &work) {
+    using namespace factor_worker;
+    auto &request = session.owner();
+    if (!work.job && !request.hold && !work.pending.empty() && session.running()) {
+        auto *probe = request.factorProbe;
+        if (probe && probe->claimed.exchange(true)) probe = nullptr;
+        Outcome outcome = Outcome::unavailable;
+        session.outsideLane([&] {
+            outcome = run(work, work.hasCheckpoint, request.deadline, request.preview, probe, [&] {
+                if (probe && probe->expired) request.deadline = Clock::now();
+                return qalc_request_cancelled(&request) || Clock::now() >= request.deadline;
+            }, [] { ++flintStarted; }, recordFlintDuration);
+        }, false);
+        if (outcome != Outcome::unavailable) return outcome;
     }
-    ++piece.batch;
-    step.pending.push_back(std::move(piece));
-    return step;
-}
 
-// False means no worker was available. A time slice leaves its in-flight step in the checkpoint.
-static bool factorInteger(CalculatorSession &session, FactorWork &work) {
     while (!work.pending.empty() && session.running()) {
         const auto &piece = work.pending.back();
-        std::optional<FactorStep> step;
+        std::optional<Step> step;
         if (mpz_sizeinbase(piece.n.get_mpz_t(), 2) <= 32) {
-            step = factorStep(piece);
+            step = factor(piece);
         } else {
-            if (!work.job) work.job = FlintJob<FactorStep>::start([piece] { return factorStep(piece); }, &session);
-            if (!work.job) return false;
-            step = work.job->wait(session, session.owner().deadline);
+            if (!work.job) work.job = FlintJob<Step>::start([piece] { return factor(piece); }, &session);
+            if (!work.job) return Outcome::busy;
+            work.hasCheckpoint = true;
+            step = work.job->wait(session, request.deadline);
             if (!step) break;
             work.job.reset();
         }
-        work.pending.pop_back();
-        for (const auto &[factor, count] : step->found) work.found[factor] += count;
-        for (auto &remaining : step->pending) work.pending.push_back(std::move(remaining));
+        adopt(work, std::move(*step));
+        work.hasCheckpoint = true;
     }
-    return true;
+    return work.pending.empty() ? Outcome::complete : Outcome::interrupted;
 }
 
 static MathStructure factorProduct(const std::map<mpz_class, unsigned long> &powers, bool negative) {
@@ -14002,7 +13961,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if ((!canonical || form == 4) && !result.isZero() &&
                 !result.isOne() && !result.isMinusOne()) {
                 const mpz_class original(integer(result.number()));
-                auto work = previous && previous->factors && previous->exact.equals(exact)
+                auto work = previous && previous->factors && previous->exact.equals(exact) &&
+                    previous->factors->source == expression && previous->factors->form == form
                     ? std::make_shared<FactorWork>(*previous->factors) : std::make_shared<FactorWork>();
                 if (work->pending.empty()) {
                     mpz_class odd = abs(original);
@@ -14013,7 +13973,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     if (twos) work->found[mpz_class(2)] = twos;
                     if (odd > 1) work->pending.push_back({std::move(odd)});
                 }
-                if (!factorInteger(session, *work)) return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
+                using factor_worker::Outcome;
+                const auto outcome = factorInteger(session, *work);
+                if (outcome == Outcome::busy) return fail("Busy with an earlier calculation", QALC_STATUS_BUSY);
+                if (outcome == Outcome::failed) return fail("Couldn't finish factoring");
+                if (!session.running() && work->pending.empty()) return nullptr;
                 if (!work->pending.empty()) {
                     mpz_class rest = 1;
                     for (const auto &piece : work->pending) {
@@ -14022,12 +13986,16 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                         rest *= power;
                     }
                     if (note) *note = strdup(std::to_string(rest.get_str().size()).c_str());
-                    if (value) *value = new QalcValue{exact, work, nullptr, request.conditions};
+                    if (work->hasCheckpoint && value) {
+                        work->source = expression;
+                        work->form = form;
+                        *value = new QalcValue{exact, work, nullptr, request.conditions};
+                    }
                     if (evidence) {
                         evidence->kind = "integer";
                         evidence->coverage = "partial";
                     }
-                    *flags = 8 | 256;
+                    *flags = 8 | (work->hasCheckpoint ? 256 : partialWithoutCheckpoint);
                     if (work->found.empty()) return nullptr;
                     std::string partial = original < 0 ? "−" : "";
                     std::string json = "[\"*\"";
@@ -14787,7 +14755,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
                           approximate_binding, request->previous, evidence);
     }
     const bool discarded = request->status == QALC_STATUS_STOPPED ||
-        (request->status == QALC_STATUS_TIMEOUT && !(*flags & 256));
+        (request->status == QALC_STATUS_TIMEOUT && !(*flags & (256 | partialWithoutCheckpoint)));
     if (discarded || !runtimeFailure.message.empty()) {
         free(answer);
         answer = nullptr;

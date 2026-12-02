@@ -1967,7 +1967,7 @@ final class BarModel {
         }
     }
 
-    /// Stop immediately retires the publication generation. The worker may still finish.
+    /// Stop retires the publication generation while the engine cancels its work.
     func stop() -> Bool {
         guard status?.isWorking == true || pendingForm != nil else { return false }
         cancelFormAnnouncement()

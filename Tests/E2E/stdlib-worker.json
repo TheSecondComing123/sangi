@@ -1,0 +1,18 @@
+[
+  {"paste":"4294967297"},
+  {"expect":{"answer":"4294967297","form":"Exact"}},
+  {"key":"shift-tab"},
+  {"wait":"worker"},
+  {"expect":{"status":"Computing Factored…","statusKind":"working","statusAction":"Stop ⌘.","pendingForm":"Factored","form":"Exact","workerChildren":1}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"4294967297","workerChildren":1}},
+  {"key":"cmd-."},
+  {"snap":{"name":"stopped-view","expect":{"status":"Stopped","statusKind":"stopped","statusAction":null,"answer":"4294967297","form":"Exact","pendingForm":null,"canCopy":true,"copied":false,"workerChildren":0,"workerReaped":true}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"4294967297"}},
+  {"key":"cmd-a"},
+  {"paste":"2+3"},
+  {"expect":{"answer":"5","status":null,"workerChildren":0}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"5"}}
+]

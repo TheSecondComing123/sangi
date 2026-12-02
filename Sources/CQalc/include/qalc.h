@@ -5,6 +5,21 @@ extern "C" {
 typedef struct QalcRequest QalcRequest;
 typedef struct QalcValue QalcValue;
 typedef struct QalcFlintHold QalcFlintHold;
+typedef struct QalcFactorProbe QalcFactorProbe;
+
+// Configure once from the executable entry point, before any evaluation.
+void qalc_factor_worker_configure(const char *path);
+int qalc_factor_worker_main(void);
+
+// Offscreen and unit-test observation/fault injection. Requests attach probes in debug builds only.
+enum { QALC_FACTOR_HOLD = 1, QALC_FACTOR_WRONG_ID, QALC_FACTOR_OVERLONG, QALC_FACTOR_TRUNCATE };
+int qalc_factor_worker_children(void);
+QalcFactorProbe *qalc_factor_probe_create(const char *path, unsigned fault, unsigned stage);
+void qalc_factor_probe_destroy(QalcFactorProbe *probe);
+void qalc_factor_probe_expire(QalcFactorProbe *probe);
+int qalc_factor_probe_entered(const QalcFactorProbe *probe);
+int qalc_factor_probe_pid(const QalcFactorProbe *probe);
+void qalc_request_factor_probe(QalcRequest *request, QalcFactorProbe *probe);
 
 typedef enum {
     QALC_FORM_EXACT, QALC_FORM_DECIMAL, QALC_FORM_HEX, QALC_FORM_BINARY,

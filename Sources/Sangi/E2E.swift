@@ -1,4 +1,5 @@
 #if DEBUG
+import CQalc
 import AppKit
 import Carbon
 import CryptoKit
@@ -24,8 +25,11 @@ final class E2E {
     private var flintHold: FlintHold?
     private var seedTasks: [Task<Answer, Never>] = []
 
-    private init(recentFile: URL) {
-        model = BarModel(recentFile: recentFile)
+    private let factorWorkerProbe: FactorWorkerProbe?
+
+    private init(recentFile: URL, holdsFactorWorker: Bool) {
+        factorWorkerProbe = holdsFactorWorker ? FactorWorkerProbe() : nil
+        model = BarModel(recentFile: recentFile, engine: Engine(factorWorkerProbe: factorWorkerProbe))
         panel = SnapshotPanel(model: model)
         model.e2eClipboard = clipboard
     }
@@ -52,7 +56,8 @@ final class E2E {
                 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
                 let scratch = output.appending(path: ".scratch-\(UUID())")
                 defer { try? FileManager.default.removeItem(at: scratch) }
-                let test = E2E(recentFile: scratch.appending(path: "recent.json"))
+                let test = E2E(recentFile: scratch.appending(path: "recent.json"),
+                               holdsFactorWorker: steps.contains { ($0["wait"] as? String) == "worker" })
                 try await test.run(steps, output: output, appearance: appearance)
             } catch {
                 fail("\(scenario.lastPathComponent): \(error)")
@@ -144,6 +149,9 @@ final class E2E {
                 case ("wait", let value as String) where value == "idle":
                     try await Task.sleep(for: .milliseconds(25)) // let the view deliver its onChange
                     await model.waitForEvaluation()
+                case ("wait", let value as String) where value == "worker":
+                    try await eventually(timeout: .seconds(10)) { factorWorkerProbe?.entered == true }
+                    otherwise: { "integer factor worker did not enter its held stage" }
                 case ("wait", let value as String) where value == "targets":
                     await model.waitForTargetPreview()
                 case ("expect", let expected as [String: Any]) where !expected.isEmpty:
@@ -719,6 +727,8 @@ final class E2E {
                 let frame = NSRect(x: 172, y: 440 - panel.frame.height, width: panel.frame.width, height: panel.frame.height)
                 return visible.contains(BarPanel.clamped(frame, to: visible))
             },
+            "workerChildren": { Int(qalc_factor_worker_children()) },
+            "workerReaped": { self.factorWorkerProbe?.reaped == true },
             "canKeepGoing": { model.canKeepGoing },
             "unfactoredDigits": { model.partialDigits as Any? ?? NSNull() },
             "clipboardSHA256": {
@@ -803,8 +813,8 @@ final class E2E {
         }
     }
 
-    private func eventually(_ condition: () -> Bool, otherwise message: () -> String) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
+    private func eventually(timeout: Duration = .seconds(3), _ condition: () -> Bool, otherwise message: () -> String) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !condition() {
             guard ContinuousClock.now < deadline else { throw Failure(message()) }
             try await Task.sleep(for: .milliseconds(10))

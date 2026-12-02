@@ -1130,7 +1130,9 @@ struct BarView: View {
 
     /// The one copy button: just the icon; ⌘C lives in its tooltip. Copied: the icon snaps into a check.
     private var copyButton: some View {
-        let label = model.shown.plot != nil ? "Copy graph as image" : model.canKeepGoing ? "Copy partial answer" : "Copy answer"
+        let shown = model.shown
+        let partial = model.partialDigits != nil && shown.answer.contains("…")
+        let label = shown.plot != nil ? "Copy graph as image" : partial ? "Copy partial answer" : "Copy answer"
         return Button { model.copyAnswer() } label: {
             ZStack {
                 if model.copied {

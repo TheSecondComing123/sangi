@@ -7,11 +7,15 @@ import ServiceManagement
 enum SangiEntry {
     @MainActor
     static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments.first == "--worker" {
+            exit(arguments.elementsEqual(["--worker", "factor"]) ? qalc_factor_worker_main() : 2)
+        }
+        if let path = Bundle.main.executableURL?.path { qalc_factor_worker_configure(path) }
         if Bundle.main.bundleURL.pathExtension == "app", let resources = Bundle.main.resourceURL {
             // libqalculate uses this for both global definitions and datasets loaded on demand.
             setenv("QALCULATE_DEFINITIONS_DIR", resources.appending(path: "qalculate").path, 1)
         }
-        let arguments = CommandLine.arguments.dropFirst()
         if arguments.first == "--bench" { Bench.main(arguments.dropFirst()) }
         if arguments.first == "--eval" {
             let expressions = arguments.dropFirst()
