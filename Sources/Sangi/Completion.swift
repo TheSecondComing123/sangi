@@ -151,10 +151,11 @@ enum Completion: Equatable {
         let variableMatches = variables.filter { $0.name != prefix && $0.name.hasPrefix(prefix) }.prefix(2)
         // Keep short prefixes useful across functions. Expand the inverse signatures once the name is identified.
         let entries = wordPrefix == "inv" ? LibraryEntry.inverseCompletions : LibraryEntry.entries
-        let library = entries.lazy.filter {
-            $0.shipped && ($0.name.lowercased().hasPrefix(wordPrefix) ||
-             ["nCr", "nPr"].contains($0.name) && $0.aliases.contains { $0.hasPrefix(wordPrefix) })
-                && ($0.name != prefix || !$0.arguments.isEmpty)
+        let library = entries.lazy.filter { entry in
+            let matchAliases = ["nCr", "nPr"].contains(entry.name) || entry.name == "norminv" && wordPrefix.count > 3
+            return entry.shipped && (entry.name.lowercased().hasPrefix(wordPrefix) ||
+                matchAliases && entry.aliases.contains { $0.hasPrefix(wordPrefix) })
+                && (entry.name != prefix || !entry.arguments.isEmpty)
         }
         return library.prefix(5 - recentMatches.count - variableMatches.count).map(Suggestion.library)
             + variableMatches.map(Suggestion.variable) + recentMatches.map(Suggestion.recent)

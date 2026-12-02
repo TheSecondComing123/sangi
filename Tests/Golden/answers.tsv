@@ -507,3 +507,9 @@ date(2024,2,29) + 1 day	exact	Fri, Mar 1, 2024
 days(date(2024,2,28),date(2024,3,1))	exact	2 days
 3661 s as duration	exact	1:01:01
 1970-01-01T00:00:00Z to unix	exact	0
+normpdf(0)	exact	1 ∕ (√(2) ⋅ √(π))
+norminv(1/2, 3, 1)	exact	3
+binompmf(3, 10, 1/2)	exact	15 ∕ 128
+binomcdf(3, 10, 1/2)	exact	11 ∕ 64
+poissonpmf(0, 0)	exact	1
+poissoncdf(3, 2)	exact	19 ∕ (3e²)

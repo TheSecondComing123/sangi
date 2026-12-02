@@ -145,6 +145,10 @@ struct Answer: Sendable {
     }
 
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
+    func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
+        isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
+            form == .dms || input.hasPrefix("≈ "))
+    }
     var searchRange: String? {
         if isBracketedSolve { return nil }  // The native snapshot owns both bounds and proof.
         if let lower = native?.searchLower, let upper = native?.searchUpper {
@@ -236,6 +240,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let retainedFidelity: Fidelity
     let displayFidelity: Fidelity
     let normalTail: String?
+    let distribution: Bool?
     let coverage: Coverage.Kind?
     let searchLower: String?
     let searchUpper: String?

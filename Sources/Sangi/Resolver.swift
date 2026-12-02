@@ -407,8 +407,9 @@ struct Resolution: Sendable {
         return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
                              caretIsXOR: input.math.caretIsXOR,
                              algebra: sourceAnswer.isPolynomial || sourceAnswer.native?.kind == .antiderivative,
-                             conditions: view.visibleConditions, approximation: sourceAnswer.isEstimate ||
-                                ((sourceAnswer.native?.normalTail != nil || view.form == .dms) && view.displayFidelity != .exact),
+                             conditions: view.visibleConditions,
+                             approximation: sourceAnswer.copyApproximation(form: view.form, fidelity: view.displayFidelity,
+                                                                           input: input.source),
                              searchRange: sourceAnswer.searchRange, bracket: sourceAnswer.bracketScope,
                              solveAlternatives: sourceAnswer.solveAlternatives,
                              partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter,
@@ -802,8 +803,8 @@ struct Resolver: Sendable {
                             } ?? copy(answer.text, tree: tree, form: form, style: input.copyStyle,
                                            caretIsXOR: input.math.caretIsXOR,
                                            algebra: original.isPolynomial || original.native?.kind == .antiderivative,
-                                           conditions: conditions, approximation: original.isEstimate ||
-                                               ((original.native?.normalTail != nil || form == .dms) && fidelity != .exact),
+                                           conditions: conditions,
+                                           approximation: original.copyApproximation(form: form, fidelity: fidelity, input: input.source),
                                            searchRange: original.searchRange, bracket: original.bracketScope,
                                            solveAlternatives: original.solveAlternatives,
                                            partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter,

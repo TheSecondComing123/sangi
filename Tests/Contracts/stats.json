@@ -424,31 +424,5 @@
         "code": null
       }
     }
-  },
-  {
-    "id": "binompmf-short",
-    "source": "binompmf(3,10,1/2)",
-    "request": {},
-    "cliExit": 1,
-    "expected": {
-      "kind": "other",
-      "requestedForm": null,
-      "selectedForm": null,
-      "selectedBy": "canonical",
-      "rowForms": [],
-      "answer": null,
-      "copy": null,
-      "retainedFidelity": null,
-      "displayFidelity": null,
-      "conditions": [],
-      "visibleConditions": [],
-      "status": {
-        "validity": "invalidInput",
-        "request": "completed",
-        "coverage": null,
-        "code": "invalid-input",
-        "message": "Unknown name `binompmf`"
-      }
-    }
   }
 ]

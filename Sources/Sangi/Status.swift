@@ -87,8 +87,8 @@ enum Status: Equatable {
         }
         if message.hasPrefix("Every "), message.hasSuffix(" is a solution") { return .warning(AttributedString(message)) }
         if !isError, message == "Integral assumed real" || message.hasPrefix("No unknown variable/symbol") { return nil }
-        if let normal = message.firstMatch(of: /^(normcdf|normsf) needs (.+)$/) {
-            return .error(markdown("`\(normal.1)` needs \(normal.2)"))
+        if let distribution = message.firstMatch(of: /^(normcdf|normsf|normpdf|norminv|binompmf|binomcdf|poissonpmf|poissoncdf) (.+)$/) {
+            return .error(markdown("`\(distribution.1)` \(distribution.2)"))
         }
         if message.hasPrefix("Division by zero") { return .error(AttributedString("Division by zero")) }
         if let (kind, source, target) = InputDiagnostic.conversionIssue(message, in: input) {

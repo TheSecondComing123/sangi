@@ -5,6 +5,7 @@
 #include <gmpxx.h>
 #include <flint/aprcl.h>
 #include <flint/arb.h>
+#include <flint/arb_hypgeom.h>
 #include <flint/fmpz.h>
 #include <flint/fmpq.h>
 #include <flint/fmpz_factor.h>
@@ -193,6 +194,10 @@ struct MeasuredValue {
     Number uncertainty;
 };
 
+enum class DistributionResult { none, value, estimate };
+// Two integers of this size fit in the 20,000-byte fraction display.
+static constexpr unsigned distributionFractionBits = 32'000;
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -223,6 +228,7 @@ struct QalcValue {
     std::shared_ptr<const CalculusExpansion> calculusExpansion;
     std::optional<MeasuredValue> measurement;
     bool authoredAngleUncertainty = false;
+    DistributionResult distribution = DistributionResult::none;
 };
 
 struct EvaluationEvidence {
@@ -394,7 +400,8 @@ int qalc_function_arity(const char *name) {
     // Reading rewrites the modular overloads before calling libqalculate.
     if (strcasecmp(name, "pow") == 0) return 3;
     if (strcasecmp(name, "inv") == 0) return 2;
-    if (function->referenceName() == "normcdf" || function->referenceName() == "normsf") return 3;
+    for (const char *normal : {"normcdf", "normsf", "normpdf", "norminv"})
+        if (function->referenceName() == normal) return 3;
     for (const char *list : {"mean", "median", "stdev", "stdevp", "var", "varp", "min", "max", "total", "gcd", "lcm"}) {
         if (function->referenceName() == list) return -1;
     }
@@ -927,6 +934,8 @@ static Number number(const mpz_class &n) {
     result.setInternal(n.get_mpz_t());
     return result;
 }
+
+static Number rationalNumber(const mpq_class &value);
 
 struct FlintInteger {
     fmpz_t raw;
@@ -1729,6 +1738,7 @@ struct RuntimeFailure {
 };
 static thread_local RuntimeFailure runtimeFailure;
 static thread_local bool usedSpectrumEstimate;
+static thread_local DistributionResult usedDistribution;
 
 struct InterpolationDataScope {
     static thread_local bool active;
@@ -2954,6 +2964,353 @@ private:
     }
 };
 
+class Distribution final : public MathFunction {
+    enum Operation { density, inverse, binomialMass, binomialCumulative, poissonMass, poissonCumulative };
+    const Operation operation;
+    static constexpr long countLimit = 10'000;
+    static constexpr slong precision = 192;
+
+    struct Ball {
+        arb_t value;
+        Ball() { arb_init(value); }
+        Ball(const Ball &) = delete;
+        ~Ball() { arb_clear(value); }
+
+        explicit Ball(const Number &n) : Ball() {
+            if (n.isRational()) {
+                fmpq_t rational;
+                fmpq_init(rational);
+                fmpq_set_mpq(rational, n.internalRational());
+                arb_set_fmpq(value, rational, precision);
+                fmpq_clear(rational);
+            } else {
+                arb_set_interval_mpfr(value, n.internalLowerFloat(), n.internalUpperFloat(), precision);
+            }
+        }
+    };
+
+    Distribution(const char *name, Operation operation, int minimum, int maximum)
+        : MathFunction(name, minimum, maximum), operation(operation) {}
+    explicit Distribution(const Distribution *source) : MathFunction(source), operation(source->operation) {}
+
+    int fail(const char *message, QalcStatusCode code = QALC_STATUS_ERROR) const {
+        runtimeFailure = {referenceName() + message, code};
+        return 0;
+    }
+
+    int store(MathStructure &result, const Ball &ball, bool probability = false) const {
+        if (shared()->aborted()) return 0;
+        if (!arb_is_finite(ball.value) || (probability && !arb_is_positive(ball.value)))
+            return fail(" exceeds the calculation range", QALC_STATUS_SIZE_LIMIT);
+        if (!arb_is_exact(ball.value) && arb_rel_accuracy_bits(ball.value) < 20)
+            return fail(" needs more precise inputs");
+        mpfr_t lo, hi;
+        mpfr_inits2(precision, lo, hi, (mpfr_ptr) nullptr);
+        arb_get_interval_mpfr(lo, hi, ball.value);
+        if (probability && mpfr_cmp_ui(hi, 1) > 0) mpfr_set_ui(hi, 1, MPFR_RNDN);
+        const bool finite = mpfr_number_p(lo) && mpfr_number_p(hi) && (!probability || mpfr_sgn(lo) > 0);
+        Number lower, upper, value;
+        if (finite) {
+            lower.setInternal(lo);
+            upper.setInternal(hi);
+        }
+        mpfr_clears(lo, hi, (mpfr_ptr) nullptr);
+        if (!finite || !value.setInterval(lower, upper) || !value.isReal() || (probability && !value.isPositive()))
+            return fail(" exceeds the calculation range", QALC_STATUS_SIZE_LIMIT);
+        value.setApproximate(true);
+        result.set(value);
+        return 1;
+    }
+
+    int normal(MathStructure &result, const std::array<MathStructure, 3> &checked,
+               const std::array<MathStructure, 3> &authored, const EvaluationOptions &eo) const {
+        const auto &[point, mean, scale] = checked;
+        if (operation == density) {
+            if (point.isInfinity()) {
+                result.set(0);
+                return 1;
+            }
+            Number score(point.number());
+            if (!score.subtract(mean.number()) || !score.divide(scale.number()) || !score.abs() ||
+                !score.isLessThanOrEqualTo(4000))
+                return fail(" exceeds the normal density calculation range", QALC_STATUS_SIZE_LIMIT);
+            auto *function = shared()->getActiveFunction("normdist");
+            MathStructure pdf(function, &authored[0], &authored[1], &authored[2], &m_zero, nullptr);
+            result = evaluated(pdf, eo);
+            if (result.isNumber() && result.number().isInterval() && result.number().precision(1) < 6)
+                return fail(" needs inputs that determine one density");
+            return !result.containsFunction(function);
+        }
+        const auto &p = point.number();
+        if (p.isZero() || p.isOne()) {
+            if (p.isApproximate()) return fail(" needs an exact endpoint probability");
+            Number infinity;
+            if (p.isZero()) infinity.setMinusInfinity();
+            else infinity.setPlusInfinity();
+            result.set(infinity);
+            return 1;
+        }
+        if (p.equals(Number(1, 2))) {
+            result = authored[1];
+            if (p.isApproximate()) result.setApproximate();
+            return 1;
+        }
+        if (eo.approximation == APPROXIMATION_EXACT) return 0;
+        Number argument(p);
+        const bool central = p.isGreaterThanOrEqualTo(Number(1, 4)) && p.isLessThanOrEqualTo(Number(3, 4));
+        const bool upperTail = !central && p.isGreaterThan(Number(1, 2));
+        // Take differences before rounding the rational to working precision.
+        // Near the median use erf⁻¹(2p−1), and near an endpoint use the smaller tail.
+        if (upperTail) {
+            argument.negate();
+            if (!argument.add(1)) return 0;
+        }
+        if (!argument.multiply(2) || (central && !argument.subtract(1))) return 0;
+        Ball quantile(argument), root, shift(mean.number()), spread(scale.number());
+        if (central) arb_hypgeom_erfinv(quantile.value, quantile.value, precision);
+        else arb_hypgeom_erfcinv(quantile.value, quantile.value, precision);
+        arb_sqrt_ui(root.value, 2, precision);
+        if (!central && !upperTail) arb_neg(root.value, root.value);
+        arb_mul(quantile.value, quantile.value, root.value, precision);
+        arb_mul(quantile.value, quantile.value, spread.value, precision);
+        arb_add(quantile.value, quantile.value, shift.value, precision);
+        return store(result, quantile);
+    }
+
+    int exactBinomial(MathStructure &result, unsigned long k, unsigned long n, const Number &p,
+                      bool cumulative) const {
+        const auto &fraction = p.internalRational();
+        const mpz_class numerator(mpq_numref(fraction)), denominator(mpq_denref(fraction));
+        if (mpz_sizeinbase(denominator.get_mpz_t(), 2) - 1 > distributionFractionBits / n)
+            return fail(" exceeds the exact fraction size limit", QALC_STATUS_SIZE_LIMIT);
+        mpz_class a = numerator, b = denominator - numerator, total;
+        const bool complement = cumulative && k > (n - 1) / 2;
+        if (complement) {
+            std::swap(a, b);
+            k = n - k - 1;
+        }
+        mpz_pow_ui(total.get_mpz_t(), denominator.get_mpz_t(), n);
+        if (mpz_sizeinbase(total.get_mpz_t(), 2) > distributionFractionBits)
+            return fail(" exceeds the exact fraction size limit", QALC_STATUS_SIZE_LIMIT);
+        mpz_class term;
+        if (cumulative) {
+            // All terms share d^n. Each recurrence step divides exactly in ℤ.
+            mpz_pow_ui(term.get_mpz_t(), b.get_mpz_t(), n);
+            mpz_class sum = term;
+            for (unsigned long j = 0; j < k; ++j) {
+                if (shared()->aborted()) return 0;
+                term *= a;
+                term *= n - j;
+                mpz_divexact(term.get_mpz_t(), term.get_mpz_t(), b.get_mpz_t());
+                mpz_divexact_ui(term.get_mpz_t(), term.get_mpz_t(), j + 1);
+                sum += term;
+            }
+            term = complement ? total - sum : sum;
+        } else {
+            mpz_class success, failure;
+            mpz_bin_uiui(term.get_mpz_t(), n, k);
+            mpz_pow_ui(success.get_mpz_t(), a.get_mpz_t(), k);
+            mpz_pow_ui(failure.get_mpz_t(), b.get_mpz_t(), n - k);
+            term *= success * failure;
+        }
+        mpq_class fractionResult(term, total);
+        fractionResult.canonicalize();
+        result.set(rationalNumber(fractionResult));
+        return !shared()->aborted();
+    }
+
+    int binomial(MathStructure &result, const Number &count, const Number &trials, const Number &p,
+                 const EvaluationOptions &eo) const {
+        const bool cumulative = operation == binomialCumulative;
+        if (count.isNegative()) { result.set(0); return 1; }
+        if (count.isGreaterThan(trials) || (cumulative && count.equals(trials))) {
+            result.set(cumulative ? 1 : 0);
+            return 1;
+        }
+        if (trials.isZero() || p.isZero() || p.isOne()) {
+            result.set(trials.isZero() || (p.isOne() ? count.equals(trials) : cumulative || count.isZero()) ? 1 : 0);
+            if (!trials.isZero() && p.isApproximate()) result.setApproximate();
+            return 1;
+        }
+        if (trials.isGreaterThan(countLimit)) return fail(" accepts up to 10,000 trials", QALC_STATUS_SIZE_LIMIT);
+        const auto k = count.uintValue(), n = trials.uintValue();
+        if (p.isRational() && !p.isApproximate()) return exactBinomial(result, k, n, p, cumulative);
+        if (eo.approximation == APPROXIMATION_EXACT) return 0;
+        Number failure(p);
+        failure.negate();
+        if (!failure.add(1)) return 0;
+        Ball chance(p), probability, a, b, q(failure);
+        if (cumulative) {
+            // P(X ≤ k) = I_(1−p)(n−k, k+1).
+            const bool complement = p.isLessThan(Number(k + 1, n + 1));
+            arb_set_ui(a.value, complement ? k + 1 : n - k);
+            arb_set_ui(b.value, complement ? n - k : k + 1);
+            arb_hypgeom_beta_lower(probability.value, a.value, b.value, complement ? chance.value : q.value, 1, precision);
+            if (complement) {
+                arb_neg(probability.value, probability.value);
+                arb_add_ui(probability.value, probability.value, 1, precision);
+            }
+        } else {
+            FlintInteger choose;
+            fmpz_bin_uiui(choose.raw, n, k);
+            arb_pow_ui(a.value, chance.value, k, precision);
+            arb_pow_ui(b.value, q.value, n - k, precision);
+            arb_mul(probability.value, a.value, b.value, precision);
+            arb_mul_fmpz(probability.value, probability.value, choose.raw, precision);
+        }
+        return store(result, probability, true);
+    }
+
+    int poisson(MathStructure &result, const Number &count, const Number &rate, const EvaluationOptions &eo) const {
+        const bool cumulative = operation == poissonCumulative;
+        if (count.isNegative()) { result.set(0); return 1; }
+        if (rate.isZero()) {
+            result.set(cumulative || count.isZero() ? 1 : 0);
+            if (rate.isApproximate()) result.setApproximate();
+            return 1;
+        }
+        if (count.isGreaterThanOrEqualTo(countLimit)) return fail(" accepts counts below 10,000", QALC_STATUS_SIZE_LIMIT);
+        if (!rate.isLessThanOrEqualTo(10'000'000)) return fail(" accepts rates up to 10,000,000", QALC_STATUS_SIZE_LIMIT);
+        const auto k = count.uintValue();
+        const auto factorialBitsPerTerm = mpz_sizeinbase(integer(count), 2);
+        if (rate.isRational() && !rate.isApproximate() &&
+            distributionFractionBits / (k + 1) > factorialBitsPerTerm &&
+            !oversizedExact(MathStructure(rate), distributionFractionBits / (k + 1) - factorialBitsPerTerm)) {
+            const auto &fraction = rate.internalRational();
+            const mpz_class a(mpq_numref(fraction)), b(mpq_denref(fraction));
+            mpz_class numerator = 1, denominator = 1;
+            if (cumulative) {
+                // Horner's rule for k! b^k times the truncated exponential at a/b.
+                for (unsigned long j = k; j > 0; --j) {
+                    if (shared()->aborted()) return 0;
+                    denominator *= b * j;
+                    numerator = numerator * a + denominator;
+                }
+            } else {
+                mpz_pow_ui(numerator.get_mpz_t(), a.get_mpz_t(), k);
+                mpz_pow_ui(denominator.get_mpz_t(), b.get_mpz_t(), k);
+                mpz_class factorial;
+                mpz_fac_ui(factorial.get_mpz_t(), k);
+                denominator *= factorial;
+            }
+            mpq_class weight(numerator, denominator);
+            weight.canonicalize();
+            MathStructure exponent(rate);
+            exponent.negate();
+            result.set(shared()->getVariableById(VARIABLE_ID_E));
+            result.raise(exponent);
+            result.multiply(MathStructure(rationalNumber(weight)));
+            result.eval(eo);
+            return !shared()->aborted();
+        }
+        if (eo.approximation == APPROXIMATION_EXACT) return 0;
+        Ball lambda(rate), shape, probability;
+        arb_set_ui(shape.value, k + 1);
+        if (cumulative) {
+            arb_hypgeom_gamma_upper(probability.value, shape.value, lambda.value, 1, precision);
+        } else {
+            // The log formula avoids underflowing exp(−λ) before multiplying by λ^k.
+            Ball logFactorial;
+            arb_lgamma(logFactorial.value, shape.value, precision);
+            arb_log(probability.value, lambda.value, precision);
+            arb_mul_ui(probability.value, probability.value, k, precision);
+            arb_sub(probability.value, probability.value, lambda.value, precision);
+            arb_sub(probability.value, probability.value, logFactorial.value, precision);
+            arb_exp(probability.value, probability.value, precision);
+        }
+        if (!store(result, probability, true)) return 0;
+        usedDistribution = DistributionResult::estimate;
+        return 1;
+    }
+
+public:
+    ExpressionItem *copy() const override { return new Distribution(this); }
+
+    static void install(Calculator *c) {
+        c->addFunction(new Distribution("normpdf", density, 1, -1));
+        auto *quantile = new Distribution("norminv", inverse, 1, -1);
+        quantile->addName("invnorm");
+        c->addFunction(quantile);
+        c->addFunction(new Distribution("binompmf", binomialMass, 3, 3));
+        c->addFunction(new Distribution("binomcdf", binomialCumulative, 3, 3));
+        c->addFunction(new Distribution("poissonpmf", poissonMass, 2, 2));
+        c->addFunction(new Distribution("poissoncdf", poissonCumulative, 2, 2));
+    }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        return checkedCalculation(result, args, eo, false);
+    }
+
+    void checkDomain(const MathStructure &args, EvaluationOptions eo) const {
+        eo.approximation = APPROXIMATION_TRY_EXACT;
+        MathStructure unused;
+        checkedCalculation(unused, args, eo, true);
+    }
+
+private:
+    int checkedCalculation(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo,
+                           bool checkOnly) const {
+        const bool gaussian = operation == density || operation == inverse;
+        const bool binom = operation == binomialMass || operation == binomialCumulative;
+        if (args.size() < (gaussian ? 1 : binom ? 3 : 2) || args.size() > (gaussian || binom ? 3 : 2))
+            return fail(gaussian ? " takes a value, optional mean and scale" :
+                        binom ? " takes a cutoff, trial count and probability" : " takes a cutoff and rate");
+        std::array<MathStructure, 3> values{MathStructure(0), MathStructure(0), MathStructure(1)};
+        auto authored = values;
+        for (size_t i = 0; i < args.size(); ++i) {
+            values[i] = evaluated(args[i], eo);
+            if (shared()->aborted() || !runtimeFailure.message.empty()) return 0;
+            authored[i] = values[i];
+            if (!values[i].isNumber() && values[i].representsReal() &&
+                !values[i].containsUnknowns() && !hasUnit(values[i])) {
+                auto numeric = eo;
+                numeric.approximation = APPROXIMATION_APPROXIMATE;
+                values[i] = evaluated(values[i], numeric);
+                if (shared()->aborted() || !runtimeFailure.message.empty()) return 0;
+            }
+            const auto &value = values[i];
+            if (!value.isNumber() && eo.approximation == APPROXIMATION_EXACT && !value.isVector() &&
+                !hasUnit(value) && !value.containsUnknowns()) return 0;
+            if (!value.isNumber() || (!value.number().isReal() && !(i == 0 && operation == density && value.isInfinity()))) {
+                if (gaussian && i == 2) return fail(" needs σ > 0");
+                if (gaussian && i == 1) return fail(" needs a finite real mean");
+                if ((operation == inverse && i == 0) || (binom && i == 2))
+                    return fail(" needs p between 0 and 1");
+                if (!gaussian && !binom && i == 1) return fail(" needs a finite nonnegative rate");
+                return fail(" needs real numbers");
+            }
+            if (oversizedExact(value, distributionFractionBits)) return fail(" exceeds the input size limit", QALC_STATUS_SIZE_LIMIT);
+        }
+        int calculated;
+        if (gaussian) {
+            if (!values[2].number().isPositive()) return fail(" needs σ > 0");
+            const auto &point = values[0].number();
+            if (operation == inverse && (!point.isNonNegative() || !point.isLessThanOrEqualTo(1)))
+                return fail(" needs p between 0 and 1");
+            if (checkOnly) return 1;
+            calculated = normal(result, values, authored, eo);
+        } else {
+            Number count(values[0].number());
+            const bool cumulative = operation == binomialCumulative || operation == poissonCumulative;
+            if (cumulative) {
+                if (!count.floor() || !count.isInteger()) return fail(" needs a single count cutoff");
+            } else if (!count.isInteger() || count.isApproximate()) return fail(" needs a whole number of outcomes");
+            const auto &parameter = values[1].number();
+            if (binom) {
+                if (!parameter.isInteger() || parameter.isApproximate() || !parameter.isNonNegative())
+                    return fail(" needs a nonnegative whole number of trials");
+                const auto &p = values[2].number();
+                if (!p.isNonNegative() || !p.isLessThanOrEqualTo(1)) return fail(" needs p between 0 and 1");
+            } else if (!parameter.isNonNegative()) return fail(" needs a nonnegative rate");
+            if (checkOnly) return 1;
+            calculated = binom ? binomial(result, count, values[1].number(), values[2].number(), eo)
+                : poisson(result, count, values[1].number(), eo);
+        }
+        if (calculated && usedDistribution == DistributionResult::none) usedDistribution = DistributionResult::value;
+        return calculated;
+    }
+};
+
 class QuantileFunction final : public MathFunction {
 public:
     QuantileFunction() : MathFunction("quantile", 2) {
@@ -3920,6 +4277,7 @@ static void registerMathFunctions(Calculator *c) {
     c->addFunction(new QuantileFunction());
     c->addFunction(new NormalProbability(false));
     c->addFunction(new NormalProbability(true));
+    Distribution::install(c);
 }
 
 static std::string symbolName(const MathStructure &m);
@@ -5562,6 +5920,13 @@ static DomainFailure comparisonOperandDomain(Calculator *c, const MathStructure 
         const auto positive = ComparisonEnclosure(c).prove(m[2], MathStructure(0), COMPARISON_GREATER);
         if (positive == false) return {m.function()->referenceName() + " needs σ > 0"};
     }
+    if (auto *distribution = dynamic_cast<const Distribution *>(m.function())) {
+        MathStructure args;
+        args.clearVector();
+        for (size_t i = 0; i < m.size(); ++i) args.addChild(m[i]);
+        distribution->checkDomain(args, exact);
+        if (!runtimeFailure.message.empty()) return {runtimeFailure.message, runtimeFailure.status};
+    }
     return {};
 }
 
@@ -6185,8 +6550,9 @@ static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathS
     if (!parsed.isFunction() || hasUnit(value) || !value.representsReal() ||
         value.containsUnknowns() || value.isInfinity()) return false;
     const auto &name = parsed.function()->referenceName();
-    for (const auto *statistic : {"corr", "normcdf", "normsf", "normdist", "norminv", "binomdist",
-                                  "poissondist", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
+    for (const auto *statistic : {"corr", "normcdf", "normsf", "normdist", "normpdf", "norminv",
+                                  "binomdist", "binompmf", "binomcdf", "poissondist", "poissonpmf",
+                                  "poissoncdf", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
         if (name == statistic) return !value.isNumber() || !shortRational(value.number());
     }
     return false;
@@ -7699,6 +8065,10 @@ class ValueSnapshot {
     static constexpr unsigned maxNodes = 1100;
     static constexpr size_t maxBytes = 60 * 1024;
     unsigned nodes = 0;
+    bool distribution = false;
+
+    unsigned rationalBits() const { return distribution ? distributionFractionBits : 16'384; }
+    long floatExponentLimit() const { return distribution ? 16'000'000 : 1'000'000; }
 
     static bool atom(const std::string &s) {
         return !s.empty() && s.size() <= 128 && s.find_first_of(" \t\n\r") == std::string::npos;
@@ -7716,27 +8086,28 @@ class ValueSnapshot {
         });
     }
 
-    static bool hexDigits(const std::string &s) {
+    static bool hexDigits(const std::string &s, size_t limit = 4097) {
         const auto start = !s.empty() && s[0] == '-' ? 1u : 0u;
-        return s.size() > start && s.size() <= 4097 &&
+        return s.size() > start && s.size() <= limit &&
             std::all_of(s.begin() + start, s.end(), [](unsigned char c) {
                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
             });
     }
 
-    static bool writeFloat(std::ostream &out, mpfr_srcptr value) {
+    bool writeFloat(std::ostream &out, mpfr_srcptr value) const {
         if (!mpfr_number_p(value) || mpfr_get_prec(value) > 4096) return false;
         mpz_class mantissa;
         const auto exponent = mpfr_get_z_2exp(mantissa.get_mpz_t(), value);
-        if (!mpfr_zero_p(value) && (exponent < -1'000'000 || exponent > 1'000'000)) return false;
+        if (!mpfr_zero_p(value) && (exponent < -floatExponentLimit() || exponent > floatExponentLimit())) return false;
         out << (mpfr_zero_p(value) ? 0 : exponent) << ' ' << mantissa.get_str(16) << ' ';
         return true;
     }
 
-    static bool readFloat(std::istream &in, Number &number) {
+    bool readFloat(std::istream &in, Number &number) const {
         long exponent;
         std::string mantissa;
-        if (!(in >> exponent >> mantissa) || exponent < -1'000'000 || exponent > 1'000'000 || !hexDigits(mantissa))
+        if (!(in >> exponent >> mantissa) || exponent < -floatExponentLimit() || exponent > floatExponentLimit() ||
+            !hexDigits(mantissa))
             return false;
         mpz_class value(mantissa, 16);
         auto bits = mpz_sizeinbase(value.get_mpz_t(), 2);
@@ -7753,7 +8124,7 @@ class ValueSnapshot {
         return true;
     }
 
-    static bool writeNumber(std::ostream &out, const Number &number) {
+    bool writeNumber(std::ostream &out, const Number &number) const {
         if (number.hasImaginaryPart()) {
             out << "j ";
             return writeNumber(out, number.realPart()) && writeNumber(out, number.imaginaryPart());
@@ -7763,8 +8134,8 @@ class ValueSnapshot {
         if (precision < -1 || precision > 1233) return false;
         if (number.isRational()) {
             mpq_class rational(number.internalRational());
-            if (mpz_sizeinbase(mpq_numref(rational.get_mpq_t()), 2) > 16384 ||
-                mpz_sizeinbase(mpq_denref(rational.get_mpq_t()), 2) > 16384) return false;
+            if (mpz_sizeinbase(mpq_numref(rational.get_mpq_t()), 2) > rationalBits() ||
+                mpz_sizeinbase(mpq_denref(rational.get_mpq_t()), 2) > rationalBits()) return false;
             out << "q " << precision << ' ' << number.isApproximate() << ' '
                 << rational.get_num().get_str(16) << ' ' << rational.get_den().get_str(16) << ' ';
             return true;
@@ -7775,7 +8146,7 @@ class ValueSnapshot {
             (!number.isInterval() || writeFloat(out, number.internalUpperFloat()));
     }
 
-    static bool readNumber(std::istream &in, Number &number, bool complex = true) {
+    bool readNumber(std::istream &in, Number &number, bool complex = true) const {
         char tag;
         if (!(in >> tag)) return false;
         if (tag == 'j' && complex) {
@@ -7793,10 +8164,12 @@ class ValueSnapshot {
         if (tag == 'q') {
             bool approximate;
             std::string numerator, denominator;
-            if (!(in >> approximate >> numerator >> denominator) || !hexDigits(numerator) || !hexDigits(denominator))
+            if (!(in >> approximate >> numerator >> denominator) ||
+                !hexDigits(numerator, rationalBits() / 4 + 1) || !hexDigits(denominator, rationalBits() / 4 + 1))
                 return false;
             mpz_class n(numerator, 16), d(denominator, 16);
-            if (d <= 0) return false;
+            if (d <= 0 || (distribution && (mpz_sizeinbase(n.get_mpz_t(), 2) > rationalBits() ||
+                mpz_sizeinbase(d.get_mpz_t(), 2) > rationalBits()))) return false;
             mpq_class rational(n, d);
             rational.canonicalize();
             number.setInternal(*reinterpret_cast<const mpq_t *>(rational.get_mpq_t()));
@@ -8023,6 +8396,10 @@ public:
         else if (value.coefficientVector) out << "coefficient-vector ";
         else if (value.antiderivative) out << "antiderivative ";
         else if (!value.collectVariable.empty()) out << "algebra-collected " << value.collectVariable << ' ';
+        else if (value.distribution != DistributionResult::none) {
+            distribution = true;
+            out << (value.distribution == DistributionResult::estimate ? "distribution-estimate " : "distribution ");
+        }
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
         if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
         return out.str();
@@ -8228,11 +8605,16 @@ public:
             if (!readNumber(in, tail, false) || !tail.isPositive() || !tail.isLessThan(Number(1, 2))) return {};
             value.normalTail = NormalTail{tail, kind == "normal-upper"};
         } else if (kind == "uncertain-angle") value.authoredAngleUncertainty = true;
+        else if (kind == "distribution-estimate" || kind == "distribution") {
+            distribution = true;
+            value.distribution = kind == "distribution-estimate" ? DistributionResult::estimate : DistributionResult::value;
+        }
         else if (kind != "value") return {};
         if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
+        if (value.distribution == DistributionResult::estimate && !exact.isApproximate()) return {};
         if (value.coefficientVector && (!exact.isVector() || exact.isMatrix() || !exact.size() || exact.size() > 129))
             return {};
         if (value.rootBracket) {
@@ -10593,6 +10975,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     auto matrixForm = formatOnly ? request.formatted->matrixForm : MatrixForm::none;
     size_t basisDimension = formatOnly ? request.formatted->basisDimension : 0;
     bool spectrumEstimate = formatOnly && request.formatted->spectrumEstimate;
+    auto distribution = formatOnly ? request.formatted->distribution : DistributionResult::none;
     const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
     EvaluationOptions eo;
     if (form & 4096) eo.parse_options.angle_unit = ANGLE_UNIT_DEGREES;
@@ -12500,6 +12883,17 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         spectrumEstimate |= usedSpectrumEstimate;
         for (const auto &[_, bound] : request.bindings) spectrumEstimate |= bound->spectrumEstimate;
     }
+    if (!formatOnly && real && !hasUnit(exact) && !exact.isVector()) {
+        distribution = usedDistribution;
+        for (const auto &[name, bound] : request.bindings) {
+            if (bound->distribution <= distribution) continue;
+            auto *variable = c->getActiveVariable(name);
+            if (variable && parsed.contains(MathStructure(variable)))
+                distribution = bound->distribution;
+        }
+        if (distribution == DistributionResult::estimate && !exact.isApproximate())
+            distribution = DistributionResult::value;
+    }
     bool factored = false;
     if (factor || form == 4) {
         if (original_integer) {
@@ -13202,6 +13596,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->matrixForm = matrixForm;
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
+        retained->distribution = distribution;
         retained->antiderivative = antiderivative;
         retained->authoredAngleUncertainty = evidence && evidence->authoredAngleUncertainty;
         *value = retained;
@@ -13216,7 +13611,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
         if (boolean) evidence->kind = "boolean";
         evidence->spectrumEstimate = spectrumEstimate;
-        evidence->estimate |= integral_error >= 0 || spectrumEstimate;
+        evidence->estimate |= integral_error >= 0 || spectrumEstimate || distribution == DistributionResult::estimate;
         if (error == "tan is undefined at this angle" || error == "Log base cannot be zero or one" ||
             error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
             error == "Undefined") evidence->status = QALC_STATUS_UNDEFINED;
@@ -13237,6 +13632,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     Calculator *c = shared();
     runtimeFailure = {};
     usedSpectrumEstimate = false;
+    usedDistribution = DistributionResult::none;
     char *answer;
     {
         CalculatorSession session(c, *request);
@@ -13574,6 +13970,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         json += ",\"normalTail\":";
         quote(json, evidence.normalTail);
     }
+    if (retained && retained->distribution != DistributionResult::none) json += ",\"distribution\":true";
     json += ",\"offers\":{";
     auto offer = [&](const char *name, bool available) {
         quote(json, name);

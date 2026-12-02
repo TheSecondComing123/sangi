@@ -876,7 +876,7 @@ struct Reading: Equatable {
             diagnostic = .issue("Use sum(f, k=a..b) to compute a closed sum", in: typed, on: body.indicesRange)
             return
         }
-        let unavailableCalls = ["samplecov", "binompmf"]
+        let unavailableCalls = ["samplecov"]
         let lowerSource = s.lowercased()
         if s.contains("N") || unavailableCalls.contains(where: lowerSource.contains) {
             let tokens = body.matches(of: Self.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
