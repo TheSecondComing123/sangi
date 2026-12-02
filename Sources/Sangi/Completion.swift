@@ -58,7 +58,7 @@ enum Completion: Equatable {
 
     static func atEnd(of input: String) -> Self? {
         guard input.utf16.count <= Reading.previewLimit else { return nil }
-        if let match = input.firstMatch(of: /(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)[\p{L}°µ0-9²³\/^\s]{0,64}$/.ignoresCase()),
+        if let match = input.firstMatch(of: /(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)[\p{L}°µ0-9²³\/^\s-]{0,64}$/.ignoresCase()),
            let connector = Reading.conversions(in: input).last, match.range.overlaps(connector),
            Reading.percentChange(in: input) == nil {
             guard Words.arrows.contains(String(input[connector])) ||
@@ -67,6 +67,8 @@ enum Completion: Equatable {
             guard let end = head.lastIndex(where: { !$0.isWhitespace }) else { return nil }
             var prefix = input[connector.upperBound...].drop(while: \.isWhitespace)
             if let article = prefix.prefixMatch(of: Words.article) { prefix = prefix[article.range.upperBound...] }
+            if prefix.contains("-"), Words.target(Reading.trimmed(prefix))?.machineWord == nil,
+               Words.machineCompletions(Words.spelling(prefix)).isEmpty { return nil }
             return .target(source: String(head[...end]), prefix: String(prefix))
         }
         if input.wholeMatch(of: /.*\s(?:to|in|as|into)/.ignoresCase()) != nil { return nil }
@@ -85,7 +87,8 @@ enum Completion: Equatable {
 
     var canonicalTarget: Bool {
         let spelling = Words.spelling(prefix[...])
-        return Words.target(spelling[...])?.forms.contains { $0.canonical == spelling && $0.id != .base } == true
+        guard let target = Words.target(spelling[...]) else { return false }
+        return target.machineWord != nil || target.forms.contains { $0.canonical == spelling && $0.id != .base }
     }
 
     var formAlias: Bool {
@@ -159,10 +162,11 @@ enum Completion: Equatable {
     func formMatches(for resolution: Resolution) -> [FormWord] {
         let prefix = Words.spelling(prefix[...])
         let order = resolution.completionForms
-        return order.compactMap { id in
-            guard let word = Words.byID[id], matches(word, prefix: prefix, kind: resolution.metadata.kind) else { return nil }
+        let ordinary: [FormWord] = order.compactMap { id in
+            guard id != .binaryWidth, let word = Words.byID[id], matches(word, prefix: prefix, kind: resolution.metadata.kind) else { return nil }
             return word
         }
+        return resolution.metadata.kind == .integer ? ordinary + Words.machineCompletions(prefix) : ordinary
     }
 
     func formMatches(kind: ResultKind) -> Bool {
@@ -215,14 +219,16 @@ enum Completion: Equatable {
         let count = units.isEmpty ? 5 : min(4, max(forms.count, 1))
         var matches: [Suggestion] = []
         for word in forms.prefix(count) {
-            let key = "form:\(word.id.rawValue)"
+            let key = word.completionKey
             let expensive = resolution.selected != word.id && word.id.isAlgebra
             var answer = values[key]
             if answer == nil, !expensive {
-                answer = await resolver.completionPreview(word.id, of: resolution)
+                let parameter = word.id == .binaryWidth ? MachineWord(word.canonical).map(FormRequest.Parameter.machineWord) : nil
+                answer = await resolver.completionPreview(FormRequest(word.id, parameter: parameter), of: resolution)
                 guard !Task.isCancelled else { return ([], cached) }
                 if let answer { values[key] = answer }
             }
+            if word.id == .binaryWidth, answer == nil { continue }
             matches.append(.form(word, answer, expensive: expensive))
         }
         return (matches + units.prefix(5 - matches.count), values)
@@ -272,7 +278,7 @@ enum Suggestion: Identifiable {
         switch self {
         case .library(let entry): "library:\(entry.id)"
         case .unit(let unit, _): "unit:\(unit.symbol)"
-        case .form(let word, _, _): "form:\(word.id.rawValue)"
+        case .form(let word, _, _): word.completionKey
         case .variable(let definition): "variable:\(definition.name)"
         case .recent(let row): row.id.uuidString
         }
@@ -297,10 +303,11 @@ enum Suggestion: Identifiable {
 
     func matchesTarget(_ prefix: String) -> Bool {
         switch self {
-        case .unit(let unit, _): unit.symbol.hasPrefix(prefix)
+        case .unit(let unit, _): return unit.symbol.hasPrefix(prefix)
         case .form(let word, _, _):
-            word.canonical.hasPrefix(Words.spelling(prefix[...]))
-        default: false
+            let target = Words.spelling(prefix[...])
+            return word.canonical.hasPrefix(target) || word.id == .binaryWidth && word.aliases.contains { $0.hasPrefix(target) }
+        default: return false
         }
     }
 
@@ -325,5 +332,11 @@ enum Suggestion: Identifiable {
         case .variable(let definition): return String(definition.name.dropFirst(prefix.count))
         case .recent: return ""
         }
+    }
+}
+
+private extension FormWord {
+    var completionKey: String {
+        "form:" + (id == .binaryWidth ? canonical : id.rawValue)
     }
 }

@@ -289,6 +289,7 @@ struct Reading: Equatable {
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
     var formConflict = false
     var writtenForm: FormID?
+    var machineWord: MachineWord?
     var codeLanguage: CodeLanguage?
     var validateXOR = false
     var missingModulus = false
@@ -982,6 +983,7 @@ struct Reading: Equatable {
             } else if let id = target.id {
                 record(id, name: target.conflictName, clause: clause)
                 form = AnswerForm(idOrLegacyAlias: id.rawValue)
+                machineWord = target.machineWord
                 if id == .factored { form = primeAlias ? nil : .factors }
                 if id == .expanded { expand = true; form = nil }
             } else if let command = Words.Rewrite(spelling: target.key) {
@@ -1262,7 +1264,8 @@ struct Reading: Equatable {
         writtenForm = written.first?.id
         if let externalForm {
             let authored = written.first
-            if (externalForm != .base || authored?.id != .base),
+            if !(externalForm == .base && authored?.id == .base),
+               !(externalForm == .binaryWidth && authored?.id == .binaryWidth),
                authored?.id != externalForm || authored?.name != Words.byID[externalForm]!.canonical {
                 record(externalForm)
             }
@@ -1279,6 +1282,7 @@ struct Reading: Equatable {
             formConflict = true
             form = nil
             baseTitle = nil
+            machineWord = nil
             codeLanguage = nil
             factor = false
             expand = false

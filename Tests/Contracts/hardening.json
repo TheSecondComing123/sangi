@@ -543,22 +543,5 @@
     },
     "cliExit": 0,
     "swiftOnly": true
-  },
-  {
-    "id": "fixed-width-v12",
-    "source": "-42 as signed 8-bit binary",
-    "request": {},
-    "cliExit": 1,
-    "expected": {
-      "selectedForm": null,
-      "rowForms": [],
-      "answer": null,
-      "copy": null,
-      "status": {
-        "validity": "invalidInput",
-        "request": "completed",
-        "code": "invalid-input"
-      }
-    }
   }
 ]

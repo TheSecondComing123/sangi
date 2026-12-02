@@ -300,7 +300,9 @@
 
   {"key":"cmd-a"},
   {"paste":"-42 as signed 8-bit binary"},
-  {"expect":{"statusKind":"error","answer":"","canCopy":false}},
+  {"expect":{"statusKind":"none","answer":"11010110₂","form":"Binary (8-bit)","slot":"signed","canCopy":true}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"fromtwos(0b11010110, 8)"}},
   {"key":"cmd-a"},
   {"paste":"charpoly([1,2;3,4])"},
   {"expect":{"statusKind":"none","answer":"λ² − 5λ − 2","forms":["Expanded","Coefficients","LaTeX"],"canCopy":true}},

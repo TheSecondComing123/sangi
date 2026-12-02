@@ -777,34 +777,75 @@ static bool radixFractionFits(mpz_srcptr numerator, mpz_srcptr denominator, int 
     return std::max(places + 1, digits) + 1 + (base == 16 ? 6 : 3) + (mpz_sgn(numerator) < 0 ? 3 : 0) <= 20'000;
 }
 
+static constexpr size_t scalarDisplayLimit = 20'000;
+static constexpr unsigned machineWidthLimit = 64;
+
+// The reduced denominator must divide base^places. Remove each prime in
+// the radix at once, and take the largest exponent ratio rounded up.
+static std::optional<size_t> fractionalRadixPlaces(mpz_srcptr denominator, int base) {
+    mpz_class remaining(denominator);
+    size_t places = 0;
+    for (int prime = 2; base > 1; ++prime) {
+        if (base % prime != 0) continue;
+        unsigned multiplicity = 0;
+        do {
+            base /= prime;
+            ++multiplicity;
+        } while (base % prime == 0);
+        const mpz_class factor(prime);
+        const auto exponent = mpz_remove(remaining.get_mpz_t(), remaining.get_mpz_t(), factor.get_mpz_t());
+        places = std::max(places, (exponent + multiplicity - 1) / multiplicity);
+    }
+    return remaining == 1 ? std::optional(places) : std::nullopt;
+}
+
 static std::string radixText(const Number &value, int base, std::string &refusal) {
     const auto &rational = value.internalRational();
     const auto numerator = mpq_numref(rational);
     const auto denominator = mpq_denref(rational);
     const bool fraction = mpz_cmp_ui(denominator, 1) != 0;
     const char *prefix = base == 2 ? "0b" : base == 8 ? "0o" : base == 16 ? "0x" : nullptr;
-    mpz_class magnitude = abs(mpz_class(numerator));
+    mpz_class magnitude;
     size_t places = 0;
     if (fraction) {
-        if (!prefix) {
-            refusal = "Fractional radix views need base 2, 8 or 16";
-            return {};
-        }
-        // A reduced denominator must be a power of two in all three radices.
-        if (mpz_popcount(denominator) != 1) {
-            refusal = "No terminating base-" + std::to_string(base) + " representation";
-            return {};
-        }
-        if (!radixFractionFits(numerator, denominator, base)) {
+        if (!prefix && (mpz_sizeinbase(numerator, base) > scalarDisplayLimit + 1 ||
+            mpz_sizeinbase(denominator, base) > scalarDisplayLimit + 1)) {
             refusal = "Radix fraction is too large to display";
             return {};
         }
-        places = radixPlaces(denominator, base);
-        const unsigned group = base == 2 ? 1 : base == 8 ? 3 : 4;
-        mpz_mul_2exp(magnitude.get_mpz_t(), magnitude.get_mpz_t(), group * places - mpz_scan1(denominator, 0));
-    } else if (mpz_sizeinbase(magnitude.get_mpz_t(), base) > 2'000'001) {
-        refusal = "Answer has too many digits to format";
-        return {};
+        const auto finite = prefix
+            ? (mpz_popcount(denominator) == 1 ? std::optional(radixPlaces(denominator, base)) : std::nullopt)
+            : fractionalRadixPlaces(denominator, base);
+        if (!finite) {
+            refusal = "No terminating base-" + std::to_string(base) + " representation";
+            return {};
+        }
+        places = *finite;
+        const size_t overhead = 1 + (base >= 10 ? 6 : 3) + (mpz_sgn(numerator) < 0 ? 3 : 0);
+        if (places + 1 + overhead > scalarDisplayLimit ||
+            (prefix && !radixFractionFits(numerator, denominator, base))) {
+            refusal = "Radix fraction is too large to display";
+            return {};
+        }
+        if (prefix) {
+            const unsigned group = base == 2 ? 1 : base == 8 ? 3 : 4;
+            mpz_mul_2exp(magnitude.get_mpz_t(), numerator, group * places - mpz_scan1(denominator, 0));
+        } else {
+            mpz_ui_pow_ui(magnitude.get_mpz_t(), base, places);
+            mpz_divexact(magnitude.get_mpz_t(), magnitude.get_mpz_t(), denominator);
+            mpz_mul(magnitude.get_mpz_t(), magnitude.get_mpz_t(), numerator);
+        }
+        if (mpz_sizeinbase(magnitude.get_mpz_t(), base) + overhead > scalarDisplayLimit + 1) {
+            refusal = "Radix fraction is too large to display";
+            return {};
+        }
+        mpz_abs(magnitude.get_mpz_t(), magnitude.get_mpz_t());
+    } else {
+        if (mpz_sizeinbase(numerator, base) > 2'000'001) {
+            refusal = "Answer has too many digits to format";
+            return {};
+        }
+        mpz_abs(magnitude.get_mpz_t(), numerator);
     }
     std::string digits = magnitude.get_str(-base);
     if (places) {
@@ -813,6 +854,10 @@ static std::string radixText(const Number &value, int base, std::string &refusal
     }
     std::string shown = !fraction && prefix ? prefix + digits : markedBase(digits, base);
     if (mpz_sgn(numerator) < 0) shown.insert(0, "−");
+    if (fraction && shown.size() > scalarDisplayLimit) {
+        refusal = "Radix fraction is too large to display";
+        return {};
+    }
     return shown;
 }
 
@@ -2830,7 +2875,7 @@ public:
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve, realDomain,
-                     matrixInvariant, interpolation, integerDivision, integerRoot, modularMatrixPower };
+                     matrixInvariant, interpolation, integerDivision, integerRoot, modularMatrixPower, decodeTwos };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2850,6 +2895,7 @@ public:
         c->addFunction(new MathCommand("issquare", squareTest, 1));
         c->addFunction(new MathCommand("idivrem", integerDivision, 2));
         c->addFunction(new MathCommand("iroot", integerRoot, 2));
+        c->addFunction(new MathCommand("fromtwos", decodeTwos, 2));
         auto *perm = new MathCommand("perm", permutation, 2);
         if (auto *original = c->getActiveFunction("perm")) {
             perm->clearNames();
@@ -2922,6 +2968,25 @@ public:
         if (operation == nullspace || operation == eigenvalues || operation == matrixInvariant)
             return calculateMatrix(*matrixOperation(this), result, args, eo);
         auto a = evaluated(args[0], eo);
+        if (operation == decodeTwos) {
+            const auto width = evaluated(args[1], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if (!exactInteger(width) || width.isApproximate() || !width.number().isPositive() ||
+                width.number().isGreaterThan(machineWidthLimit)) {
+                runtimeFailure = {"fromtwos needs a bit width from 1 to 64"};
+                return 0;
+            }
+            const auto bits = width.number().uintValue();
+            if (!exactInteger(a) || a.isApproximate() || a.number().isNegative() ||
+                mpz_sizeinbase(integer(a.number()), 2) > bits) {
+                runtimeFailure = {"fromtwos needs a nonnegative whole number that fits the bit width"};
+                return 0;
+            }
+            mpz_class decoded(integer(a.number()));
+            if (mpz_tstbit(decoded.get_mpz_t(), bits - 1)) decoded -= mpz_class(1) << bits;
+            result.set(number(decoded));
+            return 1;
+        }
         if (operation == crossProduct) {
             const auto b = evaluated(args[1], eo);
             if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
@@ -5855,8 +5920,6 @@ static bool mixedEligible(const MathStructure &value) {
 }
 
 // Bound strings before copying GMP integers into the display and tree.
-static constexpr size_t scalarDisplayLimit = 20'000;
-
 static std::string fixedDecimal(const Number &scaled, int places) {
     if (!scaled.isInteger() || !scaled.isRational()) return {};
     const auto n = integer(scaled);
@@ -8710,6 +8773,42 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return nullptr;
     };
     if (!definitionsLoaded) return fail("Sangi's math data is missing. Reinstall Sangi.");
+    if (request.formatted && evidence && evidence->numberForm == QALC_FORM_BINARY_WIDTH) {
+        const auto &retained = *request.formatted;
+        const auto &exact = retained.exact;
+        const auto setting = evidence->precision;
+        const bool signedWord = setting.kind == QALC_PARAMETER_SIGNED_WIDTH;
+        if ((!signedWord && setting.kind != QALC_PARAMETER_UNSIGNED_WIDTH) ||
+            setting.value < 1 || setting.value > static_cast<int>(machineWidthLimit))
+            return fail("Choose a binary width from 1 to 64 bits");
+        if (!exactInteger(exact) || exact.isApproximate() || retained.boolean || !retained.solutionVariable.empty())
+            return fail("Fixed-width binary needs an exact whole number");
+        const auto operand = integer(exact.number());
+        const auto width = static_cast<unsigned>(setting.value);
+        const bool negative = mpz_sgn(operand) < 0;
+        if (negative && !signedWord) return fail("Use signed binary for a negative number");
+        const mpz_class limit = mpz_class(1) << (signedWord ? width - 1 : width);
+        if (mpz_cmp(operand, limit.get_mpz_t()) >= 0 ||
+            (negative && mpz_cmpabs(operand, limit.get_mpz_t()) > 0)) {
+            return fail("Number does not fit in " + std::to_string(width) + "-bit " +
+                        (signedWord ? "signed" : "unsigned") + " binary");
+        }
+        mpz_class word;
+        mpz_fdiv_r_2exp(word.get_mpz_t(), operand, width);
+        auto bits = word.get_str(2);
+        bits.insert(0, width - bits.size(), '0');
+        const auto shown = markedBase(bits, 2);
+        if (tree) {
+            std::string json = "[\"x\",";
+            quote(json, shown);
+            json += ']';
+            *tree = strdup(json.c_str());
+        }
+        request.conditions = retained.conditions;
+        for (auto &condition : request.conditions) condition.vanished = true;
+        *flags = 2 | 32;
+        return strdup(shown.c_str());
+    }
     c->clearMessages();
     const bool complex_roots = form & 512;
     const bool plotting = form & 1024;
@@ -11173,6 +11272,10 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_DECIMAL: form = 1; break;
         case QALC_FORM_HEX: form = 2; break;
         case QALC_FORM_BINARY: form = 3; break;
+        case QALC_FORM_BINARY_WIDTH:
+            evidence.numberForm = options.form_id;
+            evidence.precision = options.parameter;
+            break;
         case QALC_FORM_FACTORED:
             if (formatting) form = 4;
             else {

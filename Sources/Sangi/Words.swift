@@ -144,6 +144,8 @@ enum Words {
         .init(.binary, "binary, base 2", aliases: ["bin"], kinds: rational),
         .init(.octal, "octal, base 8", aliases: ["oct"], kinds: rational),
         .init(.base, "digits in another radix", kinds: rational.union(quantity)),
+        .init(.binaryWidth, "binary with fixed width and signedness", label: "Binary (8-bit)",
+              canonical: "8-bit binary", kinds: [.integer], tier: .v12),
         .init(.roman, "roman numerals", kinds: [.integer]),
         .init(.factored, "product of factors", aliases: ["factor", "factors", "factorization", "factorisation",
               "factorized", "factorised"] + primeFactorAliases.sorted(),
@@ -196,6 +198,7 @@ enum Words {
         let filler: [Substring]
         let key: String
         let forms: [FormWord]
+        let machineWord: MachineWord?
         var id: FormID? { forms.first?.id }
         var baseTitle: String? {
             if key == "duodecimal" { return "Base 12" }
@@ -205,6 +208,7 @@ enum Words {
         var nativeUnit: Bool { [.degrees, .radians, .turns].contains(id) }
         var conflictName: String {
             if let baseTitle { return baseTitle.lowercased() }
+            if let machineWord { return machineWord.phrase }
             return forms.count > 1 ? key : forms.first?.canonical ?? key
         }
     }
@@ -238,12 +242,14 @@ enum Words {
         }
         func match(_ phrase: Substring, filler: [Substring]) -> Target? {
             let key = spelling(phrase)
-            let forms = bySpelling[key] ?? []
+            let word = key.contains("-bit binary") || key.hasPrefix("int") || key.hasPrefix("uint") ? MachineWord(key) : nil
+            let forms = if word != nil { [byID[.binaryWidth]!] }
+                else { bySpelling[key] ?? [] }
             let base = key.hasPrefix("base ") || key.hasPrefix("radix ") || key == "duodecimal" || legacyBases[key] != nil
             guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || key == "rounded" ||
                     Rewrite(spelling: key) != nil else { return nil }
             return Target(phrase: phrase, filler: filler, key: key,
-                          forms: forms.isEmpty && base ? [byID[.base]!] : forms)
+                          forms: forms.isEmpty && base ? [byID[.base]!] : forms, machineWord: word)
         }
         if let whole = match(phrase, filler: filler) { return whole }
         if let suffix = phrase.firstMatch(of: trailingFiller) {
@@ -256,7 +262,39 @@ enum Words {
         guard phrase.prefix(41).utf8.count <= 40 else { return false }
         let text = phrase.prefixMatch(of: article).map { phrase[$0.range.upperBound...] } ?? phrase
         let prefix = spelling(text)
-        return !prefix.isEmpty && prefix != "in" && bySpelling.keys.contains { $0 != prefix && $0.hasPrefix(prefix) }
+        return !prefix.isEmpty && prefix != "in" &&
+            (bySpelling.keys.contains { $0 != prefix && $0.hasPrefix(prefix) } || !machineCompletions(prefix).isEmpty)
+    }
+
+    static func machineCompletions(_ prefix: String) -> [FormWord] {
+        let qualifier: String
+        let alias: String
+        if prefix.hasPrefix("signed") || prefix.hasPrefix("int") {
+            qualifier = "signed "
+            alias = "int"
+        } else if prefix.hasPrefix("unsigned") || prefix.hasPrefix("uint") {
+            qualifier = "unsigned "
+            alias = "uint"
+        } else if prefix.first?.asciiValue.map({ (48...57).contains($0) }) == true {
+            qualifier = ""
+            alias = ""
+        } else { return [] }
+
+        let standard = [8, 16, 32, 64]
+        var widths = standard
+        if let digits = prefix.prefixMatch(of: /(?:(?:signed|unsigned) )?([0-9]+)/),
+           let width = Int(digits.1), (1...64).contains(width), !widths.contains(width) {
+            widths.append(width)
+        }
+        guard let entry = byID[.binaryWidth] else { return [] }
+        return widths.compactMap { width in
+            let phrase = "\(qualifier)\(width)-bit binary"
+            let aliases = !alias.isEmpty && standard.contains(width) ? ["\(alias)\(width)"] : []
+            guard phrase != prefix, !aliases.contains(prefix),
+                  phrase.hasPrefix(prefix) || aliases.contains(where: { $0.hasPrefix(prefix) }) else { return nil }
+            return FormWord(entry.id, entry.description, label: "Binary (\(width)-bit)", canonical: phrase,
+                            aliases: aliases, kinds: entry.kinds, tier: entry.tier)
+        }
     }
 
     static func correction(for phrase: Substring) -> String? {

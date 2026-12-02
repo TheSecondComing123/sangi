@@ -1,0 +1,228 @@
+[
+  {
+    "id": "signed-8",
+    "source": "-42 as signed 8-bit binary",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary-width",
+      "selectedForm": "binary-width",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "binary-width"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "11010110₂",
+      "copy": "fromtwos(0b11010110, 8)",
+      "slot": "signed",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "signed-16",
+    "source": "-42 as int16",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary-width",
+      "selectedForm": "binary-width",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "binary-width"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "1111111111010110₂",
+      "copy": "fromtwos(0b1111111111010110, 16)",
+      "slot": "signed",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "unsigned-8",
+    "source": "214 as 8-bit binary",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary-width",
+      "selectedForm": "binary-width",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "binary-width"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "11010110₂",
+      "copy": "0b11010110",
+      "slot": "unsigned",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "signed-overflow",
+    "source": "200 as signed 8-bit binary",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary-width",
+      "selectedForm": null,
+      "rowForms": [],
+      "namedForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "invalid-input",
+        "message": "Number does not fit in 8-bit signed binary"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "unsigned-negative",
+    "source": "-42 as 8-bit binary",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": "binary-width",
+      "selectedForm": null,
+      "rowForms": [],
+      "namedForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "invalid-input",
+        "message": "Use signed binary for a negative number"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "fraction-base3",
+    "source": "1/3 as base 3",
+    "request": {},
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "base",
+      "selectedForm": "base",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "base"
+      ],
+      "answer": "0.1₃",
+      "copy": "base(\"0.1\", 3)",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "decode-signed-8",
+    "source": "fromtwos(0b11010110, 8)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal"
+      ],
+      "answer": "−42",
+      "copy": "-42",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  }
+]

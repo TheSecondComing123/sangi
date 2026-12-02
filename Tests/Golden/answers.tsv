@@ -485,3 +485,7 @@ domain((x^2-1)/(x-1),x)	exact	ℝ ∖ {1}
 idivrem(-17, 5)	exact	[−3  −2]
 iroot(28, 3)	exact	3
 [1,1;1,0]^10 mod 7	exact	[5  6; 6  6]
+
+# v1.2 machine words
+-42 as signed 8-bit binary	binary-width	11010110₂
+fromtwos(0b11010110, 8)	exact	−42

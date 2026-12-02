@@ -114,6 +114,7 @@ struct LibraryEntry: Sendable {
         .init("shift n bits", "shift left if positive, right if negative", "shift(3, 4)"),
         .init("popcount n", "count set bits", "popcount(255)"),
         .init("bitcmp n width", "flip bits at a given width", "bitcmp(5, 4)"),
+        .init("fromtwos bits width", "decode a signed two’s complement word", "fromtwos(0b11010110, 8)"),
         .init("nounit quantity", "strip units from a quantity", "nounit(5 kg)"),
         .init("atan2 y x", "angle in the correct quadrant", "atan2(1, -1)"),
         .init("egcd a b", "greatest divisor and Bézout coefficients", "egcd(30, 12)", previewForm: .bezout),

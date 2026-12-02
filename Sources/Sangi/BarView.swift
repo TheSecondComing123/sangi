@@ -16,7 +16,7 @@ struct BarView: View {
         let hint = model.argumentHint
         let shown = model.shown
         let isLong = shown.summary == nil &&
-            (answerSize.width > 380 || answerSize.height > longHeight || residuesNeedSeparateRow(shown))
+            (answerSize.width > 380 || answerSize.height > longHeight || answerNeedsSeparateRow(shown))
         CardHeight {
             VStack(alignment: .leading, spacing: 0) {
                 inputRow(shown, isLong: isLong)
@@ -185,8 +185,9 @@ struct BarView: View {
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
-    private func residuesNeedSeparateRow(_ shown: BarModel.Shown) -> Bool {
-        guard scale > 1, shown.forms.contains(.residues), shown.input.utf16.count <= Reading.previewLimit else {
+    private func answerNeedsSeparateRow(_ shown: BarModel.Shown) -> Bool {
+        guard shown.form == .binaryWidth || scale > 1 && shown.forms.contains(.residues),
+              shown.input.utf16.count <= Reading.previewLimit else {
             return false
         }
         let inputWidth = (shown.input as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width
@@ -904,7 +905,7 @@ struct BarView: View {
             }
             ForEach(shown.forms, id: \.self) { form in
                 Button { model.select(form) } label: {
-                    formChip(form.title, selected: form == shown.form, pending: form == model.pendingForm)
+                    formChip(shown.title(for: form), selected: form == shown.form, pending: form == model.pendingForm)
                 }
                 .buttonStyle(ParkedButtonStyle())
                 .focusable(false)
@@ -912,7 +913,7 @@ struct BarView: View {
                 .help(model.formTooltip(form, baseTitle: shown.baseTitle))
             }
             if !shown.moreForms.isEmpty {
-                let label = if pickedMore { shown.form == .base ? shown.baseTitle ?? shown.form.title : shown.form.title }
+                let label = if pickedMore { shown.title(for: shown.form) }
                     else if pendingMore, let pending = model.pendingForm { model.title(for: pending) }
                     else { "More" }
                 Button { model.openMoreForms?() } label: {

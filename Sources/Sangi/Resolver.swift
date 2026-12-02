@@ -12,6 +12,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case augmentedRREF = "augmented-rref"
     case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
     case intervals, inequality
+    case binaryWidth = "binary-width"
 
     var label: String { Words.byID[self]!.label }
 
@@ -37,6 +38,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .decimal: QALC_FORM_DECIMAL
         case .hex: QALC_FORM_HEX
         case .binary: QALC_FORM_BINARY
+        case .binaryWidth: QALC_FORM_BINARY_WIDTH
         case .factored: QALC_FORM_FACTORED
         case .scientific: QALC_FORM_SCIENTIFIC
         case .base: QALC_FORM_BASE
@@ -70,6 +72,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 struct FormRequest: Sendable, Equatable {
     enum Parameter: Sendable, Equatable, Codable {
         case base(Int), places(Int), significantFigures(Int), nearest(String), exactDecimal, codeLanguage(CodeLanguage)
+        case machineWord(MachineWord)
 
         static let precisionLimit = MathOptions.decimalRange.upperBound
 
@@ -282,6 +285,10 @@ struct Resolution: Sendable {
     var retainedRootErrorBound: String? { sourceAnswer.native?.retainedRootErrorBound }
     var slot: String? {
         if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
+        if selected == .binaryWidth, let word = machineWord {
+            let condition = sourceAnswer.conditionText
+            return [condition, word.signedness].compactMap { $0 }.joined(separator: "  ·  ")
+        }
         if let note = view?.normalTailNote ?? view?.estimateNote { return note }
         let note = sourceAnswer.isAffineSystem && selected != .solutions ? nil : sourceAnswer.note
         return view == nil || note?.hasPrefix("estimated error < ") == true ? nil : note
@@ -297,7 +304,7 @@ struct Resolution: Sendable {
     var view: RenderedView?
     var status: ResultStatus
 
-    fileprivate let sourceAnswer: Answer
+    fileprivate var sourceAnswer: Answer
     fileprivate let input: EvaluationInput
     fileprivate var defaultView: RenderedView?
     fileprivate var availableForms: FormOffers
@@ -344,7 +351,13 @@ struct Resolution: Sendable {
                                 (sourceAnswer.native?.normalTail != nil && view.displayFidelity != .exact),
                              searchRange: sourceAnswer.searchRange, bracket: sourceAnswer.bracketScope,
                              solveAlternatives: sourceAnswer.solveAlternatives,
-                             partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter)
+                             partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter,
+                             machineWord: machineWord)
+    }
+
+    var machineWord: MachineWord? {
+        if case .machineWord(let word) = requested?.parameter { return word }
+        return sourceAnswer.machineWord
     }
 }
 
@@ -447,7 +460,9 @@ struct Resolver: Sendable {
     func evaluate(_ input: EvaluationInput, preview: Bool = false) async -> Resolution {
         let answer = await engine.evaluateRetaining(input, preview: preview)
         let language = answer.codeLanguage ?? input.codeLanguage
+        let wordRequest = answer.machineWord.map { FormRequest(.binaryWidth, parameter: .machineWord($0)) }
         let requested = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
+            (input.request == nil || input.request == FormRequest(.binaryWidth) ? wordRequest : nil) ??
             (input.request == FormRequest(.base) ? answer.radixRequest ?? input.request : input.request) ??
             answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
@@ -520,9 +535,11 @@ struct Resolver: Sendable {
         await select(request, of: resolution, rule: .explicit)
     }
 
-    func completionPreview(_ form: FormID, of resolution: Resolution) async -> Answer? {
+    func completionPreview(_ request: FormRequest, of resolution: Resolution) async -> Answer? {
+        let form = request.form
         if resolution.selected != form, form.isAlgebra { return nil }
-        let result = resolution.selected == form ? resolution : await view(FormRequest(form), of: resolution)
+        let result = resolution.selected == form && (request.parameter == nil || request == resolution.requested)
+            ? resolution : await view(request, of: resolution)
         guard result.status.successful, result.selected == form, let view = result.view else { return nil }
         let tree = form == .latex || form == .code ? nil : view.tree
         return Answer(text: view.text, approximate: view.displayFidelity != .exact, tree: tree)
@@ -551,7 +568,10 @@ struct Resolver: Sendable {
                           sourceAnswer: source, input: input, defaultView: view, availableForms: offers, defaultStatus: status)
     }
 
-    private func select(_ request: FormRequest, of resolution: Resolution, rule: SelectionRule) async -> Resolution {
+    private func select(_ requested: FormRequest, of resolution: Resolution, rule: SelectionRule) async -> Resolution {
+        let request = if requested == FormRequest(.binaryWidth), let word = resolution.machineWord {
+            FormRequest(.binaryWidth, parameter: .machineWord(word))
+        } else { requested }
         var next = resolution
         let explicit = rule == .explicit
         if explicit { next.requested = request }
@@ -575,7 +595,7 @@ struct Resolver: Sendable {
            Self.acceptsRadix(source), !offered.contains(.base) { offered.named.append(.base) }
         let choice = offered.order.first { $0.id == form } ?? offered.named.first { $0.id == form }
         let precision = request.parameter?.precisionLabel != nil
-        let eligible = choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
+        let eligible = form == .binaryWidth || choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
         var shown: RenderedView?
         var refusal: String?
         if eligible {
@@ -608,6 +628,15 @@ struct Resolver: Sendable {
                     await engine.formatAutomatic(concrete, value: value, math: resolution.input.math)
                 }
                 let status = Self.status(for: formatted)
+                if form == .binaryWidth, status.validity == .invalidInput, status.request == .completed {
+                    next.status = status
+                    next.view = nil
+                    next.selected = nil
+                    next.selectedBy = .fallback
+                    next.rowForms = []
+                    next.namedForms = []
+                    return next
+                }
                 if status.request != .completed || formatted.nativeStatus == QALC_STATUS_SIZE_LIMIT {
                     next.status = status
                     next.checkpoint = formatted.checkpoint
@@ -624,8 +653,12 @@ struct Resolver: Sendable {
                 }
                 if status.validity == .valid && !formatted.text.isEmpty {
                     next.status.info = status.info ?? next.status.info
+                    if form == .base, case .base(let base) = concrete.parameter, concrete == source.radixRequest {
+                        next.sourceAnswer.verifiedFractionRadix = base
+                    }
                     shown = Self.render(formatted, as: form, in: resolution.input, metadata: resolution.metadata,
-                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale || form.isPhaseView)
+                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale || form.isPhaseView,
+                                        machineWord: next.machineWord)
                 } else if status.validity == .unsupported {
                     refusal = status.info?.message
                 }
@@ -649,6 +682,14 @@ struct Resolver: Sendable {
         next.view = shown
         next.selected = form
         next.selectedBy = rule
+        if form == .binaryWidth {
+            next.sourceAnswer.machineWord = next.machineWord
+            next.sourceAnswer.verifiedMachineWord = true
+            if !offered.contains(.binaryWidth) {
+                offered.row.append(.binaryWidth)
+                offered.order.append(.binaryWidth)
+            }
+        }
         if shown.roundedToZero, source.isReal, !offered.contains(.scientific) { offered.named.append(.scientific) }
         let selected = offered.selecting(explicit && choice.map(offered.equivalent.contains) == true ? choice : source.authoredForm)
         next.rowForms = selected.row.map(\.id)
@@ -658,7 +699,7 @@ struct Resolver: Sendable {
 
     private static func render(_ answer: Answer, as form: FormID, in input: EvaluationInput,
                                metadata: ResultMetadata, original: Answer, language: CodeLanguage,
-                               decorate: Bool = false) -> RenderedView {
+                               decorate: Bool = false, machineWord: MachineWord? = nil) -> RenderedView {
         let fidelity = if form == .latex || form == .code {
             original.native?.displayFidelity ?? metadata.retainedFidelity
         } else if metadata.retainedFidelity == .estimate {
@@ -679,7 +720,8 @@ struct Resolver: Sendable {
                                                (original.native?.normalTail != nil && fidelity != .exact),
                                            searchRange: original.searchRange, bracket: original.bracketScope,
                                            solveAlternatives: original.solveAlternatives,
-                                           partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter),
+                                           partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter,
+                                           machineWord: machineWord),
                             latex: tree?.latex, code: availableCode(for: original, language: language) ??
                                 ((form == .code) ? answer.text : nil), roundedToZero: answer.native?.roundedToZero == true,
                             normalTailNote: normalTailNote,
@@ -840,6 +882,15 @@ struct Resolver: Sendable {
     }
 
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
+        var offers = baseOffers(for: exact, code: code, requested: requested)
+        if exact.verifiedMachineWord || exact.isInteger && exact.machineWord?.isValid == true {
+            offers.row.append(.binaryWidth)
+            offers.order.append(.binaryWidth)
+        }
+        return offers
+    }
+
+    private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
         if exact.isCharacteristicPolynomial {
             let row: [AnswerForm] = [.expanded, .coefficients, .latex]
             return FormOffers(row: row, order: row)
@@ -996,7 +1047,8 @@ struct Resolver: Sendable {
         if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if let request = exact.radixRequest, request.form == .base, exact.message?.contains("needs") != true {
             let applicable = if case .base(let base) = request.parameter, !integer && !exact.isQuantity {
-                exact.native?.offers.offersRadixFraction(base == 2 ? .binary : base == 8 ? .octal : base == 16 ? .hex : .base) == true
+                exact.verifiedFractionRadix == base ||
+                    exact.native?.offers.offersRadixFraction(base == 2 ? .binary : base == 8 ? .octal : base == 16 ? .hex : .base) == true
             } else { true }
             if applicable || requested == .base { named.append(.base) }
         }
@@ -1019,8 +1071,9 @@ struct Resolver: Sendable {
                      caretIsXOR: Bool, algebra: Bool, conditions: [Condition] = [],
                      approximation: Bool = false, searchRange: String? = nil, bracket: BracketScope? = nil,
                      solveAlternatives: [String] = [], partialSolve: Bool = false,
-                     periodParameter: String? = nil) -> String {
-        let body = copyExpression(text, tree: tree, form: form, style: style, caretIsXOR: caretIsXOR, algebra: algebra)
+                     periodParameter: String? = nil, machineWord: MachineWord? = nil) -> String {
+        let body = if form == .binaryWidth, let machineWord { machineWord.copy(text) }
+            else { copyExpression(text, tree: tree, form: form, style: style, caretIsXOR: caretIsXOR, algebra: algebra) }
         let qualification: String
         if let bracket, form != .code {
             qualification = bracket.copySuffix(latex: form == .latex)

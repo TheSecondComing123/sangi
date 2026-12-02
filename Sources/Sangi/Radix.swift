@@ -1,5 +1,30 @@
 import Foundation
 
+struct MachineWord: Codable, Sendable, Equatable {
+    let width: Int
+    let isSigned: Bool
+
+    var isValid: Bool { (1...64).contains(width) }
+    var signedness: String { isSigned ? "signed" : "unsigned" }
+    var title: String { "Binary (\(width)-bit)" }
+    var phrase: String { "\(signedness) \(width)-bit binary" }
+
+    init?(_ spelling: String) {
+        if let match = spelling.wholeMatch(of: /(?:(signed|unsigned) )?([0-9]+)-bit binary/) {
+            width = Int(match.2) ?? 0
+            isSigned = match.1 == "signed"
+        } else if let match = spelling.wholeMatch(of: /(u?)int(8|16|32|64)/) {
+            width = Int(match.2) ?? 0
+            isSigned = match.1.isEmpty
+        } else { return nil }
+    }
+
+    func copy(_ text: String) -> String {
+        let literal = Radix.plainCopy(text)
+        return isSigned ? "fromtwos(\(literal), \(width))" : literal
+    }
+}
+
 enum Radix {
     static var literal: Regex<Substring> { #/0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))/# }
     private static var prefix: Regex<Substring> { /0[xXbBoO]/ }

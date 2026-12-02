@@ -9,7 +9,7 @@ enum AnswerForm: Int, CaseIterable {
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
-    case coefficients, vertex, horner, collected, intervals, inequality
+    case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -19,7 +19,7 @@ enum AnswerForm: Int, CaseIterable {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
-         .vertex, .horner, .collected, .intervals, .inequality][rawValue]
+         .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth][rawValue]
     }
 
     var title: String { id.label }

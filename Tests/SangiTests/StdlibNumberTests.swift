@@ -347,8 +347,8 @@ import Testing
         #expect(result.view?.text == "1 ∕ 3" && result.view?.copyText == "1/3", context)
         #expect(result.value != nil && result.namedForms.isEmpty && !result.completionForms.contains(.binary), context)
     }
-    let deferred = await resolver.evaluate(EvaluationInput("1/3 as base 3"))
-    #expect(deferred.selected == .fraction && deferred.status.info?.message == "Fractional radix views need base 2, 8 or 16")
+    let ternary = await resolver.evaluate(EvaluationInput("1/2 as base 3"))
+    #expect(ternary.selected == .fraction && ternary.status.info?.message == "No terminating base-3 representation")
     let tooLarge = await resolver.evaluate(EvaluationInput("1/2^20000 as binary"))
     #expect(tooLarge.selected == .fraction && tooLarge.status.info?.message == "Radix fraction is too large to display")
 }

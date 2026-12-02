@@ -106,6 +106,7 @@ final class BarModel {
         var note: String?
         var slotCondition: String?
         var baseTitle: String?
+        var machineWord: MachineWord?
         var plotNote: String?
         var status: Status?
         var fix: InputDiagnostic.Fix?
@@ -129,9 +130,15 @@ final class BarModel {
 
         var formSegments: [FormSegment] {
             forms.enumerated().map { index, choice in
-                FormSegment(form: choice, label: choice == .base ? baseTitle ?? choice.title : choice.title,
+                FormSegment(form: choice, label: title(for: choice),
                             selected: choice == form, index: index + 1, count: forms.count)
             }
+        }
+
+        func title(for form: AnswerForm) -> String {
+            if form == .base { return baseTitle ?? form.title }
+            if form == .binaryWidth { return machineWord?.title ?? form.title }
+            return form.title
         }
 
         var plot: [PlotSeries]? {
@@ -162,7 +169,8 @@ final class BarModel {
                      tree: summary == nil ? tree : nil,
                      form: shownForm, forms: showForms ? forms : [], moreForms: showForms ? moreForms : [],
                      deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
-                     summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle, plotNote: plotNote,
+                     summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle,
+                     machineWord: exact?.machineWord, plotNote: plotNote,
                      status: message, fix: fix,
                      footer: footer, showsResult: message != nil || plot != nil || exact?.draftTarget == true || missingTargetShowsBase || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
@@ -226,6 +234,7 @@ final class BarModel {
         var range: NSRange
         let payload: ResultClipboard.Payload
         let fallback: String
+        var showsDecodedInteger: Bool? = nil
     }
     private var pastedValues: [PastedValue] = []
     private var pasteInput = ""
@@ -928,7 +937,8 @@ final class BarModel {
         presetPasteState = PasteState(input: input, values: pastedValues)
         pastedValues = Self.shiftedPastes(pastedValues, across: selected, replacementLength: replacement.utf16.count)
         pastedValues.append(PastedValue(range: NSRange(location: selected.location, length: replacement.utf16.count),
-                                       payload: payload, fallback: clipboard.text))
+                                       payload: payload, fallback: clipboard.text,
+                                       showsDecodedInteger: entireLine && payload.form == .binaryWidth ? true : nil))
         pasteInput = edited
         if entireLine { discardPreviousAnswer() }
         if edited == input {
@@ -1117,22 +1127,35 @@ final class BarModel {
 
     var isFactoring: Bool { requestedForm == .factors || input.utf16.count <= Reading.previewLimit && Reading(input).factor }
 
-    func title(for form: AnswerForm) -> String { form == .base ? exact?.baseTitle ?? form.title : form.title }
+    func title(for form: AnswerForm) -> String {
+        if form == .base { return exact?.baseTitle ?? form.title }
+        if form == .binaryWidth { return exact?.machineWord?.title ?? form.title }
+        return form.title
+    }
 
     func formPhrase(_ form: AnswerForm, baseTitle: String? = nil) -> String {
         if form == .base, let title = baseTitle ?? exact?.baseTitle { return "as " + title.lowercased() }
+        if form == .binaryWidth, let word = exact?.machineWord { return "as " + word.phrase }
         if form == .collected, let variable = exact?.native?.collectVariable { return "as collected in " + variable }
         return form.phrase
     }
 
     func formTooltip(_ form: AnswerForm, baseTitle: String? = nil) -> String {
-        let label = form == .base ? baseTitle ?? title(for: form) : form.title
+        let label = form == .base ? baseTitle ?? title(for: form) : title(for: form)
         return "\(label) — type “\(formPhrase(form, baseTitle: baseTitle))”"
     }
 
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
         if shownForm.isCode { return answer }
+        if shownForm == .binaryWidth, let digits = Radix.displayParts(answer)?.digits {
+            // Give long words line breaks between bytes while keeping the last byte with its radix.
+            let count = digits.count
+            return digits.enumerated().reduce(into: "") { text, element in
+                if element.offset > 0, (count - element.offset).isMultiple(of: 8) { text += "\u{2009}" }
+                text.append(element.element)
+            } + "₂"
+        }
         if case .integerResult(.sequence(let values))? = tree {
             return IntegerResult.sequence(values).text(numeral: MathView.grouped)
         }
@@ -1157,7 +1180,13 @@ final class BarModel {
         let hasSlot = (!forms.isEmpty || !moreForms.isEmpty) && pendingConversionSource == nil || slotCondition != nil
         let slotNote = if hasSlot, source?.isAffineSystem != true, precisionSpeech == nil, shownForm != .code || slotCondition == nil,
                           let baseNote, baseNote != slotCondition, estimate == nil, scope == nil, parameter == nil, partial == nil {
-            spokenNormalTail ?? Self.speakNote(baseNote)
+            if shownForm == .binaryWidth, let word = source?.machineWord {
+                Self.speakNote(baseNote.components(separatedBy: "  ·  ").map {
+                    $0 == word.signedness ? "\(word.width)-bit \(word.signedness)" : $0
+                }.joined(separator: "  ·  "))
+            } else {
+                spokenNormalTail ?? Self.speakNote(baseNote)
+            }
         } else { nil as String? }
         let speech = [precisionSpeech, estimate, scope, parameter, partial, slotNote].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
         return speech.isEmpty ? nil : speech.joined(separator: ", ")
@@ -1181,11 +1210,13 @@ final class BarModel {
 
     private var baseNote: String? {
         let tail = resolution?.view?.normalTailNote
+        let signedness = shownForm == .binaryWidth ? exact?.machineWord?.signedness : nil
         if case let .assign(name, _)? = exact?.intent, presentedInput == input {
             let assignment = "↩ sets \(name)"
             let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") ? $0 : nil }
-            return [tail ?? reading, assignment].compactMap { $0 }.joined(separator: "  ·  ")
+            return [tail ?? reading, signedness, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
+        if let signedness { return signedness }
         if answerTooLarge != nil { return nil }
         if exact?.isBracketedSolve == true { return exact?.note }
         if shownForm == .code {
@@ -1436,7 +1467,7 @@ final class BarModel {
                 }
             }
             guard !Task.isCancelled, revision == generation else { return }
-            let exact: Answer
+            var exact: Answer
             var evaluationSource = expression
             var evaluationBindings = bindings
             var pastedBindings: [String: EngineValue] = [:]
@@ -1553,7 +1584,7 @@ final class BarModel {
             }
             if restoredFullLine, let pasted, let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue) {
                 requestedForm = if exact.isInteger && form == .factored { .factors }
-                    else if form == .exact { exactChoice }
+                    else if form == .exact || pasted.showsDecodedInteger == true { exactChoice }
                     else { form }
             }
             let language = exact.codeLanguage ?? codeLanguage
@@ -1578,7 +1609,8 @@ final class BarModel {
                 self.launchForm = nil
             }
             #endif
-            var selected = available.contains(requestedForm) ? requestedForm : defaultSelection.form
+            var selected = available.contains(requestedForm) || requestedForm == .binaryWidth && exact.machineWord != nil
+                ? requestedForm : defaultSelection.form
             let precision: FormRequest.Parameter? = if selected == .decimal {
                 exact.precision ?? (restoredFullLine || expression == presentedInput ? pasted?.payload.precision : nil)
             } else { nil }
@@ -1588,7 +1620,7 @@ final class BarModel {
                 next = .warning(AttributedString("Precision needs a finite real number or quantity"))
             }
             if next == nil, !exact.isUndefinedComparison, let written = exact.writtenForm,
-               written != .decimal, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
+               written != .decimal, written != .binaryWidth, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
                 next = .warning(AttributedString(Resolver.unavailable(written, source: exact, language: language)))
             }
 
@@ -1604,11 +1636,14 @@ final class BarModel {
             let radix = if selected == .base { exact.numericRadixRequest }
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
+            let machine = if selected == .binaryWidth, let word = exact.machineWord {
+                FormRequest(.binaryWidth, parameter: .machineWord(word))
+            } else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
                 selected == .augmentedRREF || selected == .coefficients || selected == .inequality ||
                 (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
-            let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)
+            let retainedRequest = displayRequest ?? automatic ?? radix ?? machine ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
             case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals: break
@@ -1624,6 +1659,14 @@ final class BarModel {
                     guard !Task.isCancelled, revision == generation else { return }
                     if formatted.stopped { return halt(formatted, source: expression, key: key, preserve: alternate != nil) }
                     if formatted.isBusy { return busy(preserve: alternate != nil) }
+                    if machine != nil, formatted.isError || formatted.text.isEmpty {
+                        submitWhenEvaluated = false
+                        restoreLastGood()
+                        progress.cancel()
+                        let message = formatted.message ?? "Couldn't format this binary word"
+                        let range = exact.wordSpans.last { $0.kind == .formWord }.flatMap { Range($0.range, in: typed) }
+                        return await say(.error(AttributedString(message)), .issue(message, in: typed, on: range))
+                    }
                     if formatted.isError || formatted.text.isEmpty {
                         if radix != nil {
                             available.named.removeAll { $0 == selected }
@@ -1636,7 +1679,15 @@ final class BarModel {
                         displayRequest = nil
                         if let message = formatted.message { next = .warning(AttributedString(message)) }
                     } else {
-                        if radix != nil { displayRequest = radix }
+                        if radix != nil || machine != nil { displayRequest = retainedRequest }
+                        if case .base(let base) = radix?.parameter { exact.verifiedFractionRadix = base }
+                        if machine != nil {
+                            exact.verifiedMachineWord = true
+                            if !available.contains(.binaryWidth) {
+                                available.row.append(.binaryWidth)
+                                available.order.append(.binaryWidth)
+                            }
+                        }
                         shown = formatted
                         if shown.native?.roundedToZero == true, exact.isReal, !available.contains(.scientific) {
                             available.named.append(.scientific)
@@ -2020,7 +2071,8 @@ final class BarModel {
                      interpretation: interpretation, form: shownForm.id,
                      automaticRule: resolution.map(\.selectedBy).flatMap { rule in
                          DefaultSelection(form: shownForm, rule: rule).formatRequest == nil ? nil : rule
-                     }, precision: displayedPrecision, radix: radix)
+                     }, precision: displayedPrecision, radix: radix,
+                     machineWord: shownForm == .binaryWidth ? exact.machineWord : nil)
     }
 
     var canCopyResult: Bool { !isUnfinished && !answerStale && input == presentedInput && !answer.isEmpty }
