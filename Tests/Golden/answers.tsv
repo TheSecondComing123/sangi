@@ -478,3 +478,7 @@ coefficients(3x^2-2, x)	exact	[3, 0, −2]
 2x^3-3x^2+4x-5 as horner form	exact	((2x − 3)x + 4)x − 5
 collect(x^2*y+x^2*z+x*y+1, x)	exact	(y + z)x² + yx + 1
 interpolate([0,1;1,2;2,5], x)	exact	x² + 1
+
+# v1.2 rational inequalities and real domains
+solve(x^2 >= 4, x)	exact	(−∞, −2] ∪ [2, ∞)
+domain((x^2-1)/(x-1),x)	exact	ℝ ∖ {1}

@@ -50,6 +50,30 @@ struct Result {
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
                 Form preferred = Form::automatic, const std::string &variable = {});
 
+constexpr unsigned realSetDegreeLimit = 16;
+constexpr unsigned realSetGuardLimit = 32;
+constexpr unsigned realSetEndpointLimit = (realSetGuardLimit + 2) * realSetDegreeLimit;
+enum class Relation { domain, less, lessEqual, greater, greaterEqual, notEqual };
+
+struct RealRoot {
+    std::vector<mpz_class> coefficients; // Ascending powers of the primitive irreducible factor.
+    unsigned index;                      // One-based among this factor's real roots, in increasing order.
+};
+
+struct Interval {
+    int lower, upper; // -1 denotes the unbounded end.
+    bool closedLower, closedUpper;
+};
+
+struct RealSet {
+    enum class Status { ok, tooLarge, unproved, nowhereDefined } status = Status::ok;
+    std::vector<RealRoot> roots;
+    std::vector<Interval> intervals;
+    std::vector<Condition> conditions;
+};
+
+RealSet realSet(const Expression &expression, const std::vector<std::string> &variables, Relation relation);
+
 constexpr size_t interpolationPointLimit = 32;
 using Point = std::pair<mpq_class, mpq_class>;
 struct Interpolation {

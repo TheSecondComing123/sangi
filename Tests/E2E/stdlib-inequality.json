@@ -1,0 +1,33 @@
+[
+  {"paste":"solve((x-1)/(x+2)<=0,x)"},
+  {"snap":{"name":"opened-interval","expect":{"answer":"(−2, 1]","form":"Intervals","forms":["Intervals","Inequality","LaTeX"],"slot":null,"status":null,"spokenContains":["minus 2","exclusive","inclusive"]}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"(-2, 1]","clipboardPayload":true}},
+  {"key":"tab"},
+  {"snap":{"name":"inequality-form","expect":{"answer":"−2 < x ≤ 1","form":"Inequality","forms":["Intervals","Inequality","LaTeX"],"slot":null}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"-2 < x <= 1","clipboardPayload":true}},
+  {"key":"cmd-a"},
+  {"key":"cmd-v"},
+  {"expect":{"answer":"−2 < x ≤ 1","form":"Inequality","status":null}},
+  {"key":"tab"},
+  {"expect":{"form":"LaTeX"}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"\\left(-2, 1\\right]","clipboardPayload":true}},
+
+  {"key":"cmd-a"},
+  {"paste":"domain((x^2-1)/(x-1),x)"},
+  {"snap":{"name":"domain-excluded","expect":{"answer":"ℝ ∖ {1}","form":"Intervals","forms":["Intervals","Inequality","LaTeX"],"slot":null,"status":null,"spokenContains":["All real numbers except 1"]}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"R \\ {1}","clipboardPayload":true}},
+  {"key":"cmd-a"},
+  {"key":"cmd-v"},
+  {"expect":{"answer":"ℝ ∖ {1}","form":"Intervals","status":null}},
+
+  {"setting":{"textSize":200}},
+  {"key":"cmd-a"},
+  {"paste":"solve(x^2>=4,x)"},
+  {"snap":{"name":"interval-union-200","expect":{"answer":"(−∞, −2] ∪ [2, ∞)","form":"Intervals","forms":["Intervals","Inequality","LaTeX"],"barWidth":680,"textSize":200,"status":null}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"(-inf, -2] union [2, inf)","clipboardPayload":true}}
+]

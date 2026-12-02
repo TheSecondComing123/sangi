@@ -9,7 +9,7 @@ enum AnswerForm: Int, CaseIterable {
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
-    case coefficients, vertex, horner, collected
+    case coefficients, vertex, horner, collected, intervals, inequality
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -19,7 +19,7 @@ enum AnswerForm: Int, CaseIterable {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
-         .vertex, .horner, .collected][rawValue]
+         .vertex, .horner, .collected, .intervals, .inequality][rawValue]
     }
 
     var title: String { id.label }
@@ -144,6 +144,30 @@ extension MathNode {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return lower.latex + (closedLower ? " \\le " : " < ") + name
                 + (closedUpper ? " \\le " : " < ") + upper.latex
+        case .realSet(let set):
+            return set.elements.map { element in
+                switch element {
+                case .math(let node): return node.latex
+                case .mark(let mark):
+                    return switch mark {
+                    case "ℝ": #"\mathbb{R}"#
+                    case "∈": #" \in "#
+                    case "∖": #" \setminus "#
+                    case "∪": #" \cup "#
+                    case "≤": #" \le "#
+                    case "≥": #" \ge "#
+                    case "≠": #" \ne "#
+                    case "<", ">", "=": " " + mark + " "
+                    case "and", "or": #"\text{ "# + mark + " }"
+                    case "(", "[": #"\left"# + mark
+                    case ")", "]": #"\right"# + mark
+                    case "{": #"\left\{"#
+                    case "}": #"\right\}"#
+                    case ",": ", "
+                    default: mark
+                    }
+                }
+            }.joined()
         case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " \\approx " : " = ") + roots.map(\.latex).joined(separator: ", ")
         case .plusMinus(let center, let magnitude):
@@ -245,6 +269,9 @@ extension MathNode {
             if (name == "√" || name == "sqrt"), let x = args.first, args.count == 1 {
                 return "the square root of \(x.spoken)" + (x.isAtom ? "" : ", end root")
             }
+            if name == "RootOf", args.count == 2 {
+                return "real root " + args[1].spoken + " of " + args[0].spoken + ", in increasing order"
+            }
             if name == "∫", args.count == 4 {
                 return "the integral from \(args[0].spoken) to \(args[1].spoken) of \(args[2].spoken), with respect to \(args[3].spoken)"
             }
@@ -295,6 +322,7 @@ extension MathNode {
             let left = closedLower ? " less than or equal to " : " less than "
             let right = closedUpper ? " less than or equal to " : " less than "
             return lower.spoken + left + name + right + upper.spoken
+        case .realSet(let set): return set.spoken
         case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " approximately " : " equals ") + roots.map(\.spokenListEntry).joined(separator: " or ")
         case .plusMinus(let center, let magnitude):
@@ -606,6 +634,23 @@ extension MathNode {
             guard !style.isCode, let low = lower.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), let high = upper.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
             let included = style == .unicode ? " ≤ " : " <= "
             return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
+        case .realSet(let set):
+            guard !style.isCode else { return nil }
+            let unicode = style == .unicode
+            let marks = ["ℝ": "R", "∈": "in", "∖": "\\", "∪": "union", "≤": "<=", "≥": ">=", "≠": "!="]
+            let pieces = set.elements.compactMap { element -> String? in
+                switch element {
+                case .math(let node): return operand(node, wrap: false)
+                case .mark(let mark):
+                    let text = unicode ? mark : marks[mark] ?? mark
+                    return switch mark {
+                    case "∈", "∖", "∪", "≤", "≥", "≠", "<", ">", "=", "and", "or": " " + text + " "
+                    case ",": ", "
+                    default: text
+                    }
+                }
+            }
+            return pieces.count == set.elements.count ? pieces.joined() : nil
         case .solutions(let name, let approximate, let roots, _) where !style.isCode:
             return list(roots).map { name + (approximate ? " ≈ " : " = ") + $0.joined(separator: ", ") }
         case .solutionSet(let name, let complex, let exclusions, _):

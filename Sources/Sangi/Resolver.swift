@@ -11,6 +11,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case mixedUnits = "mixed-units"
     case augmentedRREF = "augmented-rref"
     case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
+    case intervals, inequality
 
     var label: String { Words.byID[self]!.label }
 
@@ -59,6 +60,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .polar: QALC_FORM_POLAR
         case .exponential: QALC_FORM_EXPONENTIAL
         case .augmentedRREF: QALC_FORM_AUGMENTED_RREF
+        case .intervals: QALC_FORM_INTERVALS
+        case .inequality: QALC_FORM_INEQUALITY
         default: QALC_FORM_EXACT
         }
     }
@@ -379,6 +382,7 @@ struct Resolver: Sendable {
     }
 
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
+        if answer.isRealSet { return DefaultSelection(form: .intervals) }
         if let form = answer.integerForms.first ?? answer.matrixForm { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
         let canonical = answer.polynomialForm ?? (hasExactView(answer) || answer.native?.offers.rectangular == true ? exactChoice(for: answer) : .decimal)
@@ -410,6 +414,7 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
+        if answer.isRealSet { return .intervals }
         if answer.isAffineSystem { return .solutions }
         if answer.isCharacteristicPolynomial { return .expanded }
         if let form = answer.matrixForm { return form }
@@ -801,6 +806,8 @@ struct Resolver: Sendable {
             "Horner form needs a single-variable polynomial"
         case .collected:
             "Collected needs a polynomial and a variable"
+        case .intervals, .inequality:
+            "\(form.label) needs a real solution set"
         case .polar, .exponential:
             "\(form.label) needs a nonzero complex number"
         case .rectangular:
@@ -851,6 +858,10 @@ struct Resolver: Sendable {
         let interval = Engine.signposts.beginInterval("Form eligibility", id: Engine.signposts.makeSignpostID())
         defer { Engine.signposts.endInterval("Form eligibility", interval) }
         if exact.isUndefinedComparison { return FormOffers() }
+        if exact.isRealSet {
+            let row: [AnswerForm] = [.intervals, .inequality, .latex]
+            return FormOffers(row: row, order: row)
+        }
         if case .solutionSet = exact.tree {
             return FormOffers(row: [.exact, .latex], order: [.exact, .latex])
         }
@@ -1052,7 +1063,8 @@ struct Resolver: Sendable {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if (form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
-            form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF),
+            form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF ||
+            form == .intervals || form == .inequality),
             !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text

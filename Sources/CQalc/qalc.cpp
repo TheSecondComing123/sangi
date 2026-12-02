@@ -115,6 +115,7 @@ static Calculator *shared() {
 
 struct FactorWork;
 struct PolynomialWork;
+struct RealSetWork;
 enum class IntegerForm { none, boolean, bezout, congruence, list };
 
 static const char *integerFormName(IntegerForm form) {
@@ -162,6 +163,17 @@ struct RootBracket {
     std::string interval() const { return "[" + lower + ", " + upper + "]"; }
 };
 
+struct RealSetValue {
+    std::string variable;
+    bool domain;
+    polynomial::RealSet set;
+
+    bool allReals() const {
+        return domain ? set.roots.empty() : set.intervals.size() == 1 &&
+            set.intervals[0].lower == -1 && set.intervals[0].upper == -1;
+    }
+};
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -186,6 +198,8 @@ struct QalcValue {
     std::shared_ptr<const CharacteristicPolynomial> characteristic;
     std::string collectVariable;
     bool coefficientVector = false;
+    std::shared_ptr<const RealSetValue> realSet;
+    std::shared_ptr<const RealSetWork> realSetWork;
 };
 
 struct EvaluationEvidence {
@@ -211,6 +225,7 @@ struct EvaluationEvidence {
     bool roundedToZero = false;
     bool affineSystem = false, augmentedRREF = false;
     bool coefficients = false;
+    bool inequalityView = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
     QalcFormID complexView = QALC_FORM_EXACT;
@@ -1077,6 +1092,13 @@ struct PolynomialWork {
     std::shared_ptr<FlintJob<polynomial::Result>> job;
 };
 
+struct RealSetWork {
+    Expression expression;
+    std::string variable;
+    polynomial::Relation relation;
+    std::shared_ptr<FlintJob<polynomial::RealSet>> job;
+};
+
 static MathStructure evaluated(const MathStructure &m, const EvaluationOptions &eo);
 static bool simpleConstant(const MathStructure &m);
 static std::string symbolName(const MathStructure &m);
@@ -1122,6 +1144,7 @@ struct PolynomialSyntax {
     }
 
     std::optional<Expression> retained(const QalcValue &value, unsigned depth = 0) {
+        if (value.realSet) return {};
         auto operand = read(value.exact, depth + 1);
         if (!operand || value.conditions.empty()) return operand;
         Expression result{'r', {}, {std::move(*operand)}};
@@ -1229,17 +1252,19 @@ class PolynomialAdmission {
     struct Shape { Terms numerator, denominator; };
     struct OverBudget {};
     const std::vector<std::string> &variables;
+    const unsigned degreeLimit;
+    const long exponentLimit;
     const Terms one{Monomial{}};
 
-    static void insert(Terms &terms, const Monomial &powers) {
+    void insert(Terms &terms, const Monomial &powers) const {
         unsigned degree = 0;
         for (auto exponent : powers) degree += exponent;
-        if (degree > 128) throw OverBudget{};
+        if (degree > degreeLimit) throw OverBudget{};
         terms.insert(powers);
         if (terms.size() > 256) throw OverBudget{};
     }
 
-    static Terms multiply(const Terms &left, const Terms &right) {
+    Terms multiply(const Terms &left, const Terms &right) const {
         Terms result;
         for (const auto &a : left) {
             for (const auto &b : right) {
@@ -1301,7 +1326,7 @@ class PolynomialAdmission {
             if (exponent.operation != 'n') return first;
             const mpq_class power(exponent.atom);
             if (power.get_den() != 1) return first;
-            if (power < -128 || power > 128) throw OverBudget{};
+            if (power < -exponentLimit || power > exponentLimit) throw OverBudget{};
             const auto signedPower = power.get_num().get_si();
             if (signedPower < 0) first.numerator.swap(first.denominator);
             Shape result{one, one};
@@ -1349,15 +1374,19 @@ class PolynomialAdmission {
     }
 
 public:
-    explicit PolynomialAdmission(const std::vector<std::string> &variables) : variables(variables) {}
+    explicit PolynomialAdmission(const std::vector<std::string> &variables, unsigned degreeLimit = 128, long exponentLimit = 128)
+        : variables(variables), degreeLimit(degreeLimit), exponentLimit(exponentLimit) {}
 
-    bool accepts(const std::vector<Expression> &arguments) const {
+    bool accepts(const Expression &argument) const {
         try {
-            for (const auto &argument : arguments) read(argument);
+            read(argument);
             return true;
         } catch (const OverBudget &) {
             return false;
         }
+    }
+    bool accepts(const std::vector<Expression> &arguments) const {
+        return std::all_of(arguments.begin(), arguments.end(), [&](const auto &argument) { return accepts(argument); });
     }
 };
 
@@ -2690,7 +2719,7 @@ public:
 
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
-                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve,
+                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve, realDomain,
                      matrixInvariant, interpolation };
     Operation operation;
 
@@ -2741,6 +2770,7 @@ public:
         c->addFunction(new MathCommand("linsolve", affineSystem, 2));
         c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
         c->addFunction(new MathCommand("nsolve", numericalSolve, 4));
+        c->addFunction(new MathCommand("domain", realDomain, 2));
         auto *interpolate = new MathCommand("interpolate", interpolation, 1, 2);
         interpolate->setDefaultValue(2, "\"x\"");
         c->addFunction(interpolate);
@@ -2764,6 +2794,10 @@ public:
         }
         if (operation == numericalSolve) {
             runtimeFailure = {"Use nsolve as a whole-line command", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
+        if (operation == realDomain) {
+            runtimeFailure = {"Use domain as a whole-line command", QALC_STATUS_UNSUPPORTED};
             return 0;
         }
         if (operation == interpolation) {
@@ -6421,8 +6455,21 @@ class ValueSnapshot {
 
 public:
     std::string write(const QalcValue &value) {
-        if (value.polynomial) return {};
+        if (value.polynomial || value.realSetWork) return {};
         std::ostringstream out;
+        if (value.realSet) {
+            const auto &result = *value.realSet;
+            out << "real-set " << result.variable << ' ' << result.domain << ' ' << result.set.roots.size() << ' ';
+            for (const auto &root : result.set.roots) {
+                out << root.index << ' ' << root.coefficients.size() << ' ';
+                for (const auto &coefficient : root.coefficients) out << coefficient.get_str(16) << ' ';
+                if (out.tellp() > maxBytes) return {};
+            }
+            out << result.set.intervals.size() << ' ';
+            for (const auto &interval : result.set.intervals)
+                out << interval.lower << ' ' << interval.upper << ' ' << interval.closedLower << ' ' << interval.closedUpper << ' ';
+            return out.tellp() <= maxBytes ? out.str() : std::string();
+        }
         if (value.characteristic) {
             const auto &polynomial = *value.characteristic;
             out << "characteristic " << polynomial.variable << ' ' << polynomial.coefficients.size() << ' ';
@@ -6475,6 +6522,53 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "real-set") {
+            // Integer factors can have wider coefficients than the input
+            // polynomial. Allow the degree-dependent factor height bound.
+            constexpr auto factorBits = 4096 + 2 * polynomial::realSetDegreeLimit;
+            RealSetValue result;
+            size_t rootCount, intervalCount;
+            if (!(in >> result.variable >> result.domain >> rootCount) || !polynomialVariable(result.variable) ||
+                rootCount > polynomial::realSetEndpointLimit) return {};
+            result.set.roots.resize(rootCount);
+            for (auto &root : result.set.roots) {
+                size_t coefficients;
+                if (!(in >> root.index >> coefficients) || coefficients < 2 ||
+                    coefficients > polynomial::realSetDegreeLimit + 1 || !root.index || root.index >= coefficients)
+                    return {};
+                for (size_t i = 0; i < coefficients; ++i) {
+                    std::string hex;
+                    if (!(in >> hex) || !hexDigits(hex) || hex.size() > (factorBits + 3) / 4 + 1) return {};
+                    root.coefficients.emplace_back(hex, 16);
+                    if (mpz_sizeinbase(root.coefficients.back().get_mpz_t(), 2) > factorBits) return {};
+                }
+                if (root.coefficients.back() == 0) return {};
+                if (coefficients == 3 && root.coefficients[1] * root.coefficients[1] <=
+                    4 * root.coefficients[0] * root.coefficients[2]) return {};
+            }
+            if (!(in >> intervalCount) || (result.domain ? intervalCount != 0 :
+                !intervalCount || intervalCount > rootCount + 1)) return {};
+            int previous = -1;
+            bool previousClosed = false;
+            for (size_t i = 0; i < intervalCount; ++i) {
+                polynomial::Interval interval;
+                if (!(in >> interval.lower >> interval.upper >> interval.closedLower >> interval.closedUpper)) return {};
+                const auto [lo, hi, closedLo, closedHi] = interval;
+                if (lo < -1 || lo >= int(rootCount) || hi < -1 || hi >= int(rootCount) ||
+                    (lo == -1 && (i != 0 || closedLo)) ||
+                    (hi == -1 && (i + 1 != intervalCount || closedHi)) ||
+                    (lo >= 0 && hi >= 0 && (lo > hi || (lo == hi && !(closedLo && closedHi)))) ||
+                    (i > 0 && (lo < previous || (lo == previous && (previousClosed || closedLo))))) return {};
+                previous = hi;
+                previousClosed = closedHi;
+                result.set.intervals.push_back(interval);
+            }
+            in >> std::ws;
+            if (!in.eof()) return {};
+            value.exact.setUndefined();
+            value.realSet = std::make_shared<RealSetValue>(std::move(result));
+            return value;
+        }
         if (kind == "characteristic") {
             CharacteristicPolynomial polynomial;
             size_t count;
@@ -8106,6 +8200,103 @@ static std::string bracketView(Calculator *c, const QalcValue &value, int form, 
     return value.solutionVariable + (rounded ? " ≈ " : " = ") + shown;
 }
 
+static std::string writeRealRoot(std::string &json, const polynomial::RealRoot &root,
+                                 const std::string &name, const PrintOptions &options) {
+    const auto &p = root.coefficients;
+    MathStructure value;
+    if (p.size() == 2) {
+        mpq_class q(-p[0], p[1]);
+        q.canonicalize();
+        value.set(rationalNumber(q));
+    } else if (p.size() == 3) {
+        mpq_class center(-p[1], 2 * p[2]), radicand(p[1] * p[1] - 4 * p[0] * p[2], 4 * p[2] * p[2]);
+        center.canonicalize();
+        radicand.canonicalize();
+        MathStructure magnitude(rationalNumber(radicand));
+        magnitude.raise(MathStructure(Number(1, 2)));
+        if (root.index == 1) magnitude.negate();
+        value = std::move(magnitude);
+        if (center != 0) {
+            value = MathStructure(rationalNumber(center));
+            value.add(magnitude);
+        }
+    } else {
+        std::vector<mpq_class> coefficients(p.begin(), p.end());
+        value = polynomialExpression(name, coefficients);
+        value.format(options);
+        json += "[\"f\",\"RootOf\",";
+        write(json, value, options);
+        json += ",[\"n\",\"" + std::to_string(root.index) + "\"]]";
+        return "RootOf(" + value.print(options) + ", " + std::to_string(root.index) + ")";
+    }
+    value.format(options);
+    write(json, value, options);
+    return value.print(options);
+}
+
+static std::string writeRealSet(std::string &json, const RealSetValue &value, bool inequality, PrintOptions options) {
+    options.min_exp = EXP_NONE;
+    options.short_multiplication = true;
+    options.number_fraction_format = FRACTION_FRACTIONAL;
+    json = "[\"real-set\",";
+    quote(json, value.variable);
+    json += value.domain ? ",true" : ",false";
+    json += inequality ? ",true" : ",false";
+    std::string text;
+    const auto &name = value.variable;
+    auto endpoint = [&](int i, bool lower) -> std::string {
+        if (i >= 0) return writeRealRoot(json, value.set.roots[i], name, options);
+        json += lower ? "[\"-\",[\"v\",\"∞\"]]" : "[\"v\",\"∞\"]";
+        return lower ? "−∞" : "∞";
+    };
+    if (value.domain) {
+        text = inequality ? name + " ∈ ℝ" : "ℝ";
+        if (inequality && !value.allReals()) text += ", ";
+        for (size_t i = 0; i < value.set.roots.size(); ++i) {
+            json += ',';
+            auto hole = endpoint(int(i), false);
+            if (inequality) text += (i ? " and " : "") + name + " ≠ " + hole;
+            else text += (i ? ", " : " ∖ {") + hole;
+            if (text.size() > 20000) return {};
+        }
+        if (!inequality && !value.allReals()) text += '}';
+    } else {
+        if (value.allReals()) text = inequality ? name + " ∈ ℝ" : "ℝ";
+        for (const auto &[lower, upper, closedLower, closedUpper] : value.set.intervals) {
+            json += ",[\"bounds\",";
+            json += closedLower ? "true," : "false,";
+            json += closedUpper ? "true," : "false,";
+            auto lo = endpoint(lower, true);
+            json += ',';
+            auto hi = endpoint(upper, false);
+            json += ']';
+            if (value.allReals()) break;
+            if (!text.empty()) text += inequality ? " or " : " ∪ ";
+            if (lower >= 0 && lower == upper) text += inequality ? name + " = " + lo : "{" + lo + "}";
+            else if (!inequality) text += (closedLower ? "[" : "(") + lo + ", " + hi + (closedUpper ? "]" : ")");
+            else if (lower == -1) text += name + (closedUpper ? " ≤ " : " < ") + hi;
+            else if (upper == -1) text += name + (closedLower ? " ≥ " : " > ") + lo;
+            else text += lo + (closedLower ? " ≤ " : " < ") + name + (closedUpper ? " ≤ " : " < ") + hi;
+            if (text.size() > 20000) return {};
+        }
+    }
+    json += ']';
+    return text;
+}
+
+static std::optional<polynomial::Relation> inequalityRelation(const MathStructure &comparison) {
+    using Relation = polynomial::Relation;
+    if (!comparison.isComparison() || comparison.size() != 2) return {};
+    switch (comparison.comparisonType()) {
+        case COMPARISON_LESS: return Relation::less;
+        case COMPARISON_EQUALS_LESS: return Relation::lessEqual;
+        case COMPARISON_GREATER: return Relation::greater;
+        case COMPARISON_EQUALS_GREATER: return Relation::greaterEqual;
+        case COMPARISON_NOT_EQUALS: return Relation::notEqual;
+        default: return {};
+    }
+}
+
 static char *evaluate(Calculator *c, CalculatorSession &session, const char *expression, int form, int max_decimals, int *flags, int *decimal_digits,
                       char **tree, char **message, char **note, QalcValue **value, bool approximate_binding,
                       const QalcValue *previous, EvaluationEvidence *evidence) {
@@ -8147,6 +8338,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool compare = form & 32768;
     const bool simplify = form & 65536;
     const bool rationalize = form & 131072;
+    const bool nonreal_field = form & 262144;
     form &= 15;
 
     eo.approximation = approximate_binding ? APPROXIMATION_TRY_EXACT : APPROXIMATION_EXACT;
@@ -8304,6 +8496,116 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
         *flags = 0;
         return nullptr;
+    }
+    const bool domainCall = !formatOnly && parsed.isFunction() && parsed.function() == c->getActiveFunction("domain");
+    const bool inequalityCall = !formatOnly && isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() &&
+        (inequalityRelation(parsed[0]) || parsed[0].isLogicalAnd() || parsed[0].isLogicalOr());
+    const QalcValue *retainedRealSet = formatOnly && request.formatted->realSet ? request.formatted : nullptr;
+    if (!formatOnly && to.empty() && parsed.isVariable() && parsed.variable()->isKnown()) {
+        for (const auto &[name, bound] : request.bindings)
+            if (bound->realSet && parsed.variable()->referenceName() == name) retainedRealSet = bound;
+    }
+    if (domainCall || inequalityCall || retainedRealSet) {
+        if (evidence) evidence->kind = "solutions";
+        auto retained = retainedRealSet ? retainedRealSet->realSet : nullptr;
+        if (!retained) {
+            const auto unsupported = domainCall ? "Domain needs an exact rational expression in one real variable"
+                : "Use a rational inequality in one real variable";
+            const auto sizeLimit = "Use degree at most 16 and at most 32 domain restrictions, within the exact algebra size limit";
+            auto symbols = eo.parse_options;
+            symbols.units_enabled = false;
+            symbols.preserve_format = true;
+            const auto authored = c->parse(from, symbols);
+            const auto relation = domainCall ? std::optional(polynomial::Relation::domain)
+                : authored.size() ? inequalityRelation(authored[0]) : std::nullopt;
+            const auto name = authored.size() == 2 ? symbolName(authored[1]) : std::string();
+            if (nonreal_field || complex_roots || !to.empty() || request.approximateInput || !relation ||
+                (parsed.size() && hasUnit(parsed[0])) ||
+                !polynomialVariable(name) || (authored[1].isVariable() && authored[1].variable()->isKnown())) {
+                c->endTemporaryStopMessages(false);
+                return fail(unsupported, QALC_STATUS_UNSUPPORTED);
+            }
+            PolynomialSyntax syntax{c, request, eo};
+            auto lhs = syntax.read(domainCall ? authored[0] : authored[0][0]);
+            auto rhs = inequalityCall ? syntax.read(authored[0][1]) : std::nullopt;
+            if (lhs && rhs) *lhs = {'+', {}, {std::move(*lhs), {'-', {}, {std::move(*rhs)}}}};
+            if (lhs && !request.pastedGuards.empty()) {
+                Expression guarded{'r', {}, {std::move(*lhs)}};
+                symbols.variables_enabled = false;
+                for (const auto &condition : request.pastedGuards) {
+                    auto guard = syntax.read(c->parse(condition.expression, symbols));
+                    if (!guard) {
+                        lhs.reset();
+                        break;
+                    }
+                    guarded.children.push_back(std::move(*guard));
+                }
+                if (lhs) *lhs = std::move(guarded);
+            }
+            std::vector<CalculatorMessage> messages;
+            c->endTemporaryStopMessages(false, &messages);
+            if (syntax.tooLarge) return fail(sizeLimit, QALC_STATUS_SIZE_LIMIT);
+            if (!lhs || (inequalityCall && !rhs) || !hasIntegerPowers(*lhs) ||
+                (!syntax.variables.empty() && syntax.variables != std::set<std::string>{name}))
+                return fail(unsupported, QALC_STATUS_UNSUPPORTED);
+            for (const auto &issue : messages)
+                if (issue.type() == MESSAGE_ERROR || issue.type() == MESSAGE_WARNING)
+                    return fail(issue.message());
+            const std::vector<std::string> variables{name};
+            constexpr auto degree = polynomial::realSetDegreeLimit;
+            if (!PolynomialAdmission(variables, 2 * degree, degree).accepts(*lhs))
+                return fail(sizeLimit, QALC_STATUS_SIZE_LIMIT);
+            auto work = previous ? previous->realSetWork : nullptr;
+            if (!work || !(work->expression == *lhs) || work->variable != name || work->relation != *relation) {
+                auto job = FlintJob<polynomial::RealSet>::start(
+                    [operand = *lhs, variables, op = *relation] { return polynomial::realSet(operand, variables, op); },
+                    &session);
+                if (!job) return session.running() ? fail("Busy with an earlier calculation", QALC_STATUS_BUSY) : nullptr;
+                work = std::make_shared<RealSetWork>(RealSetWork{std::move(*lhs), name, *relation, std::move(job)});
+            }
+            auto set = work->job->wait(session, request.deadline);
+            if (!set) {
+                if (value) {
+                    auto checkpoint = std::make_unique<QalcValue>();
+                    checkpoint->realSetWork = std::move(work);
+                    *value = checkpoint.release();
+                }
+                *flags = 8 | 256;
+                return nullptr;
+            }
+            switch (set->status) {
+                case polynomial::RealSet::Status::tooLarge: return fail(sizeLimit, QALC_STATUS_SIZE_LIMIT);
+                case polynomial::RealSet::Status::unproved:
+                    return fail("Couldn't certify the order of the real endpoints", QALC_STATUS_UNSUPPORTED);
+                case polynomial::RealSet::Status::nowhereDefined:
+                    return domainCall ? fail("Empty real domain", QALC_STATUS_OK, "proved-empty")
+                                      : fail("Undefined", QALC_STATUS_UNDEFINED);
+                case polynomial::RealSet::Status::ok: break;
+            }
+            request.conditions = std::move(set->conditions);
+            if (inequalityCall && set->intervals.empty())
+                return fail("No real solutions", QALC_STATUS_OK, "proved-empty");
+            retained = std::make_shared<RealSetValue>(RealSetValue{name, domainCall, std::move(*set)});
+        } else {
+            c->endTemporaryStopMessages(false);
+            request.conditions = retainedRealSet->conditions;
+            for (auto &condition : request.conditions) condition.vanished = false;
+        }
+        std::string json;
+        const auto answer = writeRealSet(json, *retained, evidence && evidence->inequalityView, po);
+        if (!session.running()) return nullptr;
+        if (answer.empty() || answer.size() > 20000) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        if (evidence) evidence->coverage = retained->allReals() ? "proved-all" : "complete";
+        if (tree) *tree = strdup(json.c_str());
+        *flags = 32;
+        if (value && !formatOnly) {
+            auto found = std::make_unique<QalcValue>();
+            found->exact.setUndefined();
+            found->conditions = request.conditions;
+            found->realSet = std::move(retained);
+            *value = found.release();
+        }
+        return strdup(answer.c_str());
     }
     if (affineEquationCall || linearSolveCall || retainedAffine) {
         std::shared_ptr<const AffineSystem> retained;
@@ -10491,6 +10793,8 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_COEFFICIENTS: evidence.coefficients = true; break;
         case QALC_FORM_VERTEX: evidence.preferred = PolynomialForm::vertex; break;
         case QALC_FORM_HORNER: evidence.preferred = PolynomialForm::horner; break;
+        case QALC_FORM_INTERVALS: break;
+        case QALC_FORM_INEQUALITY: evidence.inequalityView = true; break;
         case QALC_FORM_COLLECTED:
             evidence.preferred = PolynomialForm::collected;
             if (options.parameter.kind == QALC_PARAMETER_POLYNOMIAL_VARIABLE &&
@@ -10513,6 +10817,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
     if (options.mode & QALC_MODE_COMPARE) form |= 32768;
     if (options.mode & QALC_MODE_SIMPLIFY) form |= 65536;
     if (options.mode & QALC_MODE_RATIONALIZE) form |= 131072;
+    if (options.mode & QALC_MODE_NONREAL_FIELD) form |= 262144;
     return form;
 }
 

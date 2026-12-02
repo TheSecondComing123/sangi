@@ -1,12 +1,16 @@
 #include "Polynomial.hpp"
 #include <gmpxx.h>
+#include <flint/acb_poly.h>
 #include <flint/fmpq.h>
 #include <flint/fmpq_poly.h>
 #include <flint/fmpz_mpoly_factor.h>
 #include <flint/fmpz_mpoly_q.h>
 #include <flint/fmpz_poly.h>
+#include <flint/fmpz_poly_factor.h>
 #include <algorithm>
 #include <array>
+#include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -16,6 +20,7 @@ namespace {
 constexpr slong degreeLimit = 128;
 constexpr slong termLimit = 256;
 struct UnsupportedExponent {};
+struct UnprovedRoots {};
 
 struct Context {
     fmpz_mpoly_ctx_t value;
@@ -56,6 +61,118 @@ struct Univariate {
     ~Univariate() { fmpq_poly_clear(value); }
 };
 
+struct IntegerPolynomial {
+    fmpz_poly_t value;
+    IntegerPolynomial() { fmpz_poly_init(value); }
+    IntegerPolynomial(const IntegerPolynomial &) = delete;
+    ~IntegerPolynomial() { fmpz_poly_clear(value); }
+};
+
+struct RootUse {
+    unsigned numeratorMultiplicity = 0, denominatorMultiplicity = 0;
+    bool excluded = false;
+    bool hasRealRoots = true;
+};
+
+struct RealFactor {
+    std::vector<mpz_class> coefficients;
+    RootUse use;
+};
+
+struct IsolatedRoot {
+    arb_t enclosure;
+    std::optional<mpq_class> rational;
+    size_t factor;
+    unsigned index = 0;
+
+    explicit IsolatedRoot(size_t factor) : factor(factor) { arb_init(enclosure); }
+    IsolatedRoot(IsolatedRoot &&other)
+        : rational(std::move(other.rational)), factor(other.factor), index(other.index) {
+        arb_init(enclosure);
+        arb_swap(enclosure, other.enclosure);
+    }
+    IsolatedRoot &operator=(IsolatedRoot &&other) {
+        arb_swap(enclosure, other.enclosure);
+        rational = std::move(other.rational);
+        factor = other.factor;
+        index = other.index;
+        return *this;
+    }
+    ~IsolatedRoot() { arb_clear(enclosure); }
+};
+
+static bool midpointLess(const IsolatedRoot &left, const IsolatedRoot &right) {
+    return arf_cmp(arb_midref(left.enclosure), arb_midref(right.enclosure)) < 0;
+}
+
+static bool isolateFactor(std::vector<IsolatedRoot> &roots, const RealFactor &factor, size_t id, slong precision) {
+    const auto degree = static_cast<slong>(factor.coefficients.size() - 1);
+    if (degree == 1) {
+        auto &root = roots.emplace_back(id);
+        mpq_class q(-factor.coefficients[0], factor.coefficients[1]);
+        q.canonicalize();
+        root.rational = q;
+        root.index = 1;
+        fmpq_t value;
+        fmpq_init(value);
+        fmpq_set_mpq(value, q.get_mpq_t());
+        arb_set_fmpq(root.enclosure, value, precision);
+        fmpq_clear(value);
+        return true;
+    }
+    acb_poly_t p;
+    acb_poly_init(p);
+    acb_t coefficient;
+    acb_init(coefficient);
+    for (slong i = 0; i <= degree; ++i) {
+        arf_set_mpz(arb_midref(acb_realref(coefficient)), factor.coefficients[i].get_mpz_t());
+        acb_poly_set_coeff_acb(p, i, coefficient);
+    }
+    acb_clear(coefficient);
+    auto *bounds = _acb_vec_init(degree);
+    const bool proved = acb_poly_find_roots(bounds, p, nullptr, precision, precision) == degree
+        && acb_poly_validate_real_roots(bounds, p, precision);
+    if (proved) {
+        const auto begin = roots.size();
+        for (slong i = 0; i < degree; ++i) {
+            if (!arb_contains_zero(acb_imagref(bounds + i))) continue;
+            arb_set(roots.emplace_back(id).enclosure, acb_realref(bounds + i));
+        }
+        std::sort(roots.begin() + begin, roots.end(), midpointLess);
+        for (size_t i = begin; i < roots.size(); ++i) roots[i].index = i - begin + 1;
+    }
+    _acb_vec_clear(bounds, degree);
+    acb_poly_clear(p);
+    return proved;
+}
+
+static std::vector<IsolatedRoot> orderedRoots(const std::vector<RealFactor> &factors) {
+    for (slong precision = 64; precision <= 1024; precision *= 2) {
+        std::vector<IsolatedRoot> roots;
+        bool proved = true;
+        for (size_t i = 0; i < factors.size() && proved; ++i)
+            proved = isolateFactor(roots, factors[i], i, precision);
+        if (!proved) continue;
+        // Sort by a common exact key first. Only publish after proving each neighboring pair.
+        std::sort(roots.begin(), roots.end(), midpointLess);
+        for (size_t first = 0; first < roots.size();) {
+            size_t end = first;
+            while (end < roots.size() && roots[end].rational) ++end;
+            if (end == first) { ++first; continue; }
+            std::sort(roots.begin() + first, roots.begin() + end, [](const auto &left, const auto &right) {
+                return *left.rational < *right.rational;
+            });
+            first = end;
+        }
+        const auto overlap = std::adjacent_find(roots.begin(), roots.end(), [](const auto &left, const auto &right) {
+            return left.rational && right.rational ? *left.rational >= *right.rational
+                                                  : !arb_lt(left.enclosure, right.enclosure);
+        });
+        if (overlap == roots.end()) return roots;
+    }
+    throw UnprovedRoots{};
+}
+
 static void tooLarge() { throw std::runtime_error("Polynomial exceeds the exact algebra size limit"); }
 static std::string takeString(char *text) {
     std::string value(text);
@@ -80,6 +197,7 @@ class Algebra {
     Context context;
     std::vector<const char *> names;
     std::vector<std::string> guards;
+    const slong maxDegree;
     bool hadVariableDenominator = false;
 
     slong degree(const fmpz_mpoly_struct *p) const {
@@ -126,19 +244,32 @@ class Algebra {
     }
 
     void bound(const fmpz_mpoly_struct *p) const {
-        if (degree(p) > degreeLimit || p->length > termLimit || std::abs(fmpz_mpoly_max_bits(p)) > 4096) tooLarge();
+        if (degree(p) > maxDegree || p->length > termLimit || std::abs(fmpz_mpoly_max_bits(p)) > 4096) tooLarge();
     }
     void boundProduct(const fmpz_mpoly_struct *a, const fmpz_mpoly_struct *b) const {
-        if (degree(a) + degree(b) > degreeLimit || a->length * b->length > 8192) tooLarge();
+        // A sum or product of bounded rationals may need a larger temporary
+        // product before canonicalization cancels common factors.
+        const auto productDegree = maxDegree == realSetDegreeLimit ? 2 * maxDegree : maxDegree;
+        if (degree(a) + degree(b) > productDegree || a->length * b->length > 8192) tooLarge();
     }
     void addGuard(const std::string &guard) {
         if (std::find(guards.begin(), guards.end(), guard) == guards.end()) guards.push_back(guard);
-        if (guards.size() > 32) tooLarge();
+        if (guards.size() > realSetGuardLimit) tooLarge();
     }
     void requireNonzero(const Rational &r) {
         if (zero(r)) throw std::runtime_error("Division by zero");
         if (!constant(r.num())) {
             hadVariableDenominator = true;
+            // The sign chart factors each distinct polynomial itself, even if it
+            // disappeared from the reduced quotient.
+            if (maxDegree == realSetDegreeLimit) {
+                Rational primitive(context);
+                fmpz_mpoly_primitive_part(primitive.num(), r.num(), context.value);
+                if (fmpz_sgn(fmpz_mpoly_leadcoeff(primitive.num())) < 0)
+                    fmpz_mpoly_neg(primitive.num(), primitive.num(), context.value);
+                addGuard(print(primitive.num()));
+                return;
+            }
             Factors factors(r.num(), context);
             if (factors.complete) {
                 std::vector<std::string> divisors;
@@ -186,14 +317,14 @@ class Algebra {
                 const bool fits = fmpz_fits_si(integer);
                 const auto power = fits ? fmpz_get_si(integer) : 0;
                 fmpz_clear(integer);
-                if (!fits || power < -degreeLimit || power > degreeLimit) tooLarge();
+                if (!fits || power < -maxDegree || power > maxDegree) tooLarge();
                 if (power < 0) requireNonzero(base);
                 if (power == 0) {
                     if (zero(base)) throw std::runtime_error("Undefined");
                     if (guardZeroPowers) requireNonzero(base);
                 }
                 const auto count = static_cast<ulong>(std::abs(power));
-                if (degree(base.num()) * count > degreeLimit || degree(base.den()) * count > degreeLimit ||
+                if (degree(base.num()) * count > maxDegree || degree(base.den()) * count > maxDegree ||
                     std::abs(fmpz_mpoly_max_bits(base.num())) * count > 4096 ||
                     std::abs(fmpz_mpoly_max_bits(base.den())) * count > 4096) tooLarge();
                 if (variables.size() > 1 && count > 1 &&
@@ -527,7 +658,7 @@ class Algebra {
         result.value = print(remaining);
     }
 
-    void domain(const fmpz_mpoly_struct *denominator, Result &result) {
+    void domain(const fmpz_mpoly_struct *denominator, Result &result, bool embodied = false) {
         Rational guard(context), quotient(context);
         for (const auto &expression : guards) {
             Condition condition{expression, expression + " ≠ 0"};
@@ -548,8 +679,8 @@ class Algebra {
                 fmpq_clear(slope);
                 fmpq_clear(intercept);
             }
-            condition.vanished = !denominator || !parsed ||
-                !fmpz_mpoly_divides(quotient.num(), denominator, guard.num(), context.value);
+            condition.vanished = !embodied && (!denominator || !parsed ||
+                !fmpz_mpoly_divides(quotient.num(), denominator, guard.num(), context.value));
             if (condition.vanished) {
                 if (!result.note.empty()) result.note += ", ";
                 result.note += condition.text;
@@ -598,10 +729,97 @@ class Algebra {
         return result;
     }
 
+    void markRoots(std::map<std::vector<mpz_class>, RootUse> &factors, const fmpz_mpoly_struct *p,
+                   bool numerator, bool denominator) {
+        if (constant(p)) return;
+        IntegerPolynomial univariate;
+        if (!fmpz_mpoly_get_fmpz_poly(univariate.value, p, 0, context.value)) throw UnprovedRoots{};
+        fmpz_poly_factor_t split;
+        fmpz_poly_factor_init(split);
+        fmpz_poly_factor(split, univariate.value);
+        for (slong i = 0; i < split->num; ++i) {
+            const auto *factor = split->p + i;
+            std::vector<mpz_class> coefficients(fmpz_poly_length(factor));
+            for (size_t j = 0; j < coefficients.size(); ++j)
+                fmpz_get_mpz(coefficients[j].get_mpz_t(), fmpz_poly_get_coeff_ptr(factor, j));
+            auto [entry, inserted] = factors.try_emplace(std::move(coefficients));
+            auto &use = entry->second;
+            if (inserted && !fmpz_poly_has_real_root(factor)) use.hasRealRoots = false;
+            if (numerator) use.numeratorMultiplicity = split->exp[i];
+            else if (denominator) use.denominatorMultiplicity = split->exp[i];
+            use.excluded |= !numerator;
+        }
+        fmpz_poly_factor_clear(split);
+    }
+
 public:
-    explicit Algebra(const std::vector<std::string> &variables) : variables(variables), context(variables.size()) {
+    explicit Algebra(const std::vector<std::string> &variables, slong maxDegree = degreeLimit)
+        : variables(variables), context(variables.size()), maxDegree(maxDegree) {
         for (const auto &name : variables) names.push_back(name.c_str());
         if (names.empty()) names.push_back("x");
+    }
+
+    RealSet signChart(const Expression &expression, Relation relation) {
+        guardZeroPowers = true;
+        const auto value = read(expression);
+        std::map<std::vector<mpz_class>, RootUse> uses;
+        for (const auto &source : guards) {
+            Rational guard(context);
+            if (fmpz_mpoly_set_str_pretty(guard.num(), source.c_str(), names.data(), context.value) != 0)
+                throw UnprovedRoots{};
+            markRoots(uses, guard.num(), false, false);
+        }
+        if (relation != Relation::domain) {
+            markRoots(uses, value.num(), true, false);
+            markRoots(uses, value.den(), false, true);
+        }
+        std::vector<RealFactor> factors;
+        while (!uses.empty()) {
+            auto entry = uses.extract(uses.begin());
+            if (entry.mapped().hasRealRoots)
+                factors.push_back({std::move(entry.key()), entry.mapped()});
+        }
+        const auto ordered = orderedRoots(factors);
+        RealSet result;
+        Result domainInfo;
+        domain(nullptr, domainInfo, true);
+        result.conditions = std::move(domainInfo.conditions);
+        for (const auto &root : ordered)
+            result.roots.push_back({factors[root.factor].coefficients, root.index});
+        if (relation == Relation::domain) return result;
+
+        const auto matches = [relation](int sign) {
+            switch (relation) {
+                case Relation::less: return sign < 0;
+                case Relation::lessEqual: return sign <= 0;
+                case Relation::greater: return sign > 0;
+                case Relation::greaterEqual: return sign >= 0;
+                case Relation::notEqual: return sign != 0;
+                case Relation::domain: return true;
+            }
+            return false;
+        };
+        // Each real root or pole of odd multiplicity changes the sign. Start
+        // at positive infinity with the signs of the two leading coefficients.
+        int sign = zero(value) ? 0 : fmpz_sgn(fmpz_mpoly_leadcoeff(value.num()))
+            * fmpz_sgn(fmpz_mpoly_leadcoeff(value.den()));
+        std::vector<bool> included(2 * ordered.size() + 1);
+        included.back() = matches(sign);
+        for (size_t i = ordered.size(); i-- > 0;) {
+            const auto &use = factors[ordered[i].factor].use;
+            included[2 * i + 1] = !use.excluded && matches(use.numeratorMultiplicity ? 0 : sign);
+            if ((use.numeratorMultiplicity + use.denominatorMultiplicity) % 2) sign = -sign;
+            included[2 * i] = matches(sign);
+        }
+        for (size_t cell = 0; cell < included.size(); ++cell) {
+            if (!included[cell]) continue;
+            const auto first = cell;
+            while (cell + 1 < included.size() && included[cell + 1]) ++cell;
+            result.intervals.push_back({first == 0 ? -1 : int((first - 1) / 2),
+                                        cell + 1 == included.size() ? -1 : int(cell / 2),
+                                        first % 2 != 0, cell % 2 != 0});
+        }
+        return result;
     }
 
     Result run(const std::vector<Expression> &arguments, Form form, Form preferred, const std::string &variable) {
@@ -717,6 +935,20 @@ Result evaluate(const std::vector<Expression> &arguments, const std::vector<std:
         Result result;
         result.error = error.what();
         return result;
+    }
+}
+
+RealSet realSet(const Expression &expression, const std::vector<std::string> &variables, Relation relation) {
+    using Status = RealSet::Status;
+    try {
+        return Algebra(variables, realSetDegreeLimit).signChart(expression, relation);
+    } catch (const UnprovedRoots &) {
+        return {Status::unproved};
+    } catch (const UnsupportedExponent &) {
+        return {Status::unproved};
+    } catch (const std::runtime_error &error) {
+        const std::string message(error.what());
+        return {message == "Division by zero" || message == "Undefined" ? Status::nowhereDefined : Status::tooLarge};
     }
 }
 

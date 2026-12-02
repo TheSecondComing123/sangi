@@ -255,6 +255,14 @@ struct Reading: Equatable {
         }
     }
 
+    private static func ungroup(_ text: Substring) -> Substring {
+        var body = trimmed(text)
+        while body.first == "(", closing(body) == body.indices.last {
+            body = trimmed(body.dropFirst().dropLast())
+        }
+        return body
+    }
+
     static func isCall(_ input: String, after index: String.Index) -> Bool {
         input[index...].first { !$0.isWhitespace } == "("
     }
@@ -293,6 +301,7 @@ struct Reading: Equatable {
     var scopes: [ScopeRegion] = []
     var complex = false
     var factorField = false
+    var nonRealField = false
     var plotLabels: [String] = []
     var authoredAngles: [Range<String.Index>: String] = [:]
     var implicitDegrees = false
@@ -1131,6 +1140,7 @@ struct Reading: Equatable {
         if let suffix = s.firstMatch(of: Words.equationField) {
             complex = ["ℂ", "c", "complex"].contains(suffix.1.lowercased())
             factorField = complex || ["ℝ", "r", "reals"].contains(suffix.1.lowercased())
+            nonRealField = !factorField || complex
             s.removeSubrange(suffix.range)
         }
         if let subject = Words.subjectPrefix(in: s[...]) {
@@ -1323,10 +1333,7 @@ struct Reading: Equatable {
                 diagnostic = .issue("Use nsolve(equation, variable, lower, upper) over the reals", in: typed)
                 return
             }
-            var operand = args[0]
-            while operand.first == "(", Self.closing(operand) == operand.indices.last {
-                operand = Self.trimmed(operand.dropFirst().dropLast())
-            }
+            let operand = Self.ungroup(args[0])
             let relations = Relations(String(operand))
             guard !relations.compares, relations.equalities.count <= 1 else {
                 diagnostic = .issue("nsolve needs an equation or an expression", in: typed)
@@ -1375,8 +1382,11 @@ struct Reading: Equatable {
                 } ?? "x"
             intent = .solve(target: target, domain: domain)
             if arguments.count <= 2, let equation = arguments.first {
-                let relationships = Relations(String(equation))
-                let body = relationships.equalities.isEmpty && !relationships.compares ? "(\(equation))=0" : String(equation)
+                let ungrouped = Self.ungroup(equation)
+                let relationships = Relations(String(ungrouped))
+                let body = if relationships.compares { String(ungrouped) }
+                    else if relationships.equalities.isEmpty { "(\(equation))=0" }
+                    else { String(equation) }
                 s = "solve(\(body), \(arguments.dropFirst().first.map(String.init) ?? target))"
             }
         } else if rootCommand {
@@ -1401,9 +1411,12 @@ struct Reading: Equatable {
                     s = "solve(\(left)\(s[equation.lowerBound...]), \(name))"
                 } else { intent = .compare }
             } else if explicitSolve || suffix != nil {
-                let target = suffix?.name ?? "x"
+                let ungrouped = String(Self.ungroup(s[...]))
+                let compares = Relations(ungrouped).compares
+                let target = suffix?.name ?? (compares ? Self.solveCandidate(in: ungrouped, variables: variables, contextual: true,
+                    isFunction: isFunction, valueKind: valueKind) : nil) ?? "x"
                 intent = .solve(target: target, domain: domain)
-                s = relations.compares ? "solve(\(s), \(target))" : "solve((\(s))=0, \(target))"
+                s = compares ? "solve(\(ungrouped), \(target))" : "solve((\(s))=0, \(target))"
             } else if relations.compares { intent = .compare }
         }
         if let issue = InputDiagnostic.emptySlot(in: s) {
@@ -1928,6 +1941,7 @@ struct Reading: Equatable {
                                      simplify: Bool = false) -> [ScopeRegion] {
         let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
             "solve": (1, .solveTarget), "nsolve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
+            "domain": (1, .solveTarget),
             "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
             "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
@@ -1940,7 +1954,7 @@ struct Reading: Equatable {
         if simplify && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|domain|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return scopes }
         struct Frame {
             let call: String
@@ -2141,13 +2155,6 @@ struct Reading: Equatable {
         let lower = source.lowercased()
         guard lower.contains("cov") || lower.contains("quantile") else { return [] }
         let calls = #/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(cov|covar|pcov|quantile)\s*\(/#.ignoresCase()
-        func ungroup(_ text: Substring) -> Substring {
-            var body = text
-            while body.first == "(", let end = closing(body), end == body.indices.last {
-                body = trimmed(body.dropFirst().dropLast())
-            }
-            return body
-        }
         var openings = Set<String.Index>()
         for match in source.matches(of: calls) {
             guard let name = match.1 else { continue }

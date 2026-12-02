@@ -23,6 +23,90 @@ struct PlotSeries: Codable, Equatable, Sendable {
     }
 }
 
+struct RealSetNotation: Codable, Equatable, Sendable {
+    struct Interval: Codable, Equatable, Sendable {
+        let lower, upper: MathNode?
+        let closedLower, closedUpper: Bool
+
+        var point: MathNode? { lower == upper ? lower : nil }
+    }
+
+    enum Contents: Codable, Equatable, Sendable {
+        case intervals([Interval])
+        case excluding([MathNode])
+    }
+
+    enum Element {
+        case math(MathNode)
+        case mark(String)
+    }
+
+    let variable: String
+    let inequality: Bool
+    let contents: Contents
+
+    var elements: [Element] {
+        let name = Element.math(.variable(variable))
+        let allReals: [Element] = inequality ? [name, .mark("∈"), .mark("ℝ")] : [.mark("ℝ")]
+        switch contents {
+        case .excluding(let holes):
+            if holes.isEmpty { return allReals }
+            if inequality {
+                return allReals + [.mark(",")] + holes.enumerated().flatMap { index, hole in
+                    (index == 0 ? [] : [.mark("and")]) + [name, .mark("≠"), .math(hole)]
+                }
+            }
+            return [.mark("ℝ"), .mark("∖"), .mark("{")]
+                + holes.enumerated().flatMap { index, hole in (index == 0 ? [] : [.mark(",")]) + [.math(hole)] }
+                + [.mark("}")]
+        case .intervals(let intervals):
+            return intervals.enumerated().flatMap { index, interval -> [Element] in
+                let separator: [Element] = index == 0 ? [] : [.mark(inequality ? "or" : "∪")]
+                if let point = interval.point {
+                    return separator + (inequality ? [name, .mark("="), .math(point)] : [.mark("{"), .math(point), .mark("}")])
+                }
+                let low = interval.lower.map(Element.math)
+                let high = interval.upper.map(Element.math)
+                if low == nil && high == nil { return allReals }
+                let left = Element.mark(interval.closedLower ? "≤" : "<")
+                let right = Element.mark(interval.closedUpper ? "≤" : "<")
+                if !inequality {
+                    return separator + [.mark(interval.closedLower ? "[" : "("), low ?? .math(.negate(.variable("∞"))),
+                                        .mark(","), high ?? .math(.variable("∞")), .mark(interval.closedUpper ? "]" : ")")]
+                }
+                if let low, let high { return separator + [low, left, name, right, high] }
+                if let high { return separator + [name, right, high] }
+                if let low { return separator + [name, .mark(interval.closedLower ? "≥" : ">"), low] }
+                return allReals
+            }
+        }
+    }
+
+    @MainActor var spoken: String {
+        switch contents {
+        case .excluding(let holes):
+            let exclusions = holes.map(\.spoken).joined(separator: ", ")
+            return holes.isEmpty ? "All real numbers" : "All real numbers except " + exclusions
+        case .intervals(let intervals):
+            let parts = intervals.map { interval -> String in
+                if let point = interval.point { return "equals " + point.spoken }
+                if let lower = interval.lower, let upper = interval.upper {
+                    return "is between " + lower.spoken + (interval.closedLower ? ", inclusive, and " : ", exclusive, and ")
+                        + upper.spoken + (interval.closedUpper ? ", inclusive" : ", exclusive")
+                }
+                if let upper = interval.upper {
+                    return "is less than " + (interval.closedUpper ? "or equal to " : "") + upper.spoken
+                }
+                if let lower = interval.lower {
+                    return "is greater than " + (interval.closedLower ? "or equal to " : "") + lower.spoken
+                }
+                return "can be any real number"
+            }
+            return variable + " " + parts.joined(separator: ", or ")
+        }
+    }
+}
+
 /// An answer's display structure, decoded from the engine's JSON.
 indirect enum MathNode: Codable, Equatable, Sendable {
     case number(String)
@@ -60,6 +144,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case basis(MathNode, ambientDimension: Int)
     case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
+    case realSet(RealSetNotation)
     case solutions(String, approximate: Bool, [MathNode], compact: MathNode? = nil)
     case plusMinus(MathNode?, MathNode)
     case solutionSet(String, complex: Bool, excluding: [MathNode], restricted: Bool)
@@ -130,6 +215,26 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("interval", 2) where rest.count == 5:
             self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
                              closedUpper: rest[4] as? Bool == true)
+        case ("real-set", _) where rest.count >= 3:
+            guard let variable = rest[0] as? String, let domain = rest[1] as? Bool,
+                  let inequality = rest[2] as? Bool else { return nil }
+            let contents: RealSetNotation.Contents
+            if domain {
+                guard children.count == rest.count - 3 else { return nil }
+                contents = .excluding(children)
+            } else {
+                let intervals = rest.dropFirst(3).compactMap { item -> RealSetNotation.Interval? in
+                    guard let bounds = item as? [Any], bounds.count == 5, bounds[0] as? String == "bounds",
+                          let closedLower = bounds[1] as? Bool, let closedUpper = bounds[2] as? Bool,
+                          let lower = MathNode(bounds[3]), let upper = MathNode(bounds[4]) else { return nil }
+                    return .init(lower: lower == .negate(.variable("∞")) ? nil : lower,
+                                 upper: upper == .variable("∞") ? nil : upper,
+                                 closedLower: closedLower, closedUpper: closedUpper)
+                }
+                guard !intervals.isEmpty, intervals.count == rest.count - 3 else { return nil }
+                contents = .intervals(intervals)
+            }
+            self = .realSet(.init(variable: variable, inequality: inequality, contents: contents))
         case ("solutions", _):
             let compact = rest.last.flatMap { entry -> MathNode? in
                 guard let marker = entry as? [Any], marker.count == 2, marker.first as? String == "compact" else { return nil }

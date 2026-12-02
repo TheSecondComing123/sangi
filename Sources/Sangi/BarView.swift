@@ -203,6 +203,7 @@ struct BarView: View {
         if case .affineSolution(let names, _, _, _, _) = shown.tree { return !names.isEmpty }
         if case .solutionSet = shown.tree { return true }
         if case .interval = shown.tree { return true }
+        if case .realSet = shown.tree { return true }
         if shown.form == .congruence || shown.form == .bezout { return true }
         return false
     }

@@ -75,6 +75,10 @@ struct Answer: Sendable {
     var isAffineSystem: Bool { native?.affineSystem == true }
     var isCharacteristicPolynomial: Bool { native?.characteristicPolynomial == true }
     var isBracketedSolve: Bool { native?.bracketedSolve == true }
+    var isRealSet: Bool {
+        if case .realSet = tree { return true }
+        return false
+    }
     var bracketScope: BracketScope? {
         guard isBracketedSolve, let lower = native?.searchLower, let upper = native?.searchUpper else { return nil }
         return BracketScope(lower: lower, upper: upper, certified: native?.coverage == .bracketed,
@@ -357,7 +361,7 @@ final class Engine: Sendable {
         if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
             return await format(FormRequest(.factored), value: value, math: math)
         }
-        if (answer.isAffineSystem || answer.isCharacteristicPolynomial),
+        if (answer.isAffineSystem || answer.isCharacteristicPolynomial || answer.isRealSet),
            answer.authoredForm == .latex, let latex = answer.tree?.latex {
             var shown = answer
             shown.text = latex
@@ -366,7 +370,8 @@ final class Engine: Sendable {
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap {
                 $0.isNumberView || $0.id.isComplexView || $0 == .augmentedRREF && answer.isAffineSystem ||
-                    $0 == .coefficients && answer.isCharacteristicPolynomial ? FormRequest($0.id) : nil
+                    $0 == .coefficients && answer.isCharacteristicPolynomial ||
+                    $0 == .inequality && answer.isRealSet ? FormRequest($0.id) : nil
             }
         guard !answer.isError, !answer.stopped, let value = answer.value,
               let request = explicit ?? Resolver.defaultSelection(for: answer).formatRequest else { return answer }
@@ -604,6 +609,7 @@ final class Engine: Sendable {
                         | (reading.intent == .compare ? 32768 : 0)
                         | (reading.rewrite == .simplify ? 65536 : 0)
                         | (reading.rewrite == .rationalize ? 131072 : 0)
+                        | (reading.nonRealField ? 262144 : 0)
                     if let resuming { qalc_request_resume(request.handle, resuming.handle) }
                     if let formatting, formatRequest == nil { qalc_request_format(request.handle, formatting.handle) }
                     if let start = reading.percentStart {
@@ -905,6 +911,7 @@ final class Engine: Sendable {
         if reading.complex { options.mode |= QALC_MODE_COMPLEX_ROOTS.rawValue }
         if !reading.plotLabels.isEmpty { options.mode |= QALC_MODE_PLOT.rawValue }
         if reading.factorField { options.mode |= QALC_MODE_FACTOR_FIELD.rawValue }
+        if reading.nonRealField { options.mode |= QALC_MODE_NONREAL_FIELD.rawValue }
         if reading.validateXOR { options.mode |= QALC_MODE_VALIDATE_XOR.rawValue }
         if reading.intent == .compare { options.mode |= QALC_MODE_COMPARE.rawValue }
         return options

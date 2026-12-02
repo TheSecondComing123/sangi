@@ -136,7 +136,7 @@ struct MathView: View {
             if !inputLayout, name == "ln", args.count == 1, case .variable = args[0] {
                 return AnyView(row([AnyView(functionHead(name, s).padding(.trailing, s * Theme.binarySpace)), render(args[0], s)]))
             }
-            var views = [functionHead(name, s), glyph("(", s)]
+            var views = [name == "RootOf" ? glyph(name, s) : functionHead(name, s), glyph("(", s)]
             for (i, arg) in args.enumerated() {
                 if i > 0 { views.append(AnyView(glyph(",", s).padding(.trailing, s * Theme.punctuationSpace))) }
                 views.append(render(arg, s))
@@ -184,6 +184,21 @@ struct MathView: View {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
+        case .realSet(let set):
+            return AnyView(row(set.elements.map { element in
+                switch element {
+                case .math(let node): return render(node, s)
+                case .mark(let mark):
+                    return switch mark {
+                    case ",": comma(s)
+                    case "=": relation(mark, s)
+                    case "and", "or":
+                        AnyView(render(.filler(mark), s).padding(.horizontal, s * Theme.binarySpace))
+                    case "∈", "∖", "∪", "≠", "<", "≤", ">", "≥": binary(mark, s)
+                    default: glyph(mark, s)
+                    }
+                }
+            }))
         case .solutions(let name, let approximate, let roots, let compact):
             var views = [AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)),
                          relation(approximate ? "≈" : "=", s)]

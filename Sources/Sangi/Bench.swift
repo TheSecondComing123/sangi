@@ -163,7 +163,8 @@ enum Bench {
         let engine = Engine()
         var scores: [Sample] = []
         for (name, source) in [("integer", "360"), ("combined", trigger),
-                               ("long-division", "(x^4+5x^3+6x^2)/(x^2-1)"), ("matrix", matrix)] {
+                               ("long-division", "(x^4+5x^3+6x^2)/(x^2-1)"), ("matrix", matrix),
+                               ("intervals", "solve((x-1)/(x+2)<=0,x)")] {
             let answer = await engine.evaluate(source, captureValue: true, canonical: true)
             guard !answer.text.isEmpty && !answer.isError else {
                 throw Failure(description: "metadata input failed: \(source)")
@@ -216,6 +217,11 @@ enum Bench {
             ("poly-horner", "(x+1)^128 as horner form"),
             ("poly-coefficients", "coefficients((x+1)^128,x)"),
             ("poly-interpolation", "interpolate([\(points)],x)"),
+            ("inequality-wide-degree-16", "solve(x^16+(2^4094+25)*x+1>0,x)"),
+            ("domain-32-guards", "domain(" + (1...32).map { "(1/(x-\($0)))^0" }.joined(separator: "+") + ",x)"),
+            ("domain-clustered-nonreal-roots", "domain(" + (1...25).map {
+                "((x-1)^16+\($0)/2^1000)^0"
+            }.joined(separator: "*") + ",x)"),
             ("poly-terms", "expand(\(powers("x"))*\(powers("y")))"),
             ("poly-coefficient", "expand(\(String(repeating: "9", count: 1233))*x^2+1)"),
             ("poly-variables", "expand((w+x+y+z)^6)"),

@@ -1,0 +1,307 @@
+[
+  {
+    "id": "inequality-quadratic",
+    "source": "solve(x^2 >= 4, x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "intervals",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "(−∞, −2] ∪ [2, ∞)",
+      "copy": "(-inf, -2] union [2, inf)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "inequality-pole",
+    "source": "solve((x-1)/(x+2)<=0,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "intervals",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "(−2, 1]",
+      "copy": "(-2, 1]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          },
+          "text": "x ≠ −2",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "inequality-cancel",
+    "source": "solve((x^2-1)/(x-1)>=2,x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "intervals",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "(1, ∞)",
+      "copy": "(1, inf)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          },
+          "text": "x ≠ 1",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "domain-cancel",
+    "source": "domain((x^2-1)/(x-1),x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "intervals",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "ℝ ∖ {1}",
+      "copy": "R \\ {1}",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          },
+          "text": "x ≠ 1",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "domain-two-holes",
+    "source": "domain(((x^2-1)/(x-1))/(x+1),x)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "intervals",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "ℝ ∖ {−1, 1}",
+      "copy": "R \\ {-1, 1}",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "1"
+          },
+          "text": "x ≠ 1",
+          "vanished": false
+        },
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-1"
+          },
+          "text": "x ≠ −1",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    }
+  },
+  {
+    "id": "inequality-unproved",
+    "source": "solve(sin(x)>0,x)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "conditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "unsupported"
+      }
+    }
+  },
+  {
+    "id": "inequality-view",
+    "source": "solve((x-1)/(x+2)<=0,x)",
+    "request": {
+      "form": "inequality"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "inequality",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "−2 < x ≤ 1",
+      "copy": "-2 < x <= 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          },
+          "text": "x ≠ −2",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "requestedForm": "inequality"
+    }
+  },
+  {
+    "id": "interval-latex",
+    "source": "solve((x-1)/(x+2)<=0,x)",
+    "request": {
+      "form": "latex"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "latex",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "intervals",
+        "inequality",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "\\left(-2, 1\\right]",
+      "copy": "\\left(-2, 1\\right]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "-2"
+          },
+          "text": "x ≠ −2",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "requestedForm": "latex"
+    }
+  }
+]

@@ -146,6 +146,7 @@ struct LibraryEntry: Sendable {
         .init("isqrt n", "floor of the square root", "isqrt(27)"),
         .init("issquare n", "test for a perfect square", "issquare(36)"),
         .init("interpolate points x", "polynomial through points", "interpolate([0,1;1,2;2,5], x)", note: "defaults to x"),
+        .init("domain f x", "real domain of a rational expression", "domain((x^2-1)/(x-1),x)", previewForm: .intervals),
         .init("rem a b", "remainder after truncating division", "rem(-17, 5)"),
     ]
 

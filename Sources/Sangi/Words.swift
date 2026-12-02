@@ -173,6 +173,8 @@ enum Words {
         .init(.basis, "basis vectors as rows", aliases: ["basis vectors"], kinds: [.matrix]),
         .init(.residues, "least nonnegative residues", kinds: [.matrix]),
         .init(.solutions, "solutions of an equation system", kinds: [.solutions], tier: .v12),
+        .init(.intervals, "real sets in interval or set notation", kinds: [.solutions], tier: .v12),
+        .init(.inequality, "real sets written with comparison signs", kinds: [.solutions], tier: .v12),
         .init(.augmentedRREF, "reduced coefficients and right-hand side", label: "Augmented RREF",
               aliases: ["augmented-rref"], kinds: [.solutions], tier: .v12),
         .init(.congruence, "residue and modulus", kinds: [.congruence]),
@@ -254,7 +256,7 @@ enum Words {
         guard phrase.prefix(41).utf8.count <= 40 else { return false }
         let text = phrase.prefixMatch(of: article).map { phrase[$0.range.upperBound...] } ?? phrase
         let prefix = spelling(text)
-        return !prefix.isEmpty && bySpelling.keys.contains { $0 != prefix && $0.hasPrefix(prefix) }
+        return !prefix.isEmpty && prefix != "in" && bySpelling.keys.contains { $0 != prefix && $0.hasPrefix(prefix) }
     }
 
     static func correction(for phrase: Substring) -> String? {
