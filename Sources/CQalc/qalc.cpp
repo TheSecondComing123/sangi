@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -222,6 +223,7 @@ struct QalcValue {
     bool solutionSet = false, complexSet = false;
     const char *solutionCoverage = nullptr;
     double integralError = -1;
+    bool exactErf = false;
     MatrixForm matrixForm = MatrixForm::none;
     size_t basisDimension = 0;
     bool spectrumEstimate = false;
@@ -1949,7 +1951,7 @@ static bool normalizeCalls(Calculator *, MathStructure &, const EvaluationOption
 static bool exactFibonacci(MathStructure &, MathFunction *, const EvaluationOptions &, bool &);
 static MathStructure integralEndpoint(const MathStructure &, const EvaluationOptions &);
 static RuntimeFailure integralDomain(const MathStructure &, const MathStructure &, const MathStructure &,
-                                     const MathStructure &, const EvaluationOptions &);
+                                     const MathStructure &, const EvaluationOptions &, unsigned *endpointSingularities = nullptr);
 static std::optional<MathStructure> inferredIntegralVariable(const MathStructure &);
 static int checkedAntiderivative(MathStructure &, const MathStructure &, const MathStructure &, const EvaluationOptions &);
 static int checkedLimit(MathStructure &, const MathStructure &, const EvaluationOptions &);
@@ -6223,6 +6225,7 @@ class ComparisonEnclosure {
     arb_srcptr interval = nullptr;
     const mpq_class *lower = nullptr, *upper = nullptr;
     bool degrees = false;
+    bool forQuadrature = false;
     unsigned remaining = 128;
 
 public:
@@ -6265,6 +6268,32 @@ private:
         const auto a = bracketRational(m, *variable, lower, nodes);
         const auto b = bracketRational(m, *variable, upper, nodes);
         return a && b && *a >= 0 && *b >= 0;
+    }
+
+    // x^x extends continuously to 1 at zero and has one interior
+    // extremum, the minimum at 1/e. Avoid a dependency between x and log(x).
+    bool selfPower(arb_t out) const {
+        Ball a, b, minimum;
+        auto at = [](arb_t value, const mpq_class &point) {
+            if (point == 0) { arb_one(value); return; }
+            fmpq_t rational;
+            fmpq_init(rational);
+            fmpq_set_mpq(rational, point.get_mpq_t());
+            arb_set_fmpq(value, rational, precision);
+            fmpq_clear(rational);
+            arb_pow(value, value, value, precision);
+        };
+        at(a.value, *lower);
+        at(b.value, *upper);
+        arb_union(out, a.value, b.value, precision);
+        arb_const_e(minimum.value, precision);
+        arb_inv(minimum.value, minimum.value, precision);
+        if (arb_overlaps(interval, minimum.value)) {
+            arb_neg(minimum.value, minimum.value);
+            arb_exp(minimum.value, minimum.value, precision);
+            arb_union(out, out, minimum.value, precision);
+        }
+        return arb_is_finite(out);
     }
 
     bool read(const MathStructure &m, arb_t out, unsigned depth) {
@@ -6329,6 +6358,8 @@ private:
             else return false;
             return arb_is_finite(out);
         }
+        if (forQuadrature && interval && lower && upper && *lower >= 0 && m.isPower() &&
+            m[0].equals(*variable) && m[1].equals(*variable)) return selfPower(out);
         if (!read(m[0], out, depth + 1)) return false;
         if (m.isAddition() || m.isMultiplication()) {
             Ball part;
@@ -6379,6 +6410,7 @@ private:
                 arb_exp(out, out, precision);
             } else if (variable && function == FUNCTION_ID_ABS) arb_abs(out, out);
             else if (variable && function == FUNCTION_ID_ATAN && !degrees) arb_atan(out, out, precision);
+            else if (variable && function == FUNCTION_ID_ASINH) arb_asinh(out, out, precision);
             else if (variable && function == FUNCTION_ID_SINH && withinBudget(out)) arb_sinh(out, out, precision);
             else if (variable && function == FUNCTION_ID_COSH && withinBudget(out)) arb_cosh(out, out, precision);
             else if (variable && function == FUNCTION_ID_TANH && withinBudget(out)) arb_tanh(out, out, precision);
@@ -6390,8 +6422,9 @@ private:
 public:
     explicit ComparisonEnclosure(Calculator *c, bool authored = true) : calculator(c), authored(authored) {}
     ComparisonEnclosure(Calculator *c, const MathStructure &variable, bool degrees, arb_srcptr interval = nullptr,
-                        const mpq_class *lower = nullptr, const mpq_class *upper = nullptr)
-        : calculator(c), authored(false), variable(&variable), interval(interval), lower(lower), upper(upper), degrees(degrees) {}
+                        const mpq_class *lower = nullptr, const mpq_class *upper = nullptr, bool forQuadrature = false)
+        : calculator(c), authored(false), variable(&variable), interval(interval), lower(lower), upper(upper),
+          degrees(degrees), forQuadrature(forQuadrature) {}
 
     bool bound(const MathStructure &expression, arb_t out) { return read(expression, out, 0); }
 
@@ -6663,71 +6696,6 @@ static MathStructure integralEndpoint(const MathStructure &bound, const Evaluati
     if (endpoint.isNumber() && endpoint.isApproximate() && !endpoint.number().isInterval())
         endpoint.number().precisionToInterval();
     return endpoint;
-}
-
-static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo,
-                            MathStructure &result, double &error, Clock::time_point deadline) {
-    if (call.size() < 3) return false;
-    const auto a = integralEndpoint(call[1], eo), b = integralEndpoint(call[2], eo);
-    if (!a.isNumber() || !b.isNumber() || a.number().hasImaginaryPart() || b.number().hasImaginaryPart()) return false;
-    const MathStructure variable = integrationVariable(c, call);
-    auto endpoint = [](const Number &n) {
-        if (n.isPlusInfinity()) return std::numeric_limits<double>::infinity();
-        if (n.isMinusInfinity()) return -std::numeric_limits<double>::infinity();
-        return n.floatValue();
-    };
-    const double a_value = endpoint(a.number()), b_value = endpoint(b.number());
-    const double lo = std::min(a_value, b_value), hi = std::max(a_value, b_value);
-    const bool infinite = !std::isfinite(lo) || !std::isfinite(hi);
-    auto f = [&](double t) {
-        double x = t, scale = 1;
-        if (!std::isfinite(lo) && !std::isfinite(hi)) {
-            const double pi = std::acos(-1.0);
-            x = std::tan(pi * (t - 0.5));
-            scale = pi * (1 + x * x);
-        } else if (infinite) {
-            const double shift = t / (1 - t);
-            x = std::isfinite(lo) ? lo + shift : hi - shift;
-            scale = 1 / ((1 - t) * (1 - t));
-        }
-        if (!infinite) {
-            // A cubic endpoint map smooths integrable log and root singularities.
-            const double u = t * t * (3 - 2 * t);
-            x = lo + (hi - lo) * u;
-            scale = (hi - lo) * 6 * t * (1 - t);
-            if (x == lo) x = std::nextafter(lo, hi);
-            if (x == hi) x = std::nextafter(hi, lo);
-        }
-        return scale * sample(call[0], variable, x, eo);
-    };
-    // Five-point Gauss–Legendre panels stay away from singular endpoints.
-    auto panel = [&](double left, double right) {
-        const double m = (left + right) / 2, r = (right - left) / 2;
-        return r * (0.5688888888888889 * f(m)
-            + 0.4786286704993665 * (f(m - 0.5384693101056831 * r) + f(m + 0.5384693101056831 * r))
-            + 0.2369268850561891 * (f(m - 0.9061798459386640 * r) + f(m + 0.9061798459386640 * r)));
-    };
-    unsigned panels = 0;
-    std::function<double(double, double, double, double, int)> integrate;
-    integrate = [&](double left, double right, double coarse, double tolerance, int depth) {
-        if (c->aborted() || std::chrono::steady_clock::now() >= deadline ||
-            !std::isfinite(coarse) || ++panels > 100000) return std::nan("");
-        const double midpoint = (left + right) / 2;
-        const double first = panel(left, midpoint), second = panel(midpoint, right);
-        const double difference = std::abs(first + second - coarse);
-        if (difference <= tolerance || depth == 0) { error += difference; return first + second; }
-        if (!std::isfinite(first + second)) return std::nan("");
-        return integrate(left, midpoint, first, tolerance / 2, depth - 1)
-            + integrate(midpoint, right, second, tolerance / 2, depth - 1);
-    };
-    const double integral = integrate(0, 1, panel(0, 1), 1e-12, 32);
-    if (!std::isfinite(integral) || !std::isfinite(error) || error > 1e-9 * std::max(1., std::abs(integral))) return false;
-    Number estimate;
-    estimate.setFloat(a_value <= b_value ? integral : -integral);
-    estimate.setPrecision(12);
-    estimate.setApproximate();
-    result.set(estimate);
-    return true;
 }
 
 static std::string plot(Calculator *c, const MathStructure &parsed, const EvaluationOptions &eo,
@@ -8815,7 +8783,7 @@ class ValueSnapshot {
                 if (isForwardTrig(id)) angle = int(call->angle);
                 else implicitLogBase = call->logBase;
             }
-            if (!domainPureFunction(id)) return false;
+            if (!domainPureFunction(id) && id != FUNCTION_ID_ERF) return false;
             out << "g " << id << ' ' << angle << ' ' << m.size() + (implicitLogBase != 0) << ' ';
             for (size_t i = 0; i < m.size(); ++i)
                 if (!writeNode(out, m[i], depth + 1)) return false;
@@ -8876,7 +8844,7 @@ class ValueSnapshot {
         unsigned count;
         if (tag == 'g') {
             int id, angle;
-            if (!(in >> id >> angle >> count) || !domainPureFunction(id) || count < 1 || count > 2)
+            if (!(in >> id >> angle >> count) || (!domainPureFunction(id) && id != FUNCTION_ID_ERF) || count < 1 || count > 2)
                 return false;
             auto *function = c->getFunctionById(id);
             if (!function || count < function->minargs() || count > function->maxargs()) return false;
@@ -8985,6 +8953,8 @@ public:
         else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
         else if (value.coefficientVector) out << "coefficient-vector ";
         else if (value.antiderivative) out << "antiderivative ";
+        else if (value.exactErf) out << "gaussian-integral ";
+        else if (value.integralError >= 0) out << "quadrature " << std::setprecision(17) << value.integralError << ' ';
         else if (!value.collectVariable.empty()) out << "algebra-collected " << value.collectVariable << ' ';
         else if (value.distribution != DistributionResult::none) {
             distribution = true;
@@ -9163,6 +9133,10 @@ public:
         }
         else if (kind == "coefficient-vector") value.coefficientVector = true;
         else if (kind == "antiderivative") value.antiderivative = true;
+        else if (kind == "gaussian-integral") value.exactErf = true;
+        else if (kind == "quadrature") {
+            if (!(in >> value.integralError) || !std::isfinite(value.integralError) || value.integralError < 0) return {};
+        }
         else if (kind == "boolean") value.boolean = true;
         else if (kind == "integer-predicate") {
             value.boolean = true;
@@ -9249,6 +9223,10 @@ public:
             } else if (!root.isNumber() || !root.number().isReal() || !root.isApproximate() ||
                        root.number().isInterval()) return {};
         }
+        if (value.exactErf && (exact.isApproximate() || exact.containsUnknowns() ||
+            !exact.containsFunction(shared()->getFunctionById(FUNCTION_ID_ERF)) || !exact.representsReal())) return {};
+        if (value.integralError >= 0 && (!exact.isNumber() || !exact.isApproximate() ||
+            !exact.number().isReal() || exact.isInfinity())) return {};
         if (value.normalTail && (!exact.isNumber() || !exact.isApproximate() || !exact.number().isReal() ||
             !exact.number().isGreaterThanOrEqualTo(0) || !exact.number().isLessThanOrEqualTo(1))) return {};
         if (value.matrixForm == MatrixForm::basis &&
@@ -9724,10 +9702,29 @@ static int checkedLimit(MathStructure &result, const MathStructure &arguments, c
     return unsupported();
 }
 
+static std::optional<AngleNotation> sincAngle(const MathStructure &body, const MathStructure &variable,
+                                              bool degrees) {
+    auto check = [&](const MathStructure &sine, const MathStructure &denominator) -> std::optional<AngleNotation> {
+        if (!isCall(sine, FUNCTION_ID_SIN) || sine.size() != 1 || !denominator.equals(variable)) return {};
+        auto argument = sine[0];
+        const auto angle = takeAngle(CALCULATOR, argument, degrees);
+        return argument.equals(variable) ? std::optional(angle) : std::nullopt;
+    };
+    if (body.isDivision()) return check(body[0], body[1]);
+    if (body.isMultiplication() && body.size() == 2) {
+        for (size_t i = 0; i < 2; ++i)
+            if (const auto *denominator = divisor(body[i]); denominator &&
+                (body[i].isInverse() || (body[i].isPower() && body[i][1].isMinusOne()))) {
+                if (const auto angle = check(body[1 - i], *denominator)) return angle;
+            }
+    }
+    return {};
+}
+
 // Use an exact local model for proved improper power integrals. Interval
 // arithmetic then certifies the other denominators on the whole interval.
 static RuntimeFailure integralDomain(const MathStructure &body, const MathStructure &variable, const MathStructure &a,
-                                     const MathStructure &b, const EvaluationOptions &eo) {
+                                     const MathStructure &b, const EvaluationOptions &eo, unsigned *endpointSingularities) {
     const auto unknown = RuntimeFailure{"Couldn't verify the integral on this interval", QALC_STATUS_UNSUPPORTED};
     if (a.number().compare(b.number()) == COMPARISON_RESULT_UNKNOWN) return unknown;
     const auto &lo = a.number().isGreaterThan(b.number()) ? b.number() : a.number();
@@ -9803,18 +9800,8 @@ static RuntimeFailure integralDomain(const MathStructure &body, const MathStruct
         }
     }
 
-    // sin(v)/v has a removable pole. The whole-line Fresnel/Dirichlet
-    // handling downstream still applies its existing work limits.
-    if (body.isMultiplication() && body.size() == 2) {
-        for (size_t i = 0; i < 2; ++i) {
-            const auto [den, order] = power(body[1 - i]);
-            if (den->equals(variable) && order.equals(-1) && isCall(body[i], FUNCTION_ID_SIN) && body[i].size() == 1) {
-                auto angle = body[i][0];
-                angle.replace(MathStructure(CALCULATOR->getRadUnit()), MathStructure(1));
-                if (angle.equals(variable)) return {};
-            }
-        }
-    }
+    // sin(k*x)/x with a fixed angle scale has a continuous extension at zero.
+    if (sincAngle(body, variable, eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES)) return {};
     auto visit = [&](auto &&visit, const MathStructure &m, bool logarithmicEndpoint) -> bool {
         if (CALCULATOR->aborted()) return false;
         const auto [base, exponent] = power(m);
@@ -9831,11 +9818,13 @@ static RuntimeFailure integralDomain(const MathStructure &body, const MathStruct
                         (slope.isNegative() && hi.equals(point));
                     if (!(&m == principal && nonempty && endpoint && positiveSide && order.isPositive() && order.isLessThan(1)))
                         return false;
+                    if (endpointSingularities) *endpointSingularities |= lo.equals(point) ? 1 : 2;
                 }
             } else if (!nonzero(*denominator)) return false;
         }
         if (m.isPower() && m.contains(variable)) {
             const auto exponent = simpleConstant(m[1]) ? evaluated(m[1], eo) : m[1];
+            if (exponent.isZero() && !nonzero(m[0])) return false;
             if (!exactInteger(exponent) && !m[0].representsPositive() &&
                 (!nonnegative(m[0]) || (!nonzero(m[0]) && !nonnegative(exponent)))) {
                 if (&m != principal || !denominator) return false;
@@ -9853,6 +9842,7 @@ static RuntimeFailure integralDomain(const MathStructure &body, const MathStruct
                     Number point, slope;
                     if (!logarithmicEndpoint || !nonempty || !root(m[0], point, slope) ||
                         !((lo.equals(point) && slope.isPositive()) || (hi.equals(point) && slope.isNegative()))) return false;
+                    if (endpointSingularities) *endpointSingularities |= lo.equals(point) ? 1 : 2;
                 }
             } else if (id == FUNCTION_ID_SQRT && m.size() == 1) {
                 if (!nonnegative(m[0])) return false;
@@ -9867,6 +9857,410 @@ static RuntimeFailure integralDomain(const MathStructure &body, const MathStruct
         return true;
     };
     return visit(visit, body, true) ? RuntimeFailure{} : unknown;
+}
+
+struct Gaussian {
+    Number scale, center, height; // e^height * exp(-scale * (x - center)^2)
+};
+
+static std::optional<Gaussian> gaussianShape(const MathStructure &m, const MathStructure &variable,
+                                             EvaluationOptions options) {
+    const MathStructure *exponent = nullptr;
+    if (isCall(m, FUNCTION_ID_EXP) && m.size() == 1) exponent = &m[0];
+    if (m.isPower() && m[0].isVariable() && m[0].variable()->id() == VARIABLE_ID_E) exponent = &m[1];
+    if (!exponent || !guarded_rewrite::fits(CALCULATOR, *exponent) || !exponent->isRationalPolynomial()) return {};
+    options.approximation = APPROXIMATION_EXACT;
+    options.expand = true;
+    const auto normalized = evaluated(*exponent, options);
+    MathStructure quadratic, linear, constant;
+    normalized.coefficient(variable, Number(2), quadratic);
+    normalized.coefficient(variable, Number(1), linear);
+    normalized.coefficient(variable, Number(0), constant);
+    for (const auto *coefficient : {&quadratic, &linear, &constant})
+        if (!isExactRational(*coefficient) || oversizedExact(*coefficient, 128)) return {};
+    if (!quadratic.number().isNegative()) return {};
+    MathStructure model(variable), slope(variable);
+    model.raise(MathStructure(2));
+    model.multiply(quadratic);
+    slope.multiply(linear);
+    model.add(slope);
+    model.add(constant);
+    model.subtract(normalized);
+    if (!evaluated(model, options).isZero()) return {};
+    Gaussian shape{quadratic.number(), linear.number(), constant.number()};
+    shape.scale.negate();
+    shape.center.divide(shape.scale);
+    shape.center.divide(2);
+    Number correction(shape.center);
+    correction.multiply(shape.center);
+    correction.multiply(shape.scale);
+    shape.height.add(correction);
+    return shape;
+}
+
+static std::optional<MathStructure> gaussianIntegral(Calculator *c, const MathStructure &call,
+                                                       const EvaluationOptions &eo) {
+    const auto variable = integrationVariable(c, call);
+    if (!guarded_rewrite::fits(c, call[0]) || !guarded_rewrite::fits(c, call[1]) ||
+        !guarded_rewrite::fits(c, call[2])) return {};
+    for (size_t i = 1; i <= 2; ++i)
+        if (call[i].containsType(STRUCT_FUNCTION) && !domainCanEvaluate(call[i])) return {};
+    if (indeterminate(call[0], eo, true) || indeterminate(call[1], eo, true) || indeterminate(call[2], eo, true))
+        return {};
+    auto options = eo;
+    options.approximation = APPROXIMATION_EXACT;
+    options.assume_denominators_nonzero = false;
+    auto algebra = options;
+    algebra.calculate_functions = false;
+    const auto body = evaluated(call[0], algebra);
+    Number coefficient(1);
+    const MathStructure *exponential = &body;
+    if (body.isMultiplication()) {
+        exponential = nullptr;
+        for (size_t i = 0; i < body.size(); ++i) {
+            const auto &factor = body[i];
+            if (isExactRational(factor) && !oversizedExact(factor, 128)) coefficient.multiply(factor.number());
+            else if (exponential) return {};
+            else exponential = &factor;
+        }
+    }
+    if (!exponential || oversizedExact(MathStructure(coefficient), 128)) return {};
+    const auto shape = gaussianShape(*exponential, variable, options);
+    if (!shape) return {};
+
+    const auto lower = evaluated(call[1], options), upper = evaluated(call[2], options);
+    for (const auto *bound : {&lower, &upper}) {
+        if (bound->isInfinity()) continue;
+        if (bound->isApproximate() || oversizedExact(*bound, 128) || !ComparisonEnclosure(c, false).encloses(*bound))
+            return {};
+    }
+    const auto from = integralEndpoint(lower, options), to = integralEndpoint(upper, options);
+    if (!from.isNumber() || !to.isNumber() || from.number().hasImaginaryPart() || to.number().hasImaginaryPart() ||
+        !integralDomain(call[0], variable, from, to, options).message.empty()) return {};
+
+    const MathStructure half(Number(1, 2));
+    MathStructure scaledVariable(variable), scaleRoot(shape->scale);
+    scaleRoot.raise(half);
+    scaledVariable.subtract(MathStructure(shape->center));
+    scaledVariable.multiply(scaleRoot, true);
+    MathStructure piRoot(c->getVariableById(VARIABLE_ID_PI));
+    piRoot.raise(half);
+    MathStructure multiplier(piRoot);
+    multiplier.multiply(MathStructure(coefficient), true);
+    multiplier.divide(MathStructure(2), true);
+    if (!shape->scale.isOne()) multiplier.divide(scaleRoot, true);
+    if (!shape->height.isZero()) {
+        MathStructure height(c->getVariableById(VARIABLE_ID_E));
+        height.raise(MathStructure(shape->height));
+        multiplier.multiply(height, true);
+    }
+    MathStructure primitive(c->getFunctionById(FUNCTION_ID_ERF), &scaledVariable, nullptr);
+    primitive.multiply(multiplier, true);
+
+    auto derivative = primitive;
+    if (!derivative.differentiate(variable, options)) return {};
+    derivative.subtract(call[0]);
+    const auto difference = evaluated(derivative, options);
+    if (!difference.isZero() || difference.isApproximate() || c->aborted()) return {};
+
+    // Evaluate exact endpoints, including the two known limits of erf.
+    auto endpoint = [&](const MathStructure &point) {
+        if (point.isInfinity()) {
+            auto value = multiplier;
+            if (point.number().isMinusInfinity()) value.negate();
+            return value;
+        }
+        if (point.isNumber() && point.number().equals(shape->center)) return MathStructure(0);
+        auto value = primitive;
+        value.replace(variable, point);
+        return value;
+    };
+    if (lower.equals(upper)) return lower.isInfinity() ? std::nullopt : std::optional(MathStructure(0));
+    auto result = endpoint(upper);
+    const auto start = endpoint(lower);
+    if (!start.isZero()) result.subtract(start);
+    result.eval(algebra);
+    return result.isApproximate() || result.containsUnknowns() || c->aborted() ? std::nullopt : std::optional(result);
+}
+
+// Replace same-sign large erf terms by erfc before evaluating their difference.
+static MathStructure stableErfDifference(Calculator *c, const MathStructure &value, EvaluationOptions options) {
+    std::vector<MathStructure *> calls;
+    auto result = value;
+    auto collect = [&](auto &&visit, MathStructure &m) -> void {
+        if (isCall(m, FUNCTION_ID_ERF)) { calls.push_back(&m); return; }
+        for (size_t i = 0; i < m.size(); ++i) visit(visit, m[i]);
+    };
+    collect(collect, result);
+    if (calls.empty() || calls.size() > 2) return value;
+    std::optional<bool> negative;
+    for (auto *call : calls) {
+        ComparisonEnclosure comparison(c, false);
+        const bool below = comparison.prove((*call)[0], MathStructure(-1), COMPARISON_LESS) == true;
+        if (negative && *negative != below) return value;
+        if (!below && comparison.prove((*call)[0], MathStructure(1), COMPARISON_GREATER) != true) return value;
+        negative = below;
+    }
+    for (auto *call : calls) {
+        auto argument = (*call)[0];
+        if (*negative) argument.negate();
+        MathStructure complement(c->getFunctionById(FUNCTION_ID_ERFC), &argument, nullptr);
+        MathStructure term(1);
+        term.subtract(complement);
+        if (*negative) term.negate();
+        *call = std::move(term);
+    }
+    options.approximation = APPROXIMATION_EXACT;
+    options.calculate_functions = false;
+    result.eval(options);
+    return result;
+}
+
+// A Gaussian times bounded trigonometric factors admits a direct tail
+// bound. A numerical transform alone says nothing about convergence.
+static bool gaussianTail(const MathStructure &body, const MathStructure &variable,
+                         const EvaluationOptions &eo, double &left, double &right, double &error) {
+    std::optional<Gaussian> shape;
+    double amplitude = 1;
+    auto factor = [&](const MathStructure &m) {
+        if (isExactRational(m) && !oversizedExact(m, 128)) {
+            amplitude *= std::abs(m.number().floatValue());
+            return true;
+        }
+        if (isCall(m, FUNCTION_ID_SIN) || isCall(m, FUNCTION_ID_COS)) return true;
+        if (shape) return false;
+        shape = gaussianShape(m, variable, eo);
+        return shape.has_value();
+    };
+    if (body.isMultiplication()) {
+        for (size_t i = 0; i < body.size(); ++i)
+            if (!factor(body[i])) return false;
+    } else if (!factor(body)) return false;
+    if (!shape) return false;
+    const double scale = shape->scale.floatValue(), center = shape->center.floatValue();
+    amplitude *= std::exp(shape->height.floatValue());
+    if (!(scale >= 1e-12 && scale <= 1e12 && amplitude > 0 && amplitude <= 1e12 && std::abs(center) <= 1e6))
+        return false;
+    const double radius = 10 / std::sqrt(scale);
+    left = center - radius;
+    right = center + radius;
+    // For x >= R, integrate exp(-a*x^2) <= (x/R) exp(-a*x^2).
+    // Use both tails and round the scale and amplitude conservatively.
+    error = 2 * amplitude * std::exp(-99) / (scale * radius);
+    return true;
+}
+
+// Split at 1 and use x=1/t on the tail. For even n >= 2 this gives
+// c*(1+t^(n-2))/(1+t^n) on [0,1], with denominator at least 1.
+// Reflection gives the negative and two-sided cases.
+static std::optional<MathStructure> rationalTail(const MathStructure &body, const MathStructure &variable,
+                                                  EvaluationOptions options, bool twoSided) {
+    options.approximation = APPROXIMATION_EXACT;
+    options.calculate_functions = false;
+    const auto normalized = evaluated(body, options);
+    Number coefficient(twoSided ? 2 : 1);
+    const auto *fraction = &normalized;
+    if (normalized.isMultiplication() && normalized.size() == 2 && isExactRational(normalized[0])) {
+        coefficient.multiply(normalized[0].number());
+        fraction = &normalized[1];
+    }
+    if (!fraction->isPower() || !(*fraction)[1].isMinusOne()) return {};
+    const auto &denominator = (*fraction)[0];
+    if (!denominator.isAddition() || denominator.size() != 2) return {};
+    const auto &power = denominator[denominator[0].isOne() ? 1 : 0];
+    const auto &constant = denominator[denominator[0].isOne() ? 0 : 1];
+    if (!constant.isOne() || !power.isPower() || !power[0].equals(variable) || !exactInteger(power[1])) return {};
+    const auto &degree = power[1].number();
+    if (!degree.isEven() || degree.isLessThan(2) || degree.isGreaterThan(32)) return {};
+
+    MathStructure numerator(1);
+    Number exponent(degree);
+    exponent.subtract(2);
+    if (exponent.isZero()) numerator.set(2);
+    else {
+        MathStructure term(variable);
+        term.raise(MathStructure(exponent));
+        numerator.add(term);
+    }
+    numerator.multiply(MathStructure(coefficient));
+    numerator.divide(denominator);
+    return numerator;
+}
+
+static bool numericIntegral(Calculator *c, const MathStructure &call, const EvaluationOptions &eo,
+                            MathStructure &result, double &error, Clock::time_point deadline) {
+    if (call.size() < 3 || !guarded_rewrite::fits(c, call[0])) return false;
+    const auto a = integralEndpoint(call[1], eo), b = integralEndpoint(call[2], eo);
+    if (!a.isNumber() || !b.isNumber() || a.number().hasImaginaryPart() || b.number().hasImaginaryPart()) return false;
+    const auto variable = integrationVariable(c, call);
+    unsigned endpointSingularities = 0;
+    if (!integralDomain(call[0], variable, a, b, eo, &endpointSingularities).message.empty()) return false;
+    auto endpoint = [&](const MathStructure &source, const MathStructure &evaluated) {
+        if (evaluated.number().isPlusInfinity()) return std::numeric_limits<double>::infinity();
+        if (evaluated.number().isMinusInfinity()) return -std::numeric_limits<double>::infinity();
+        ComparisonEnclosure::Ball ball;
+        if (!ComparisonEnclosure(c, false).bound(isExactRational(evaluated) ? evaluated : source, ball.value))
+            return std::nan("");
+        return arf_get_d(arb_midref(ball.value), ARF_RND_NEAR);
+    };
+    const double aValue = endpoint(call[1], a), bValue = endpoint(call[2], b);
+    if (std::isnan(aValue) || std::isnan(bValue)) return false;
+    double lo = std::min(aValue, bValue), hi = std::max(aValue, bValue);
+    auto body = call[0];
+    bool transformedRational = false;
+    if (a.isInfinity() || b.isInfinity()) {
+        const bool twoSided = lo < 0 && hi > 0 && a.isInfinity() && b.isInfinity();
+        const auto rational = (lo == 0 || hi == 0 || twoSided) ? rationalTail(body, variable, eo, twoSided) : std::nullopt;
+        if (rational) {
+            body = *rational;
+            transformedRational = true;
+            lo = 0;
+            hi = 1;
+        } else {
+            double left = 0, right = 0;
+            if (!gaussianTail(body, variable, eo, left, right, error)) return false;
+            lo = std::max(lo, left);
+            hi = std::min(hi, right);
+        }
+    }
+    const double width = hi - lo;
+    if (!std::isfinite(width) || width <= 0) return false;
+    const double grid = std::max(std::nextafter(lo, hi) - lo, hi - std::nextafter(hi, lo));
+    // The abscissas are binary64. Reject intervals whose scale or offset
+    // cannot resolve their width to the required precision.
+    if (grid > width * (32 * std::numeric_limits<double>::epsilon())) return false;
+
+    const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+    const auto sinc = sincAngle(body, variable, degrees);
+    ComparisonEnclosure::Ball angleScale;
+    if (sinc) {
+        arb_const_pi(angleScale.value, ComparisonEnclosure::precision);
+        switch (*sinc) {
+            case AngleNotation::radians: case AngleNotation::implicitRadians: arb_one(angleScale.value); break;
+            case AngleNotation::degrees: case AngleNotation::implicitDegrees:
+                arb_div_ui(angleScale.value, angleScale.value, 180, ComparisonEnclosure::precision); break;
+            case AngleNotation::gradians: arb_div_ui(angleScale.value, angleScale.value, 200, ComparisonEnclosure::precision); break;
+            case AngleNotation::turns: arb_mul_2exp_si(angleScale.value, angleScale.value, 1); break;
+            default: return false;
+        }
+    }
+    auto sincValue = [&](arb_t target, arb_srcptr interval) {
+        arb_mul(target, interval, angleScale.value, ComparisonEnclosure::precision);
+        arb_sinc(target, target, ComparisonEnclosure::precision);
+        arb_mul(target, target, angleScale.value, ComparisonEnclosure::precision);
+    };
+    auto running = [&] { return !c->aborted() && Clock::now() < deadline; };
+    auto point = [&](double t) {
+        // A cubic endpoint map smooths the supported log and root singularities.
+        const double u = t * t * (3 - 2 * t);
+        return std::clamp(std::fma(width, u, lo), lo, hi);
+    };
+    const auto enclosure = [&](double left, double right, double &lower, double &upper) {
+        ComparisonEnclosure::Ball interval, range;
+        arf_t l, r;
+        arf_init(l);
+        arf_init(r);
+        arf_set_d(l, left);
+        arf_set_d(r, right);
+        arb_set_interval_arf(interval.value, l, r, ComparisonEnclosure::precision);
+        const mpq_class a(left), b(right);
+        bool known;
+        if (sinc) {
+            sincValue(range.value, interval.value);
+            known = arb_is_finite(range.value);
+        } else {
+            known = ComparisonEnclosure(c, variable, degrees, interval.value, &a, &b, true).bound(body, range.value);
+        }
+        if (known) {
+            arb_get_lbound_arf(l, range.value, ComparisonEnclosure::precision);
+            arb_get_ubound_arf(r, range.value, ComparisonEnclosure::precision);
+            lower = arf_get_d(l, ARF_RND_FLOOR);
+            upper = arf_get_d(r, ARF_RND_CEIL);
+        }
+        arf_clear(l);
+        arf_clear(r);
+        return known && std::isfinite(lower) && std::isfinite(upper);
+    };
+    struct Panel {
+        double integral = 0, magnitude = 0;
+        double low = std::numeric_limits<double>::infinity();
+        double high = -std::numeric_limits<double>::infinity();
+    };
+    auto panel = [&](double left, double right) {
+        static constexpr std::array nodes{0., -0.5384693101056831, 0.5384693101056831,
+                                         -0.9061798459386640, 0.9061798459386640};
+        static constexpr std::array weights{0.5688888888888889, 0.4786286704993665, 0.4786286704993665,
+                                           0.2369268850561891, 0.2369268850561891};
+        Panel p;
+        const double mid = (left + right) / 2, radius = (right - left) / 2;
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (!running()) { p.integral = std::nan(""); break; }
+            const double t = mid + nodes[i] * radius;
+            const double x = std::clamp(point(t), std::nextafter(lo, hi), std::nextafter(hi, lo));
+            double y;
+            if (sinc) {
+                ComparisonEnclosure::Ball value;
+                arb_set_d(value.value, x);
+                sincValue(value.value, value.value);
+                y = arf_get_d(arb_midref(value.value), ARF_RND_NEAR);
+            } else y = sample(body, variable, x, eo);
+            const double term = radius * weights[i] * (width * 6 * t * (1 - t)) * y;
+            p.integral += term;
+            p.magnitude += std::abs(term);
+            p.low = std::min(p.low, y);
+            p.high = std::max(p.high, y);
+        }
+        return p;
+    };
+    unsigned panels = 0;
+    auto integrate = [&](auto &&self, double left, double right, Panel coarse, double tolerance, unsigned depth) -> double {
+        if (!running() || !std::isfinite(coarse.integral) || ++panels > 4096 || depth == 28) return std::nan("");
+        const double mid = (left + right) / 2;
+        const auto first = panel(left, mid), second = panel(mid, right);
+        const double fine = first.integral + second.integral;
+        if (!std::isfinite(fine)) return std::nan("");
+        const double difference = std::abs(fine - coarse.integral);
+        const double l = point(left), r = point(right);
+        double lower = 0, upper = 0;
+        const double low = std::min({coarse.low, first.low, second.low});
+        const double high = std::max({coarse.high, first.high, second.high});
+        double rangeDiscrepancy = 0;
+        bool resolved = false;
+        if (transformedRational) {
+            // The bounded-degree rational model has no poles or hidden scale.
+            resolved = depth >= 4;
+        } else if (r > l && enclosure(l, r, lower, upper)) {
+            // A narrow peak can escape both rules. Require the sampled range to
+            // account for the interval estimate before accepting agreement.
+            const double slack = 8 * (high - low);
+            rangeDiscrepancy = (r - l) * std::max({0., low - slack - lower, upper - high - slack});
+            resolved = rangeDiscrepancy <= std::max(tolerance, 2e-15);
+        } else if ((left == 0 && (endpointSingularities & 1)) || (right == 1 && (endpointSingularities & 2))) {
+            // The domain check permits only proved endpoint models. Use an
+            // interior interval here, where the untransformed integrand is finite.
+            resolved = enclosure(point(left + (right - left) / 16), point(right - (right - left) / 16),
+                                 lower, upper);
+        }
+        if (resolved && depth >= 2 && difference <= std::max(tolerance, 2e-16)) {
+            error += rangeDiscrepancy + 2 * difference
+                + (16 * std::numeric_limits<double>::epsilon() + grid / width) * (first.magnitude + second.magnitude);
+            return fine;
+        }
+        const auto earlier = self(self, left, mid, first, tolerance / 2, depth + 1);
+        if (!std::isfinite(earlier)) return earlier;
+        return earlier + self(self, mid, right, second, tolerance / 2, depth + 1);
+    };
+    const double integral = integrate(integrate, 0, 1, panel(0, 1), 1e-12, 0);
+    // Zero discrepancy and magnitude can mean every nonzero sample
+    // underflowed. The native exact path already handles proved zero.
+    if (!std::isfinite(integral) || !std::isfinite(error) || error <= 0 ||
+        error > 1e-9 * std::max(1., std::abs(integral))) return false;
+    Number estimate;
+    estimate.setFloat(aValue <= bValue ? integral : -integral);
+    estimate.setPrecision(12);
+    estimate.setApproximate();
+    result.set(estimate);
+    return true;
 }
 
 static const char *rewriteDomainFailure(Calculator *c, const MathStructure &m, const EvaluationOptions &options,
@@ -11593,6 +11987,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::vector<std::string> solveAlternatives;
     std::string periodParameter;
     double integral_error = request.formatted ? request.formatted->integralError : -1;
+    bool exactErf = request.formatted && request.formatted->exactErf;
     std::string input = c->unlocalizeExpression(expression);
     bool factor = form & 16, expand = form & 32, preview = form & 64, canonical = form & 128, typed_factors = form & 256;
     const bool formatOnly = evidence && request.formatted;
@@ -12982,31 +13377,46 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         if (tail.probability.isPositive()) normalTail = std::move(tail);
     } else if (integral_context.active) {
-        auto remaining = [&] {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(
-                request.deadline - std::chrono::steady_clock::now()).count();
-        };
-        {
-            std::lock_guard lock(request.mutex);
-            const auto time = remaining();
-            if (request.cancelled || time <= 0) return nullptr;
-            c->startControl(std::min(static_cast<int>(time), 300));
-        }
-        result = c->calculate(prepared, eo, units);
-        if (!runtimeFailure.message.empty()) {
+        bool verified = false;
+        if (units.empty() && !request.approximateInput && (prepared.size() < 5 || prepared[4].isZero())) {
+            c->beginTemporaryStopMessages();
+            verified = session.within(100ms, [&](auto) {
+                const auto candidate = gaussianIntegral(c, prepared, eo);
+                if (!candidate) return false;
+                result = *candidate;
+                return true;
+            });
             c->endTemporaryStopMessages(false);
-            return nullptr;
+            if (!session.running()) return nullptr;
         }
-        {
-            std::lock_guard lock(request.mutex);
-            const auto time = remaining();
-            if (request.cancelled || time <= 0) return nullptr;
-            if (c->aborted()) {
-                result.setUndefined();
-                c->clearMessages();
-                while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
+        if (verified) exactErf = result.containsFunction(c->getFunctionById(FUNCTION_ID_ERF));
+        else {
+            auto remaining = [&] {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                    request.deadline - std::chrono::steady_clock::now()).count();
+            };
+            {
+                std::lock_guard lock(request.mutex);
+                const auto time = remaining();
+                if (request.cancelled || time <= 0) return nullptr;
+                c->startControl(std::min(static_cast<int>(time), 300));
             }
-            c->startControl(static_cast<int>(time));
+            result = c->calculate(prepared, eo, units);
+            if (!runtimeFailure.message.empty()) {
+                c->endTemporaryStopMessages(false);
+                return nullptr;
+            }
+            {
+                std::lock_guard lock(request.mutex);
+                const auto time = remaining();
+                if (request.cancelled || time <= 0) return nullptr;
+                if (c->aborted()) {
+                    result.setUndefined();
+                    c->clearMessages();
+                    while (c->endTemporaryStopMessages(static_cast<int *>(nullptr)) >= 0) {}
+                }
+                c->startControl(static_cast<int>(time));
+            }
         }
     } else if (!kept_modular && !boolean) {
         if (name == "egcd" && prepared.size() == 2) {
@@ -13377,13 +13787,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         };
         const bool unfinished = result.contains(variable) || result.containsFunction(c->getFunctionById(FUNCTION_ID_INTEGRATE)) ||
             result.isUndefined();
-        if (unfinished) {
+        if (!exactErf && (unfinished || result.isApproximate())) {
             if (!integrate(result)) {
                 c->endTemporaryStopMessages(false);
                 if (c->aborted()) return nullptr;
                 return fail("Couldn't verify the integral on this interval", QALC_STATUS_UNSUPPORTED);
             }
-            error += std::numeric_limits<double>::epsilon() * std::abs(result.number().floatValue());
         } else if (result.containsFunction(c->getFunctionById(FUNCTION_ID_FRESNEL_S)) ||
                    result.containsFunction(c->getFunctionById(FUNCTION_ID_FRESNEL_C))) {
             auto numeric = eo;
@@ -13397,22 +13806,15 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     result_note = "≈ " + approximation.print(decimal);
                 }
             }
-        } else if (!result.isNumber() && result.containsType(STRUCT_FUNCTION)) {
-            auto numeric = eo;
-            numeric.approximation = APPROXIMATION_APPROXIMATE;
-            auto approximation = evaluated(result, numeric);
-            if (approximation.isNumber()) result = approximation;
+        } else if (!exactErf && !result.isNumber() && result.containsType(STRUCT_FUNCTION)) {
+            if (!integrate(result)) {
+                c->endTemporaryStopMessages(false);
+                if (c->aborted()) return nullptr;
+                return fail("Couldn't verify the integral on this interval", QALC_STATUS_UNSUPPORTED);
+            }
         }
         if (!hasUnit(parsed[0]) && units.empty() && result.replace(MathStructure(c->getRadUnit()), MathStructure(1)))
             result.eval(eo);
-        if (result.isNumber() && result.isApproximate() && !result.isInfinity() && error == 0) {
-            Number interval = result.number();
-            if (!interval.isInterval()) interval.precisionToInterval();
-            Number width = interval.upperEndPoint();
-            width.subtract(interval.lowerEndPoint());
-            error = width.floatValue();
-            if (result.number().isInterval()) result.number().intervalToMidValue();
-        }
         c->endTemporaryStopMessages(false);
         if (c->aborted()) return nullptr;
         if (result.isInfinity() || (result.isNumber() && result.isApproximate() && !result.number().isReal()))
@@ -13892,6 +14294,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool percent = numberForm == QALC_FORM_PERCENT;
     const bool engineering = numberForm == QALC_FORM_ENGINEERING;
     const bool precisionSetting = fixed || nearest || evidence && evidence->significantFigures && form == 1;
+    if (exactErf && (form == 1 || form == 5 || precisionSetting || engineering))
+        result = stableErfDifference(c, result, eo);
     const int retainedPrecision = c->getPrecision();
     if ((precisionSetting || engineering) && !numericMagnitude(result) && !result.isApproximate())
         c->setPrecision(std::max(retainedPrecision, (fixed ? setting.value : evidence->significantFigures) + 32));
@@ -13996,6 +14400,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     } else if (form == 1 && !exactSymbolicCalls) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
         if (!result.isNumber()) {
+            if (exactErf) c->setPrecision(std::max(40, c->getPrecision()));
             eo.approximation = APPROXIMATION_APPROXIMATE;
             eo.keep_prefixes = true;
             result.eval(eo);
@@ -14116,6 +14521,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
     std::string answer = !complexText.empty() ? complexText : !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
+    if (exactErf && form == 0 && display.isDivision() && display[0].isMultiplication() && display[1].isNumber())
+        answer = display[0].print(text_options) + " ∕ " + display[1].print(text_options);
     if (formatOnly && evidence->rewriteView == QALC_FORM_DENESTED) {
         const std::string root = "√(";
         for (size_t at = 0; (at = answer.find(root, at)) != std::string::npos; ++at) {
@@ -14168,8 +14575,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         answer.replace(answer.size() - 2, 2, "turn");
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
-    if (limitCall && exactSymbolicCalls && real && !result.isNumber()) result_flags |= 128;
-    if (canonical && !retainRewriteSource && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
+    if ((exactErf || (limitCall && exactSymbolicCalls && real && !result.isNumber())) && form == 0)
+        result_flags |= 128;
+    if (canonical && !exactErf && !retainRewriteSource && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
         c->beginTemporaryStopMessages();
         PrintOptions decimal = po;
         decimal.is_approximate = nullptr;
@@ -14322,6 +14730,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                                        false, integerForm, std::move(bezoutOperands), normalTail, solveAlternatives, periodParameter};
         if (evidence && !solve_variable.empty()) retained->solutionCoverage = evidence->coverage;
         retained->integralError = integral_error;
+        retained->exactErf = exactErf;
         retained->matrixForm = matrixForm;
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
@@ -14627,6 +15036,14 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     if (evidence.antiderivativePolynomial) json += ",\"antiderivativePolynomial\":true";
     if (evidence.sameClosedSumForms) json += ",\"sameClosedSumForms\":true";
     if (evidence.certifiedSpectrum) json += ",\"certifiedSpectrum\":true";
+    if (retained && retained->exactErf) json += ",\"exactErf\":true";
+    if (retained && retained->integralError >= 0 && std::isfinite(retained->integralError)) {
+        std::ostringstream error;
+        error.imbue(std::locale::classic());
+        error << std::setprecision(4) << retained->integralError;
+        json += ",\"estimatedError\":";
+        quote(json, error.str());
+    }
     if (characteristic) json += ",\"characteristicPolynomial\":true";
     if (!evidence.collectVariable.empty()) {
         json += ",\"collectVariable\":";

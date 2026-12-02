@@ -1,0 +1,156 @@
+[
+  {
+    "id": "integral-erf",
+    "source": "integral(exp(-x^2),0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "√(π) ⋅ erf(1) ∕ 2",
+      "copy": "sqrt(pi)*erf(1)/2",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-erf-decimal",
+    "source": "integral(exp(-x^2),0,1)",
+    "request": {
+      "form": "decimal"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.746824132812",
+      "copy": "≈ 0.746824132812",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-pole",
+    "source": "integral(1/x,-1,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "validity": "undefined",
+        "request": "completed",
+        "code": "divergent",
+        "message": "Diverges at x = 0",
+        "coverage": null
+      }
+    }
+  },
+  {
+    "id": "integral-regular-numeric",
+    "source": "integral(sin(x^3),0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.233845245594",
+      "copy": "≈ 0.233845245594",
+      "slot": "estimated error < 10⁻¹²",
+      "estimatedError": "1.962e-13",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "integral-fresnel",
+    "source": "integral(sin(x^2),0,1)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "(√(π) ⋅ fresnels(√(2) ∕ √(π))) ∕ √(2)",
+      "copy": "sqrt(pi)*fresnels(sqrt(2)/sqrt(pi))/sqrt(2)",
+      "slot": "≈ 0.310268301723",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  }
+]

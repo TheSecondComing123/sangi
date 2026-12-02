@@ -272,7 +272,7 @@ enum Bench {
             ("finite-sum", "sum(x,1,10000,x)"),
             ("taylor-order-32", "taylor(exp(x+2*x^2+3*x^3)*cos(4*x+x^2)/(1-(x+3*x^2)/7),x,0,32)"),
             ("closed-sum-degree-16", "sum(\(sumBody),k=1..n)"),
-            ("quadrature", "integral(exp(-x^2),0,1)"),
+            ("quadrature", "integral(sin(x^3),0,1)"),
         ]
         _ = await engine.evaluate("0")
         var scores: [Sample] = []

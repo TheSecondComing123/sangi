@@ -147,7 +147,7 @@ struct Answer: Sendable {
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
     func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
         isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
-            native?.pairedScalar == true || native?.certifiedSpectrum == true ||
+            native?.pairedScalar == true || native?.certifiedSpectrum == true || native?.exactErf == true ||
             form == .dms || input.hasPrefix("≈ "))
     }
     var searchRange: String? {
@@ -224,6 +224,8 @@ struct NativeResultMetadata: Decodable, Sendable {
     var antiderivativePolynomial: Bool?
     var sameClosedSumForms: Bool?
     var certifiedSpectrum: Bool?
+    var exactErf: Bool?
+    var estimatedError: String?
     struct RewriteOffers: OptionSet, Decodable, Sendable {
         let rawValue: Int
         static let trig = Self(rawValue: 1)
@@ -1024,7 +1026,8 @@ final class Engine: Sendable {
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
                                                           deferredAlgebra: flagsDecoded.deferredAlgebra, supportsRoman: flagsDecoded.roman,
                                                           scalarNotation: reading.scalarNotation,
-                                                          isDefiniteCalculus: reading.isDefiniteCalculus))
+                                                          isDefiniteCalculus: reading.isDefiniteCalculus || metadata?.exactErf == true ||
+                                                              metadata?.estimatedError != nil))
                 }
             }
         } onCancel: {

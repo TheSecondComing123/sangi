@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import Sangi
 
@@ -123,14 +124,80 @@ import Testing
 
 @Test func quadratureEstimateKeepsNonCertifiedStatus() async {
     let resolver = Resolver()
-    let gauss = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),0,1)"))
-    #expect(gauss.metadata.retainedFidelity == .estimate)
-    #expect(gauss.view?.displayFidelity == .estimate)
-    #expect(gauss.view?.copyText == "≈ 0.746824132812")
-    #expect(gauss.slot == "estimated error < 10⁻¹²")
-    let decimal = await resolver.view(FormRequest(.decimal, parameter: .places(4)), of: gauss)
+    let numeric = await resolver.evaluate(EvaluationInput("integral(sin(x^3),0,1)"))
+    #expect(numeric.metadata.retainedFidelity == .estimate)
+    #expect(numeric.view?.displayFidelity == .estimate)
+    #expect(numeric.view?.copyText == "≈ 0.233845245594")
+    #expect(numeric.slot == "estimated error < 10⁻¹²")
+    let decimal = await resolver.view(FormRequest(.decimal, parameter: .places(4)), of: numeric)
     #expect(decimal.view?.displayFidelity == .estimate)
     #expect(decimal.slot == "estimated error < 10⁻⁴")
+}
+
+@Test func gaussianDefiniteIntegralPreservesVerifiedErfForm() async throws {
+    let calls = Mutex<[Engine.NativeOperation]>([])
+    let resolver = Resolver(engine: Engine(observeNative: { operation in calls.withLock { $0.append(operation) } }))
+    let gaussian = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),0,1)"))
+    #expect(gaussian.rowForms == [.exact, .decimal, .latex])
+    #expect(gaussian.view?.copyText == "sqrt(pi)*erf(1)/2")
+    #expect(gaussian.metadata.retainedFidelity == .exact)
+    #expect(gaussian.view?.displayFidelity == .exact)
+    #expect(gaussian.estimatedError == nil && gaussian.slot == nil)
+
+    let decimal = await resolver.view(FormRequest(.decimal), of: gaussian)
+    #expect(decimal.view?.copyText == "≈ 0.746824132812")
+    #expect(decimal.metadata.retainedFidelity == .exact)
+    #expect(decimal.view?.displayFidelity == .rounded)
+    #expect(decimal.estimatedError == nil && decimal.slot == nil)
+    let latex = await resolver.view(FormRequest(.latex), of: gaussian)
+    #expect(latex.view?.copyText == #"\frac{\sqrt{\pi}\operatorname{erf}\left(1\right)}{2}"#)
+    #expect(calls.withLock { $0 } == [.evaluate, .format])
+
+    let scaled = await resolver.evaluate(EvaluationInput("integral(3*exp(-4*t^2),t,0,1)"))
+    #expect(scaled.view?.copyText == "(3/4)*sqrt(pi)*erf(2)")
+    let reversed = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),2,1)"))
+    #expect(reversed.view?.copyText == "sqrt(pi)*erf(1)/2 - sqrt(pi)*erf(2)/2")
+    let zero = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),1,1)"))
+    #expect(zero.view?.text == "0" && zero.view?.displayFidelity == .exact)
+    let shifted = await resolver.evaluate(EvaluationInput("integral(exp(-x^2+2*x-1)/2,0,1) as decimal"))
+    #expect(shifted.metadata.retainedFidelity == .exact && shifted.view?.copyText == "≈ 0.373412066406")
+    let algebraicBound = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),0,sqrt(2))"))
+    #expect(algebraicBound.view?.copyText == "sqrt(pi)*erf(sqrt(2))/2")
+    let remote = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),100,101) as decimal"))
+    #expect(remote.view?.copyText == "≈ 5.67713549818E−4346")
+}
+
+@Test func checkedQuadratureRetainsEstimateAndRejectsUndefinedInterval() async throws {
+    let resolver = Resolver()
+    let numeric = await resolver.evaluate(EvaluationInput("integral(sin(x^3),0,1)"))
+    let raw = try #require(numeric.estimatedError.flatMap(Double.init))
+    #expect(raw > 0 && raw < 1e-12)
+    #expect(numeric.metadata.retainedFidelity == .estimate)
+    let rounded = await resolver.view(FormRequest(.decimal, parameter: .places(4)), of: numeric)
+    #expect(rounded.estimatedError == numeric.estimatedError)
+    #expect(rounded.view?.copyText == "≈ 0.2338")
+    #expect(rounded.slot == "estimated error < 10⁻⁴")
+    let invalid = await resolver.evaluate(EvaluationInput("integral(sqrt(x)*cos(x),-1,1)"))
+    #expect(invalid.view == nil && invalid.estimatedError == nil)
+    #expect(invalid.status.validity == .unsupported || invalid.status.validity == .undefined)
+}
+
+@Test func quadratureRetainsEstimatedErrorAndRejectsPrincipalValueLeak() async {
+    let resolver = Resolver()
+    for source in ["integral(1/x,-1,1)", "integral(exp(-x^2)/(x-1),0,2)",
+                   "integral(sin(x),-inf,inf)", "integral(ln(x)/(x-1),0,2)", "integral(x/(1+x^2),-inf,inf)",
+                   "integral(1+sin((x-10^15)^3)/10^30,10^15+7/100,10^15+54/100)",
+                   "integral(exp(-1000-x^4),0,1)"] {
+        let answer = await resolver.evaluate(EvaluationInput(source))
+        #expect(answer.view == nil && answer.estimatedError == nil, Comment(rawValue: source))
+    }
+    let tail = await resolver.evaluate(EvaluationInput("integral(exp(-x^2)*cos(x),0,inf)"))
+    #expect(tail.view?.copyText == "≈ 0.690194223522")
+    #expect(tail.view?.displayFidelity == .estimate && tail.estimatedError != nil)
+    let rationalTail = await resolver.evaluate(EvaluationInput("integral(1/(1+x^4),0,inf)"))
+    #expect(rationalTail.view?.copyText == "≈ 1.11072073454")
+    let removable = await resolver.evaluate(EvaluationInput("integral(sin(x)/x,-1,1)"))
+    #expect(removable.view?.copyText == "≈ 1.89216614073")
 }
 
 @Test func improperIntegralRequiresConvergenceProof() async {

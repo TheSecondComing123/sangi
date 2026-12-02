@@ -587,17 +587,18 @@
     "expected": {
       "kind": "exact-real",
       "requestedForm": null,
-      "selectedForm": "decimal",
+      "selectedForm": "exact",
       "selectedBy": "canonical",
       "rowForms": [
+        "exact",
         "decimal",
         "latex"
       ],
-      "answer": "≈ 0.746824132812",
-      "copy": "≈ 0.746824132812",
-      "slot": "estimated error < 10⁻¹²",
-      "retainedFidelity": "estimate",
-      "displayFidelity": "estimate",
+      "answer": "√(π) ⋅ erf(1) ∕ 2",
+      "copy": "sqrt(pi)*erf(1)/2",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
       "conditions": [],
       "visibleConditions": [],
       "status": {

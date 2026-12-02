@@ -240,7 +240,7 @@
 
   {"key":"cmd-a"},
   {"paste":"integral(exp(-x^2),0,1) to 10 dp"},
-  {"expect":{"input":"integral(exp(-x^2),0,1) to 10 dp","answer":"0.7468241328","form":"Decimal","forms":["Decimal","LaTeX"],"canCopy":true,"slot":"estimated error < 10⁻¹⁰  ·  10 dp","approximate":true}},
+  {"expect":{"input":"integral(exp(-x^2),0,1) to 10 dp","answer":"0.7468241328","form":"Decimal","forms":["Exact","Decimal","LaTeX"],"canCopy":true,"slot":"10 dp","approximate":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"≈ 0.7468241328"}},
 

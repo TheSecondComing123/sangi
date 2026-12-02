@@ -278,7 +278,7 @@ cos x = x	exact	x ≈ 0.7390851332
 x^3 - 2x - 5 = 0	exact	x ≈ 2.0945515
 d/dx x^x	exact	(1 + ln(x))x^x
 d³/dx³ sin x	exact	−cos(x)
-∫ 0..1 e^(-x²)	exact	0.746824132812
+∫ 0..1 e^(-x²)	exact	√(π) ⋅ erf(1) ∕ 2
 ∫ 0..1 ln(x)*cos(x)	exact	−0.946083070367
 ∫ 0..∞ e^(-x^2)*cos(x)	exact	0.690194223522
 ∫ 0..1 x^x	exact	0.783430510712

@@ -120,6 +120,7 @@ final class BarModel {
         var modulus: String?
         var variables: [SessionScope.Definition]
         var rewriteRequested: Bool
+        var checkedIntegral: Bool
 
         struct FormSegment {
             let form: AnswerForm
@@ -181,6 +182,7 @@ final class BarModel {
                      spokenConditions: spokenSlotCondition, precisionSpeech: answerQualifications,
                      modulus: modulus, variables: variables,
                      rewriteRequested: exact?.authoredForm?.isRewrite == true && exact?.isPolynomial == false,
+                     checkedIntegral: exact?.native?.exactErf == true || exact?.native?.estimatedError != nil,
                      durationUnit: exact?.value?.temporal?.durationUnit)
     }
 
@@ -1876,7 +1878,8 @@ final class BarModel {
                     else if other == .base, let title = exact.baseTitle { "0 to " + title.lowercased() }
                     else { "" }
                 let formatMath = if other == .decimal {
-                    authored == .decimal ? Resolver.decimalPreviewMath(for: exact, math: math) : math
+                    authored == .decimal || exact.native?.exactErf == true
+                        ? Resolver.decimalPreviewMath(for: exact, math: math) : math
                 } else { options }
                 if other == .decimal, exact.retainedFidelity == .enclosure, exact.native?.certifiedSpectrum == true {
                     // The retained boxes already arrive in their rounded view.

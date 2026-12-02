@@ -195,7 +195,7 @@ struct BarView: View {
     private func answerNeedsSeparateRow(_ shown: BarModel.Shown) -> Bool {
         let closedSum = if case .closedSum = shown.tree { true } else { false }
         guard shown.form == .binaryWidth || scale > 1 &&
-                (shown.forms.contains(.residues) || shown.rewriteRequested || shown.form == .series || closedSum),
+                (shown.forms.contains(.residues) || shown.rewriteRequested || shown.form == .series || closedSum || shown.checkedIntegral),
               shown.input.utf16.count <= Reading.previewLimit else {
             return false
         }

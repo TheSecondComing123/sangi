@@ -179,6 +179,9 @@ enum EvaluationCLI {
             }),
             "status": statusFields,
         ]
+        if let estimatedError = resolution?.estimatedError {
+            record["estimatedError"] = estimatedError
+        }
         if let measurement = resolution?.measurement {
             record["measurement"] = ["standardUncertainty": measurement.uncertainty,
                                      "source": nullable(measurement.source?.absoluteString),

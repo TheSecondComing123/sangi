@@ -486,14 +486,15 @@
       "selectedForm": "decimal",
       "selectedBy": "explicit",
       "rowForms": [
+        "exact",
         "decimal",
         "latex"
       ],
       "answer": "≈ 0.7468241328",
       "copy": "≈ 0.7468241328",
-      "slot": "estimated error < 10⁻¹⁰",
-      "retainedFidelity": "estimate",
-      "displayFidelity": "estimate",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
       "conditions": [],
       "visibleConditions": [],
       "status": {

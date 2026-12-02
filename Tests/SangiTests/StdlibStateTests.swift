@@ -510,7 +510,7 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     #expect(pasted.view?.copyText == "1/2  (x ≠ 1)")
     let closed = await resolver.evaluate(EvaluationInput("1  (sin(0) ≠ 0)"))
     #expect(closed.status.validity == .undefined)
-    let estimate = await resolver.evaluate(EvaluationInput("integral(exp(-x^2),0,1)"))
+    let estimate = await resolver.evaluate(EvaluationInput("integral(sin(x^3),0,1)"))
     #expect(estimate.view?.copyText?.hasPrefix("≈ ") == true)
     let replay = await resolver.evaluate(EvaluationInput(estimate.view?.copyText ?? ""))
     #expect(replay.metadata.retainedFidelity == .rounded)

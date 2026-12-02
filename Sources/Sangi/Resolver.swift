@@ -330,6 +330,7 @@ struct DefaultSelection {
 struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
     var measurement: MeasurementEstimate? { sourceAnswer.native?.measurement }
+    var estimatedError: String? { sourceAnswer.native?.estimatedError }
     var retainedRootErrorBound: String? { sourceAnswer.native?.retainedRootErrorBound }
     var slot: String? {
         if sourceAnswer.native?.kind == .closedSum, let view {
@@ -524,7 +525,7 @@ struct Resolver: Sendable {
         var options = math
         if answer.native?.kind == .exactReal, answer.retainedFidelity == .exact,
            math.decimalPlaces == MathOptions().decimalPlaces {
-            options.decimalPlaces = 8
+            options.decimalPlaces = answer.native?.exactErf == true ? 12 : 8
         }
         return options
     }

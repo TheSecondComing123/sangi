@@ -98,7 +98,7 @@ struct MathTests {
         let higher = await engine.evaluate("d³/dx³ sin x")
         #expect(higher.text == "−cos(x)", Comment(rawValue: higher.text))
         let integral = await engine.evaluate("∫ 0..1 e^(-x²)")
-        #expect(integral.approximate && integral.text == "0.746824132812" && integral.note == "estimated error < 10⁻¹²")
+        #expect(!integral.approximate && integral.text == "√(π) ⋅ erf(1) ∕ 2" && integral.note == nil)
         #expect((await engine.evaluate("1+i to polar")).text == "√2∠(π/4)")
     }
 
@@ -183,12 +183,14 @@ struct MathTests {
                 Comment(rawValue: complexQuadratic.text))
         #expect((await engine.evaluate("factor((2^61-1)^2)")).text.hasSuffix("²"))
         #expect((await engine.evaluate("99995", form: .scientific)).text == "1.000E5")
-        for input in ["integral(e^(-x^2),0,1)", "∫ 0..1 ln(x)*cos(x)", "∫ 0..∞ e^(-x^2)*cos(x)",
-                      "∫ 0..1 x^x", "∫ 0..1 sqrt(x)*e^(-x)", "∫ 0..1 e^(-t^2) dt"] {
+        for input in ["∫ 0..1 ln(x)*cos(x)", "∫ 0..∞ e^(-x^2)*cos(x)",
+                      "∫ 0..1 x^x", "∫ 0..1 sqrt(x)*e^(-x)"] {
             let answer = await engine.evaluate(input)
             #expect(!answer.isError && answer.approximate && answer.note?.hasPrefix("estimated error < 10") == true,
                     Comment(rawValue: "\(input): \(answer.text) \(answer.message ?? "")"))
         }
+        let namedVariable = await engine.evaluate("∫ 0..1 e^(-t^2) dt")
+        #expect(!namedVariable.approximate && namedVariable.text == "√(π) ⋅ erf(1) ∕ 2")
         #expect((await engine.evaluate("∫ 0..∞ sin x")).isError)
     }
 
