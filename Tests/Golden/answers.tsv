@@ -484,3 +484,4 @@ solve(x^2 >= 4, x)	exact	(−∞, −2] ∪ [2, ∞)
 domain((x^2-1)/(x-1),x)	exact	ℝ ∖ {1}
 idivrem(-17, 5)	exact	[−3  −2]
 iroot(28, 3)	exact	3
+[1,1;1,0]^10 mod 7	exact	[5  6; 6  6]

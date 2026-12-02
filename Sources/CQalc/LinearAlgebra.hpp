@@ -1,7 +1,9 @@
 #pragma once
 
 #include <gmpxx.h>
+#include <atomic>
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 namespace linear {
@@ -17,7 +19,7 @@ struct Matrix {
 };
 
 struct Result {
-    enum class Status { ok, singular, noInverse, verificationFailed, tooLarge };
+    enum class Status { ok, singular, noInverse, verificationFailed, tooLarge, stopped };
     Status status = Status::ok;
     Matrix matrix;
     mpq_class scalar;
@@ -40,5 +42,7 @@ AffineSolution affineFromEchelon(Matrix echelon);
 std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs = nullptr);
 std::size_t characteristicBits(const Matrix &matrix, std::size_t limit);
 Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus);
+Result powerMod(const Matrix &matrix, const mpz_class &exponent, const mpz_class &modulus,
+                const std::function<bool()> &stopped, std::atomic<unsigned long long> *multiplyCount);
 
 } // namespace linear

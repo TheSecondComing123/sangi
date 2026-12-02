@@ -1,0 +1,32 @@
+[
+  {"paste":"[1,1;1,0]^10 mod 7"},
+  {"expect":{"answer":"[5  6; 6  6]","form":"Residues","forms":["Residues","LaTeX"],"status":null,"slot":null,"approximate":false}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"[[5, 6], [6, 6]]","clipboardPayload":true}},
+
+  {"key":"cmd-a"},
+  {"paste":"[1,1;1,0]^1000000000 mod 6"},
+  {"snap":{"name":"large-modular-power","expect":{"answer":"[1  3; 3  4]","form":"Residues","forms":["Residues","LaTeX"],"status":null,"slot":null,"approximate":false,"spokenContains":["2 by 2 matrix"]}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"[[1, 3], [3, 4]]","clipboardPayload":true}},
+  {"key":"cmd-a"},
+  {"key":"cmd-v"},
+  {"expect":{"answer":"[1  3; 3  4]","form":"Residues","status":null}},
+  {"key":"tab"},
+  {"expect":{"form":"LaTeX","formsAX":[{"label":"Residues","selected":false,"position":"1 of 2"},{"label":"LaTeX","selected":true,"position":"2 of 2"}]}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"\\begin{bmatrix} 1 & 3 \\\\ 3 & 4 \\end{bmatrix}"}},
+  {"key":"shift-tab"},
+  {"expect":{"form":"Residues"}},
+
+  {"setting":{"textSize":200}},
+  {"key":"cmd-a"},
+  {"paste":"[1,1;1,0]^1000000000 mod 6"},
+  {"snap":{"name":"large-modular-power-200","expect":{"answer":"[1  3; 3  4]","form":"Residues","forms":["Residues","LaTeX"],"status":null,"textSize":200,"barWidth":680,"fitsSmallScreen":true}}},
+  {"measureCaret":"typeset"},
+  {"setting":{"textSize":100}},
+
+  {"key":"cmd-a"},
+  {"paste":"[2,0;0,1]^-1 mod 6"},
+  {"snap":{"name":"nonunit-determinant","expect":{"answer":"","status":"Matrix has no inverse mod 6","statusKind":"info","canCopy":false}}}
+]

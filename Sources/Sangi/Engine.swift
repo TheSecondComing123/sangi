@@ -183,6 +183,7 @@ final class FlintHold: @unchecked Sendable {
     }
 
     func release() { qalc_flint_hold_release(handle) }
+    var matrixPowerMultiplications: UInt64 { qalc_flint_hold_matrix_power_multiplications(handle) }
 
     func seedBothSlots() -> [Task<Answer, Never>] {
         (0..<2).map { _ in

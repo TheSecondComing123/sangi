@@ -88,6 +88,7 @@ void qalc_flint_hold_destroy(QalcFlintHold *hold);
 void qalc_flint_hold_release(QalcFlintHold *hold);
 void qalc_flint_hold_expire(QalcFlintHold *hold);
 int qalc_flint_hold_wait(QalcFlintHold *hold, int finished);
+unsigned long long qalc_flint_hold_matrix_power_multiplications(const QalcFlintHold *hold);
 void qalc_request_hold(QalcRequest *request, const QalcFlintHold *hold);
 unsigned long long qalc_flint_started(void);
 unsigned long long qalc_flint_max_nanoseconds(void);

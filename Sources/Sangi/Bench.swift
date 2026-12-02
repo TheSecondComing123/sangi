@@ -210,7 +210,25 @@ enum Bench {
         let points = (0..<32).map { i in
             "(2^58+\(i))/(2^59+\(2 * i + 1)),(2^61+\(i * i * i))/(2^62+\(4 * i + 1))"
         }.joined(separator: ";")
-        let probes = [
+        // A dense 512-bit matrix, congruent to the identity mod 2 so it is
+        // invertible over the 512-bit composite modulus used by both probes.
+        var seed: UInt64 = 31
+        let modularMatrix = "[" + (0..<32).map { row in
+            (0..<32).map { column in
+                let chunks = (0..<8).map { chunk in
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let word = switch chunk {
+                    case 0: seed | (1 << 63)
+                    case 7: (seed & ~1) | (row == column ? 1 : 0)
+                    default: seed
+                    }
+                    let hex = String(word, radix: 16)
+                    return String(repeating: "0", count: 16 - hex.count) + hex
+                }
+                return "0x" + chunks.joined()
+            }.joined(separator: ",")
+        }.joined(separator: ";") + "]"
+        let probes: [(String, String)] = [
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
             ("poly-degree", "expand((x+1)^128)"),
@@ -232,6 +250,8 @@ enum Bench {
             ("adjacent-prime-proof", "prevprime(2^256)"),
             ("indexed-prime-cap", "nthprime(1000000)"),
             ("modular-binomial", "nCr(2000000,1000000) mod 1000000007"),
+            ("modular-matrix-power", "\(modularMatrix)^\(UInt64.max) mod 2^511"),
+            ("modular-matrix-inverse-power", "\(modularMatrix)^(-\(UInt64.max)) mod 2^511"),
             ("matrix", "det(identity(32))"),
             ("matrix-elimination", "rank(\(denseMatrix))"),
             ("characteristic-polynomial", "charpoly(\(characteristicMatrix))"),
@@ -247,11 +267,12 @@ enum Bench {
             let start = now()
             let answer = await engine.evaluate(source)
             let nativeTime = qalc_flint_max_nanoseconds()
-            let displayLimited = name == "characteristic-polynomial" && nativeTime > 0 &&
+            let modularMatrixPower = name.hasPrefix("modular-matrix-")
+            let displayLimited = (name == "characteristic-polynomial" || modularMatrixPower) && nativeTime > 0 &&
                 answer.message == "Answer is too large to display"
             let interpolationLimited = name == "poly-interpolation" && nativeTime > 0 &&
                 answer.message == "Interpolation exceeds the exact algebra size limit"
-            if (name == "adjacent-prime-proof" || name == "indexed-prime-cap"), nativeTime == 0 {
+            if (name == "adjacent-prime-proof" || name == "indexed-prime-cap" || modularMatrixPower), nativeTime == 0 {
                 throw Failure(description: "\(name) did not run in the FLINT worker")
             }
             guard displayLimited || interpolationLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {

@@ -246,6 +246,7 @@ struct FlintBarrier {
     int admitted = 0, entered = 0, finished = 0;
     bool released = false;
     std::atomic<bool> expired{false};
+    std::atomic<unsigned long long> matrixPowerMultiplications{0};
 };
 
 struct QalcFlintHold { std::shared_ptr<FlintBarrier> barrier; };
@@ -270,6 +271,10 @@ int qalc_flint_hold_wait(QalcFlintHold *hold, int finished) {
     return barrier.changed.wait_for(lock, 10s, [&] {
         return (finished ? barrier.finished : barrier.entered) == barrier.count;
     });
+}
+
+unsigned long long qalc_flint_hold_matrix_power_multiplications(const QalcFlintHold *hold) {
+    return hold->barrier->matrixPowerMultiplications.load();
 }
 
 struct QalcRequest {
@@ -1851,18 +1856,16 @@ static const char *boundFunctionArguments(int id, MathStructure &args, const Eva
     }
     if (id == FUNCTION_ID_SUM || id == FUNCTION_ID_PRODUCT)
         return exceedsRange(args[1], args[2]) ? finiteRangeLimit : nullptr;
-    if (id == FUNCTION_ID_IDENTITY || id == FUNCTION_ID_MATRIX) {
-        if (args[0].number().isGreaterThan(32) || (id == FUNCTION_ID_MATRIX && args[1].number().isGreaterThan(32)))
+    if (id == FUNCTION_ID_MATRIX) {
+        if (args[0].number().isGreaterThan(32) || args[1].number().isGreaterThan(32))
             return matrixSizeLimit;
-        if (id == FUNCTION_ID_MATRIX) {
-            for (size_t i = 0; i < args[2].size(); ++i) {
-                auto entry = evaluated(args[2][i], eo);
-                if (oversizedExact(entry, 512)) return matrixEntryLimit;
-                if (entry.isNumber()) {
-                    args[2][i] = entry;
-                    args[2].childUpdated(i + 1);
-                    args.childUpdated(3);
-                }
+        for (size_t i = 0; i < args[2].size(); ++i) {
+            auto entry = evaluated(args[2][i], eo);
+            if (oversizedExact(entry, 512)) return matrixEntryLimit;
+            if (entry.isNumber()) {
+                args[2][i] = entry;
+                args[2].childUpdated(i + 1);
+                args.childUpdated(3);
             }
         }
         return nullptr;
@@ -1927,6 +1930,9 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
                            const EvaluationOptions &eo, CalculatorSession *session = nullptr,
                            size_t *basisDimension = nullptr, std::string *note = nullptr, bool *estimate = nullptr,
                            std::shared_ptr<const CharacteristicPolynomial> *characteristic = nullptr);
+static bool calculateModularMatrixPower(MathStructure &result, const MathStructure &base,
+                                        const MathStructure &exponent, const MathStructure &modulus,
+                                        const EvaluationOptions &eo, CalculatorSession *session);
 
 static bool vectorOperand(const MathStructure &value) {
     if (!value.isVector() || !value.size() || value.size() > 4096) return false;
@@ -2122,7 +2128,8 @@ public:
         for (size_t i = 1; i <= source->countNames(); ++i) this->addName(source->getName(i));
         if constexpr (std::is_same_v<Builtin, DeterminantFunction> || std::is_same_v<Builtin, InverseFunction> ||
                       std::is_same_v<Builtin, RRefFunction> || std::is_same_v<Builtin, MatrixRankFunction> ||
-                      std::is_same_v<Builtin, TransposeFunction> || std::is_same_v<Builtin, DotProductFunction> ||
+                      std::is_same_v<Builtin, TransposeFunction> || std::is_same_v<Builtin, IdentityMatrixFunction> ||
+                      std::is_same_v<Builtin, DotProductFunction> ||
                       std::is_same_v<Builtin, NormFunction> || std::is_same_v<Builtin, MagnitudeFunction>) {
             // Check the original shape before libqalculate's argument coercion or vector broadcasting.
             this->setArgumentDefinition(1, new Argument());
@@ -2394,6 +2401,22 @@ public:
             return Builtin::calculate(result, checked, eo);
         }
         MathStructure checked(arguments);
+        if constexpr (std::is_same_v<Builtin, IdentityMatrixFunction>) {
+            // Check dimensions before the upstream argument set coerces them.
+            const auto dimension = evaluated(arguments[0], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            const bool matrix = dimension.isMatrix() && dimension.rows() && dimension.rows() == dimension.columns();
+            if (!matrix && (!exactInteger(dimension) || !dimension.number().isPositive())) {
+                runtimeFailure = {"Identity needs a positive whole-number size or a square matrix"};
+                return 0;
+            }
+            if (matrix ? dimension.rows() > 32 : dimension.number().isGreaterThan(32)) {
+                runtimeFailure = {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            checked.setChild(dimension, 1);
+            return Builtin::calculate(result, checked, eo);
+        }
         if constexpr (std::is_same_v<Builtin, PercentileFunction>) {
             Number cutoff;
             if (!datasetCount(arguments[0], 1, "percentile") || !finiteAggregate(arguments[0], "percentile", eo) ||
@@ -2807,7 +2830,7 @@ public:
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve, realDomain,
-                     matrixInvariant, interpolation, integerDivision, integerRoot };
+                     matrixInvariant, interpolation, integerDivision, integerRoot, modularMatrixPower };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2855,6 +2878,7 @@ public:
         if (auto *original = c->getActiveFunction("cross")) original->setActive(false);
         c->addFunction(new MathCommand("cross", crossProduct, 2));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
+        c->addFunction(new MathCommand("sangiMatrixPowerMod", modularMatrixPower, 3));
         c->addFunction(new MathCommand("sangiRoundNearest", nearest, 2));
         c->addFunction(new MathCommand("linsolve", affineSystem, 2));
         c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
@@ -2877,6 +2901,8 @@ public:
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
         if (!runtimeFailure.message.empty()) return 0;
+        if (operation == modularMatrixPower)
+            return calculateModularMatrixPower(result, args[0], args[1], args[2], eo, nullptr);
         if (operation == affineSystem) {
             runtimeFailure = {"Use linear solve as a whole-line command", QALC_STATUS_UNSUPPORTED};
             return 0;
@@ -3514,6 +3540,7 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
         case linear::Result::Status::tooLarge:
             runtimeFailure = {"Answer is too large to display", QALC_STATUS_SIZE_LIMIT};
             return 0;
+        case linear::Result::Status::stopped: return 0;
     }
     if (eig) return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
     if (charpoly) {
@@ -3534,6 +3561,181 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
     return 1;
 }
 
+static bool mayProduceMatrix(const MathStructure &m, const MathStructure *replacementTarget = nullptr) {
+    if (replacementTarget && m == *replacementTarget) return true;
+    const auto matrixChild = [&](size_t i) { return i < m.size() && mayProduceMatrix(m[i], replacementTarget); };
+    if (m.isVariable() && m.variable()->isKnown())
+        return static_cast<KnownVariable *>(m.variable())->get().isMatrix();
+    if (m.isFunction()) {
+        switch (m.function()->id()) {
+            case FUNCTION_ID_IDENTITY: case FUNCTION_ID_MATRIX: case FUNCTION_ID_TRANSPOSE:
+            case FUNCTION_ID_RREF: case FUNCTION_ID_RESHAPE: case FUNCTION_ID_VERTCAT: case FUNCTION_ID_HORZCAT:
+            case FUNCTION_ID_ADJOINT: case FUNCTION_ID_COFACTOR: case FUNCTION_ID_KRONECKER_PRODUCT:
+                return true;
+            case FUNCTION_ID_INVERSE: return m.size() == 1 && (m[0].isVector() || matrixChild(0));
+            case FUNCTION_ID_MOD: return m.size() == 2 && matrixChild(0);
+            case FUNCTION_ID_IF:
+                if (m.size() >= 3 && m[0].isNumber()) {
+                    const auto flag = m[0].number().getBoolean();
+                    if (flag == 0 || flag == 1) return matrixChild(flag ? 1 : 2);
+                }
+                return matrixChild(1) || matrixChild(2);
+            case FUNCTION_ID_REPLACE:
+                return matrixChild(0) || (m.size() >= 3 && !m[1].isVector() &&
+                    matrixChild(2) && mayProduceMatrix(m[0], &m[1]));
+            default: break;
+        }
+        const auto op = matrixOperation(m.function());
+        using Op = linear::Operation;
+        if (op == Op::modularInverse) return m.size() == 2 && (m[0].isVector() || matrixChild(0));
+        return op == Op::rref || op == Op::conjugateTranspose || op == Op::nullspace ||
+            m.function()->referenceName() == "sangiMatrixPowerMod";
+    }
+    if (m.isVector()) {
+        for (size_t i = 0; i < m.size(); ++i)
+            if (m[i].isVector()) return true;
+        return false;
+    }
+    if (m.isPower() || m.isNegate() || m.isInverse() || m.isDivision())
+        return matrixChild(0);
+    if (m.isMultiplication() || m.isAddition()) {
+        for (size_t i = 0; i < m.size(); ++i)
+            if (matrixChild(i)) return true;
+    }
+    return false;
+}
+
+static bool prepareModularMatrixPowers(MathStructure &m, MathFunction *operation,
+                                       const MathStructure *replacementTarget = nullptr) {
+    const bool replacesByMatrix = isCall(m, FUNCTION_ID_REPLACE) && m.size() >= 3 &&
+        !m[1].isVector() && mayProduceMatrix(m[2], replacementTarget);
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (prepareModularMatrixPowers(m[i], operation, i == 0 && replacesByMatrix ? &m[1] : replacementTarget)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    if (!isCall(m, FUNCTION_ID_MOD) || m.size() != 2 || !m[0].isPower() ||
+        m[0].size() != 2 || !mayProduceMatrix(m[0][0], replacementTarget)) return changed;
+    // Keep the base and exponent separate even inside a lazy calculator
+    // callback, where evaluation cannot reach the FLINT worker prepass.
+    const auto base = m[0][0], exponent = m[0][1], modulus = m[1];
+    m.set(operation, &base, &exponent, &modulus, nullptr);
+    return true;
+}
+
+static bool calculateModularMatrixPower(MathStructure &result, const MathStructure &operand,
+                                        const MathStructure &exponent, const MathStructure &modulus,
+                                        const EvaluationOptions &eo, CalculatorSession *session) {
+    const auto base = evaluated(operand, eo);
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (!base.isMatrix()) {
+        if (!base.representsScalar() || operand.isVector()) {
+            runtimeFailure = {"Expected a rectangular matrix"};
+            return false;
+        }
+        // Keep the scalar operands as authored so libqalculate chooses the same mod path.
+        auto power = operand;
+        power.raise(exponent);
+        if (indeterminate(power, eo, false)) {
+            runtimeFailure = {"Undefined", QALC_STATUS_UNDEFINED};
+            return false;
+        }
+        result.set(shared()->getFunctionById(FUNCTION_ID_MOD), &power, &modulus, nullptr);
+        result.eval(eo);
+        return !CALCULATOR->aborted() && runtimeFailure.message.empty();
+    }
+    const auto size = base.rows();
+    if (!size || size != base.columns()) {
+        runtimeFailure = {"Expected a square matrix"};
+        return false;
+    }
+    if (size > 32) {
+        runtimeFailure = {matrixSizeLimit, QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    const auto n = evaluated(exponent, eo), m = evaluated(modulus, eo);
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (!exactInteger(n) || n.isApproximate()) {
+        runtimeFailure = {"Matrix power needs a whole-number exponent"};
+        return false;
+    }
+    if (!exactInteger(m) || m.isApproximate() || m.number().isLessThan(2)) {
+        runtimeFailure = {"Matrix power needs a whole-number modulus of at least 2"};
+        return false;
+    }
+    if (oversizedExact(n, 64)) {
+        runtimeFailure = {"Matrix power exponents are limited to 64 bits", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    if (oversizedExact(m, 512)) {
+        runtimeFailure = {"Matrix power moduli are limited to 512 bits", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    linear::Matrix input{size, size, {}};
+    input.entries.reserve(size * size);
+    size_t entryBits = 0;
+    for (size_t row = 0; row < size; ++row) {
+        for (size_t column = 0; column < size; ++column) {
+            const auto &entry = base[row][column];
+            if (!exactInteger(entry) || entry.isApproximate()) {
+                runtimeFailure = {"Modular matrix power needs whole-number entries"};
+                return false;
+            }
+            if (oversizedExact(entry, 512)) {
+                runtimeFailure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
+                return false;
+            }
+            const auto &value = entry.number().internalRational();
+            entryBits = std::max(entryBits, mpz_sizeinbase(mpq_numref(value), 2));
+            input.entries.emplace_back(value);
+        }
+    }
+    const mpz_class power(integer(n.number())), mod(integer(m.number()));
+    const auto barrier = session ? session->owner().hold : nullptr;
+    std::optional<linear::Result> calculated;
+    if (size <= 4 && entryBits <= 64 && mpz_sizeinbase(mod.get_mpz_t(), 2) <= 64 &&
+        mpz_sizeinbase(power.get_mpz_t(), 2) <= 16) {
+        calculated = linear::powerMod(input, power, mod, [] { return CALCULATOR->aborted(); },
+                                     barrier ? &barrier->matrixPowerMultiplications : nullptr);
+    } else {
+        if (!session) {
+            runtimeFailure = {"Calculate the large modular matrix power separately", QALC_STATUS_UNSUPPORTED};
+            return false;
+        }
+        const auto stopped = std::make_shared<std::atomic<bool>>(false);
+        auto calculate = [input = std::move(input), power, mod, stopped, barrier] {
+            return linear::powerMod(input, power, mod, [stopped] { return stopped->load(); },
+                                    barrier ? &barrier->matrixPowerMultiplications : nullptr);
+        };
+        const auto job = FlintJob<linear::Result>::start(std::move(calculate), session);
+        if (!job) {
+            if (session->running()) runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+            return false;
+        }
+        calculated = job->wait(*session, session->owner().deadline);
+        *stopped = true;
+    }
+    if (!calculated || CALCULATOR->aborted()) return false;
+    using Status = linear::Result::Status;
+    switch (calculated->status) {
+        case Status::ok:
+            result = nativeMatrix(calculated->matrix);
+            return true;
+        case Status::noInverse:
+            runtimeFailure = {"Matrix has no inverse mod " + mod.get_str(), QALC_STATUS_UNDEFINED};
+            return false;
+        case Status::tooLarge:
+            runtimeFailure = {"Answer is too large to display", QALC_STATUS_SIZE_LIMIT};
+            return false;
+        case Status::stopped: return false;
+        default:
+            runtimeFailure = {"Couldn't verify the inverse", QALC_STATUS_UNSUPPORTED};
+            return false;
+    }
+}
+
 static void registerMathFunctions(Calculator *c) {
     MathCommand::install(c);
     StatisticsAggregate::install(c);
@@ -3547,10 +3749,34 @@ static const MathStructure *findAlgebraSymbol(const MathStructure &m, const std:
 
 // Resolve matrix work before entering libqalculate's calculation frames when
 // the parent eagerly consumes its arguments. Leave lazy/binding calls alone.
-static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo) {
+static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo,
+                               MatrixForm *form = nullptr) {
     if (!session.running() || !runtimeFailure.message.empty()) return false;
+    auto *powerMod = m.isFunction() ? shared()->getActiveFunction("sangiMatrixPowerMod") : nullptr;
+    if (powerMod && m.size() == 3 && m.function() == powerMod) {
+        // Resolve the operands without ever evaluating the ordinary power.
+        for (size_t i = 0; i < m.size(); ++i)
+            if (resolveMatrixCalls(m[i], session, eo)) m.childUpdated(i + 1);
+        if (!session.running() || !runtimeFailure.message.empty()) return false;
+        MathStructure value;
+        if (!calculateModularMatrixPower(value, m[0], m[1], m[2], eo, &session)) return false;
+        m = std::move(value);
+        if (form && m.isMatrix()) *form = MatrixForm::residues;
+        return true;
+    }
     if (m.isFunction()) {
         const auto id = m.function()->id();
+        if (id == FUNCTION_ID_IF && (m.size() == 3 || (m.size() == 4 && (m[3].isZero() || m[3].isOne()))) &&
+            simpleConstant(m[0]) && m.containsFunction(powerMod)) {
+            const auto condition = evaluated(m[0], eo);
+            if (!condition.isNumber()) return false;
+            const auto flag = condition.number().getBoolean();
+            if (flag != 0 && flag != 1) return false;
+            auto branch = m[flag ? 1 : 2];
+            if (!resolveMatrixCalls(branch, session, eo, form)) return false;
+            m = std::move(branch);
+            return true;
+        }
         // Differentiate or substitute into the polynomial produced by the call.
         // Leave declarations, replacement values and derivative orders alone.
         if ((id == FUNCTION_ID_REPLACE || id == FUNCTION_ID_DIFFERENTIATE || id == FUNCTION_ID_SOLVE) && m.size() >= 2 &&
@@ -3568,7 +3794,8 @@ static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, con
         if (!matrixOperation(m.function()) && id != FUNCTION_ID_VECTOR && id != FUNCTION_ID_TRANSPOSE &&
             id != FUNCTION_ID_MATRIX && id != FUNCTION_ID_IDENTITY && id != FUNCTION_ID_MOD &&
             id != FUNCTION_ID_REM && id != FUNCTION_ID_ABS && id != FUNCTION_ID_ELEMENT &&
-            id != FUNCTION_ID_DOT_PRODUCT && id != FUNCTION_ID_NORM && id != FUNCTION_ID_MAGNITUDE) return false;
+            id != FUNCTION_ID_DOT_PRODUCT && id != FUNCTION_ID_NORM && id != FUNCTION_ID_MAGNITUDE &&
+            !((id == FUNCTION_ID_SQRT || id == FUNCTION_ID_TOTAL) && m.containsFunction(powerMod))) return false;
     } else if (!m.isVector() && !m.isAddition() && !m.isMultiplication() && !m.isPower() &&
                !m.isDivision() && !m.isInverse() && !m.isNegate() && !m.isComparison()) return false;
     bool changed = false;
@@ -8561,6 +8788,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
         c->parse(&parsed, from, syntax);
     }
+    auto *matrixPowerMod = c->getActiveFunction("sangiMatrixPowerMod");
+    const auto prepareMatrixPowers = [&](MathStructure &expression) {
+        return expression.containsFunction(c->getFunctionById(FUNCTION_ID_MOD)) &&
+            prepareModularMatrixPowers(expression, matrixPowerMod);
+    };
+    const bool preparedMatrixPowers = !formatOnly && prepareMatrixPowers(parsed);
     auto *characteristicFunction = c->getActiveFunction("charpoly");
     const QalcValue *retainedCharacteristic = formatOnly ? request.formatted : nullptr;
     bool nestedCharacteristic = !formatOnly && parsed.containsFunction(characteristicFunction);
@@ -9321,7 +9554,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     MathStructure result, prepared(parsed);
     RewriteProgress rewriteProgress;
     bool preserveSymbolic = false;
-    bool boolean = false, changed = resolvedInterpolation, composite_modulus = false;
+    bool boolean = false, changed = resolvedInterpolation || preparedMatrixPowers, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
     std::optional<NormalTail> normalTail;
@@ -9441,6 +9674,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         if (degrees) {
             prepared = c->parse(from, angleSyntax);
+            prepareMatrixPowers(prepared);
             reuseInterpolation(prepared);
             for (size_t i = 1; i < prepared.size(); ++i) {
                 if (applyAngleDefaults(c, prepared[i], true)) prepared.childUpdated(i + 1);
@@ -9458,6 +9692,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     } else if (!undefined && !factor && !expand && parsed.containsUnknowns()) {
         if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT)) {
             prepared = c->parse(from, angleSyntax);
+            prepareMatrixPowers(prepared);
             reuseInterpolation(prepared);
         }
         if (simplify || nestedRewrite)
@@ -9554,7 +9789,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                     changed = true;
                 }
             }
-        } else if (!integral_context.active) changed |= resolveMatrixCalls(prepared, session, eo);
+        } else if (!integral_context.active) {
+            changed |= resolveMatrixCalls(prepared, session, eo, units.empty() ? &matrixForm : nullptr);
+        }
     }
     if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
     const std::string divisor = parsed.size() != 1 ? "" : isCall(parsed, FUNCTION_ID_TOTIENT) ? "phi" :
@@ -10070,8 +10307,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             integral_error = error;
         if (integral_context.active) c->clearMessages();
     }
-    if (!boolean && (isCall(parsed, FUNCTION_ID_POWER_MOD) ||
-        (isCall(parsed, FUNCTION_ID_MOD) && parsed.size() == 2 && parsed[0].isPower())) && parsed.size()) {
+    if (!boolean && matrixForm != MatrixForm::residues && parsed.size() && (isCall(parsed, FUNCTION_ID_POWER_MOD) ||
+        (isCall(parsed, FUNCTION_ID_MOD) && parsed.size() == 2 && parsed[0].isPower()) ||
+        (parsed.isFunction() && parsed.function() == matrixPowerMod))) {
         c->beginTemporaryStopMessages();
         const auto modulus = evaluated(parsed[parsed.size() - 1], eo);
         if (exactInteger(modulus) && mpz_fits_ulong_p(integer(modulus.number())) && flintPrime(integer(modulus.number()))) {

@@ -93,6 +93,7 @@ final class BarModel {
     /// What the bar draws. The previous result is held until the new one lands (at most 150 ms), and Recent stays
     /// after the first key, so the bar resizes once instead of collapsing and regrowing on every keystroke.
     struct Shown {
+        var input: String
         var answer: String
         var approximate: Bool
         var tree: MathNode?
@@ -157,7 +158,8 @@ final class BarModel {
         let footer = footer
         let missingTargetShowsBase = pendingConversionSource != nil
         let showForms = !missingTargetShowsBase
-        return Shown(answer: summary ?? answer, approximate: approximate, tree: summary == nil ? tree : nil,
+        return Shown(input: presentedInput ?? input, answer: summary ?? answer, approximate: approximate,
+                     tree: summary == nil ? tree : nil,
                      form: shownForm, forms: showForms ? forms : [], moreForms: showForms ? moreForms : [],
                      deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
                      summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle, plotNote: plotNote,

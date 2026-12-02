@@ -1439,7 +1439,10 @@ struct Reading: Equatable {
                 if let inverse = left.wholeMatch(of: /inv\s*\((.+)\)/.ignoresCase()),
                    Self.split(inverse.1, on: ",").count == 1 {
                     s = "modinv(\(inverse.1), \(operand))"
-                } else { s = "mod(\(left), \(operand))" }
+                } else {
+                    // Keep the power inside mod so the engine can use modular arithmetic before exponentiating.
+                    s = "mod(\(left), \(operand))"
+                }
             }
         }
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }

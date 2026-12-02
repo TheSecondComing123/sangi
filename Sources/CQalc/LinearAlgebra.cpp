@@ -3,6 +3,8 @@
 #include <flint/fmpq_mat.h>
 #include <flint/fmpq_poly.h>
 #include <flint/fmpz.h>
+#include <flint/fmpz_mod.h>
+#include <flint/fmpz_mod_mat.h>
 #include <algorithm>
 
 namespace linear {
@@ -40,7 +42,8 @@ bool readMatrix(RationalMatrix &native, Matrix &result) {
     return true;
 }
 
-Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const mpz_class &modulus, Matrix &output) {
+Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const mpz_class &modulus,
+                             Matrix &output, bool forDisplay) {
     const auto size = input.rows;
     output = {size, size, {}};
     output.entries.reserve(size * size);
@@ -57,7 +60,7 @@ Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const
             residue *= numerator;
             mpz_mod(residue.get_mpz_t(), residue.get_mpz_t(), mod);
             bytes += mpz_sizeinbase(residue.get_mpz_t(), 10) + 3;
-            if (bytes > 20'000) return Result::Status::tooLarge;
+            if (forDisplay && bytes > 20'000) return Result::Status::tooLarge;
             output.entries.emplace_back(residue);
         }
     }
@@ -75,6 +78,45 @@ Result::Status reduceInverse(RationalMatrix &inverse, const Matrix &input, const
     }
     return Result::Status::ok;
 }
+
+void load(RationalMatrix &destination, const Matrix &source) {
+    for (slong row = 0; row < destination.value->r; ++row)
+        for (slong column = 0; column < destination.value->c; ++column)
+            fmpq_set_mpq(destination.at(row, column), source.entries[row * source.columns + column].get_mpq_t());
+}
+
+Result::Status invertModular(RationalMatrix &input, const Matrix &original, const mpz_class &modulus,
+                              Matrix &output, bool forDisplay) {
+    RationalMatrix inverse(input.value->r, input.value->c);
+    // An integer matrix is a unit modulo m exactly when its rational inverse
+    // exists and every reduced denominator is a unit modulo m.
+    if (modulus != 1 && !fmpq_mat_inv(inverse.value, input.value)) return Result::Status::noInverse;
+    // The zero ring has 0 = 1. Its zero inverse is checked against the zero identity.
+    return reduceInverse(inverse, original, modulus, output, forDisplay);
+}
+
+struct Modulus {
+    fmpz_mod_ctx_t value;
+    explicit Modulus(const mpz_class &modulus) {
+        fmpz_t native;
+        fmpz_init(native);
+        fmpz_set_mpz(native, modulus.get_mpz_t());
+        fmpz_mod_ctx_init(value, native);
+        fmpz_clear(native);
+    }
+    Modulus(const Modulus &) = delete;
+    ~Modulus() { fmpz_mod_ctx_clear(value); }
+};
+
+struct ModularMatrix {
+    fmpz_mod_mat_t value;
+    const Modulus &modulus;
+    ModularMatrix(slong size, const Modulus &modulus) : modulus(modulus) {
+        fmpz_mod_mat_init(value, size, size, modulus.value);
+    }
+    ModularMatrix(const ModularMatrix &) = delete;
+    ~ModularMatrix() { fmpz_mod_mat_clear(value, modulus.value); }
+};
 
 } // namespace
 
@@ -115,9 +157,7 @@ std::size_t characteristicBits(const Matrix &matrix, std::size_t limit) {
 Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus) {
     const slong rows = matrix.rows, columns = matrix.columns;
     RationalMatrix input(rows, columns);
-    for (slong row = 0; row < rows; ++row)
-        for (slong column = 0; column < columns; ++column)
-            fmpq_set_mpq(input.at(row, column), matrix.entries[row * columns + column].get_mpq_t());
+    load(input, matrix);
 
     Result result;
     switch (operation) {
@@ -158,19 +198,14 @@ Result compute(Operation operation, const Matrix &matrix, const mpz_class &modul
         // These scalar-entry operations are handled by the calculator bridge.
         result.status = Result::Status::verificationFailed;
         break;
-    case Operation::inverse:
     case Operation::modularInverse: {
-        const bool modular = operation == Operation::modularInverse;
+        result.status = invertModular(input, matrix, modulus, result.matrix, true);
+        break;
+    }
+    case Operation::inverse: {
         RationalMatrix inverse(rows, columns);
-        if (modular && modulus == 1) {
-            // The zero ring has 0 = 1. Verify against its zero identity below.
-            result.status = reduceInverse(inverse, matrix, modulus, result.matrix);
-        } else if (!fmpq_mat_inv(inverse.value, input.value)) {
-            result.status = modular ? Result::Status::noInverse : Result::Status::singular;
-        } else if (modular) {
-            // An integer matrix is a unit modulo m exactly when its rational inverse
-            // exists and every reduced denominator is a unit modulo m.
-            result.status = reduceInverse(inverse, matrix, modulus, result.matrix);
+        if (!fmpq_mat_inv(inverse.value, input.value)) {
+            result.status = Result::Status::singular;
         } else if (!readMatrix(inverse, result.matrix)) {
             result.status = Result::Status::tooLarge;
         }
@@ -204,6 +239,59 @@ Result compute(Operation operation, const Matrix &matrix, const mpz_class &modul
         }
         break;
     }
+    }
+    return result;
+}
+
+Result powerMod(const Matrix &matrix, const mpz_class &exponent, const mpz_class &modulus,
+                const std::function<bool()> &stopped, std::atomic<unsigned long long> *multiplyCount) {
+    using Status = Result::Status;
+    if (stopped()) return {Status::stopped};
+    const slong size = matrix.rows;
+    Matrix inverse;
+    if (exponent < 0) {
+        RationalMatrix input(size, size);
+        load(input, matrix);
+        const auto status = invertModular(input, matrix, modulus, inverse, false);
+        if (status != Status::ok) return {status};
+    }
+    const auto &entries = exponent < 0 ? inverse.entries : matrix.entries;
+    const Modulus mod(modulus);
+    ModularMatrix base(size, mod), power(size, mod), scratch(size, mod);
+    fmpz_mod_mat_one(power.value, mod.value);
+    for (slong row = 0; row < size; ++row) {
+        for (slong column = 0; column < size; ++column) {
+            auto *entry = fmpz_mod_mat_entry(base.value, row, column);
+            fmpz_set_mpz(entry, mpq_numref(entries[row * size + column].get_mpq_t()));
+            fmpz_mod_set_fmpz(entry, entry, mod.value);
+        }
+    }
+    const auto multiply = [&](ModularMatrix &left, const ModularMatrix &right) {
+        if (stopped()) return false;
+        fmpz_mod_mat_mul(scratch.value, left.value, right.value, mod.value);
+        if (multiplyCount) ++*multiplyCount;
+        fmpz_mod_mat_swap(left.value, scratch.value, mod.value);
+        return true;
+    };
+    mpz_class magnitude = abs(exponent);
+    while (magnitude != 0) {
+        if (mpz_odd_p(magnitude.get_mpz_t()) && !multiply(power, base)) return {Status::stopped};
+        magnitude >>= 1;
+        if (magnitude != 0 && !multiply(base, base)) return {Status::stopped};
+    }
+    if (stopped()) return {Status::stopped};
+    Result result;
+    result.matrix = {matrix.rows, matrix.columns, {}};
+    result.matrix.entries.reserve(entries.size());
+    std::size_t bytes = 0;
+    mpz_class entry;
+    for (slong row = 0; row < size; ++row) {
+        for (slong column = 0; column < size; ++column) {
+            fmpz_get_mpz(entry.get_mpz_t(), fmpz_mod_mat_entry(power.value, row, column));
+            bytes += mpz_sizeinbase(entry.get_mpz_t(), 10) + 3;
+            if (bytes > 20'000) return {Status::tooLarge};
+            result.matrix.entries.emplace_back(entry);
+        }
     }
     return result;
 }

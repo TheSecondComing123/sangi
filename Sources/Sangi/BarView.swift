@@ -15,7 +15,8 @@ struct BarView: View {
     var body: some View {
         let hint = model.argumentHint
         let shown = model.shown
-        let isLong = shown.summary == nil && (answerSize.width > 380 || answerSize.height > longHeight)
+        let isLong = shown.summary == nil &&
+            (answerSize.width > 380 || answerSize.height > longHeight || residuesNeedSeparateRow(shown))
         CardHeight {
             VStack(alignment: .leading, spacing: 0) {
                 inputRow(shown, isLong: isLong)
@@ -183,6 +184,19 @@ struct BarView: View {
     private var longHeight: CGFloat { min(Theme.longAnswerHeight * scale, 320) }
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
+
+    private func residuesNeedSeparateRow(_ shown: BarModel.Shown) -> Bool {
+        guard scale > 1, shown.forms.contains(.residues), shown.input.utf16.count <= Reading.previewLimit else {
+            return false
+        }
+        let inputWidth = (shown.input as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width
+        let fullField = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap
+        let relation = ("=" as NSString).size(withAttributes: [.font: Theme.appKitMath(relationSize)]).width
+            + 2 * relationSize * Theme.relationSpace
+        let copy = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
+        let inlineField = fullField - answerSize.width - relation - Theme.rowGap - copy
+        return inputWidth <= fullField && inputWidth > inlineField
+    }
 
     private func answerLabel(_ shown: BarModel.Shown) -> String {
         let value = model.held == nil ? model.spokenAnswer :
