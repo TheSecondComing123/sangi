@@ -147,6 +147,7 @@ struct Answer: Sendable {
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
     func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
         isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
+            native?.pairedScalar == true ||
             form == .dms || input.hasPrefix("≈ "))
     }
     var searchRange: String? {
@@ -160,7 +161,7 @@ struct Answer: Sendable {
 
     @MainActor var spoken: String {
         switch tree {
-        case .solutions, .solutionSet: return tree?.spoken ?? text
+        case .solutions, .solutionSet, .lineFit: return tree?.spoken ?? text
         default: break
         }
         return (approximate ? "approximately " : "") + (tree?.spoken ?? text)
@@ -278,6 +279,8 @@ struct NativeResultMetadata: Decodable, Sendable {
     let decimalDigits: Int
     let measurementDecimal: Bool
     let statistics: Bool?
+    let pairedScalar: Bool?
+    let pairedGeometry: Bool?
     let conversion: Bool
     let authoredConstant: Bool
     let authoredUncertainty: Bool
@@ -442,7 +445,7 @@ final class Engine: Sendable {
         if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
             return await format(FormRequest(.factored), value: value, math: math)
         }
-        if (answer.isAffineSystem || answer.isCharacteristicPolynomial || answer.isRealSet ||
+        if (answer.isAffineSystem || answer.isCharacteristicPolynomial || answer.isRealSet || answer.kind == .lineFit ||
             answer.native?.kind == .closedSum || answer.native?.kind == .series),
            answer.authoredForm == .latex, let latex = answer.tree?.latex {
             var shown = answer
@@ -452,7 +455,7 @@ final class Engine: Sendable {
         let explicit = answer.mixedUnitsRequest ?? answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap {
                 $0.isNumberView || $0 == .dms || $0 == .mixedUnits || $0.id.isComplexView || $0.isRewrite && !answer.isPolynomial || $0 == .augmentedRREF && answer.isAffineSystem ||
-                    $0 == .coefficients && answer.isCharacteristicPolynomial ||
+                    $0 == .coefficients && (answer.isCharacteristicPolynomial || answer.kind == .lineFit) ||
                     $0 == .inequality && answer.isRealSet ? FormRequest($0.id) : nil
             }
         guard !answer.isError, !answer.stopped, let value = answer.value,

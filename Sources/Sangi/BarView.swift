@@ -221,6 +221,7 @@ struct BarView: View {
         if case .solutionSet = shown.tree { return true }
         if case .interval = shown.tree { return true }
         if case .realSet = shown.tree { return true }
+        if case .lineFit = shown.tree { return true }
         if shown.form == .congruence || shown.form == .bezout { return true }
         return false
     }
@@ -255,6 +256,22 @@ struct BarView: View {
                             .lineSpacing(4)
                             .e2eGlyph(text, region: "answer")
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollIndicators(.never)
+                    .frame(maxHeight: longHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if case .lineFit(_, _, nil, _) = shown.tree, let tree = shown.tree {
+                    ScrollView {
+                        ViewThatFits(in: .horizontal) {
+                            MathView(node: tree, size: Theme.answerSize * scale, muted: shown.stale).fixedSize()
+                            ScrollView(.horizontal) {
+                                MathView(node: tree, size: Theme.answerSize * scale, muted: shown.stale, stackedFit: true)
+                                    .fixedSize()
+                            }
+                            .scrollIndicators(.never)
+                        }
+                        .e2eGlyphs("answer")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollIndicators(.never)
                     .frame(maxHeight: longHeight)

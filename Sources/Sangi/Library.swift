@@ -107,6 +107,8 @@ struct LibraryEntry: Sendable {
         .init("pvar values", "population variance, divisor n", "pvar([1,2,3])", aliases: ["varp"]),
         .init("cov x y", "sample covariance, divisor n − 1", "cov([1,2,3],[3,2,1])", aliases: ["covar"]),
         .init("pcov x y", "population covariance, divisor n", "pcov([1,2,3],[3,2,1])"),
+        .init("linreg x y", "least-squares line fit", "linreg([1,2,3],[2,4,6])"),
+        .init("weightedmean values weights", "mean with nonnegative weights", "weightedmean([10,20],[1,3])"),
         .init("percentile data percent method", "percentile from 0 to 100, method 7 by default", "percentile([1,2,3,4], 25)",
               note: "is optional (1–9)"),
         .init("quantile data p", "quantile from 0 to 1", "quantile([1,2,3,4],0.25)"),
@@ -146,6 +148,7 @@ struct LibraryEntry: Sendable {
               "charpoly([1,2;3,4], λ)", note: "defaults to λ"),
         .init("trace matrix", "sum the main diagonal of a square matrix", "trace([1,2;3,4])"),
         .init("conjtranspose matrix", "take the conjugate transpose", "conjtranspose([1+i,2;3,i])"),
+        .init("corr x y", "pearson correlation", "corr([1,2,3],[2,3,5])", aliases: ["cor", "correl", "pearson"]),
         .init("nsolve f x lo hi", "find a real root on an interval", "nsolve(cos(x)=x, x, 0, 1)", previewForm: .decimal),
         .init("eig matrix", "eigenvalues with multiplicity", "eig([1, 2; 3, 4])", aliases: ["eigvals", "eigenvalues"]),
         .init("dot a b", "sum of component products", "dot([1,2],[3,4])"),
@@ -175,6 +178,8 @@ struct LibraryEntry: Sendable {
         .init("rem a b", "remainder after truncating division", "rem(-17, 5)"),
         .init("date year month day", "Gregorian calendar date", "date(2024,2,29) + 1 day", previewForm: .date),
         .init("days start end", "whole days between dates", "days(date(2024,2,28),date(2024,3,1))"),
+        .init("distance p q", "euclidean distance between points", "distance([0,0],[3,4])", aliases: ["dist"]),
+        .init("hypot a b", "hypotenuse from two legs", "hypot(3,4)"),
     ]
 
     private static let modularInverse = Self("inv a m", "modular or matrix inverse", "inv(3, 7)",
@@ -185,10 +190,7 @@ struct LibraryEntry: Sendable {
               id: "inverse-matrix-modular", operand: .matrix),
     ]
     static let inverseCompletions = [inverseOverloads[0], modularInverse, inverseOverloads[1]]
-    private static let deferredEntries: [Self] = [
-        .init("distance a b", "euclidean distance", "distance([0,0],[3,4])", aliases: ["dist"], shipped: false),
-    ]
-    static let bySpelling = Dictionary(grouping: (entries + inverseOverloads + deferredEntries).flatMap { entry in
+    static let bySpelling = Dictionary(grouping: (entries + inverseOverloads).flatMap { entry in
         ([entry.name] + entry.aliases).map { ($0.lowercased(), entry) }
     }, by: { $0.0 }).mapValues { $0.map(\.1) }
     static let byName = bySpelling.compactMapValues(\.first)

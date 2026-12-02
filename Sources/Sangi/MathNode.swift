@@ -148,6 +148,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case realSet(RealSetNotation)
     case bigO(MathNode)
     case closedSum(variable: String, lower: String, formula: MathNode)
+    case lineFit(slope: MathNode, intercept: MathNode, equation: MathNode?, approximate: Bool)
     case solutions(String, approximate: Bool, [MathNode], compact: MathNode? = nil)
     case plusMinus(MathNode?, MathNode)
     case solutionSet(String, complex: Bool, excluding: [MathNode], restricted: Bool)
@@ -226,6 +227,10 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("closed-sum", 1):
             guard rest.count == 3, let lower = rest[1] as? String else { return nil }
             self = .closedSum(variable: string, lower: lower, formula: children[0])
+        case ("line-fit", 2...3):
+            guard let approximate = rest.first as? Bool, rest.count == children.count + 1 else { return nil }
+            self = .lineFit(slope: children[0], intercept: children[1],
+                            equation: children.count == 3 ? children[2] : nil, approximate: approximate)
         case ("real-set", _) where rest.count >= 3:
             guard let variable = rest[0] as? String, let domain = rest[1] as? Bool,
                   let inequality = rest[2] as? Bool else { return nil }

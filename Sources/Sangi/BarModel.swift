@@ -1690,7 +1690,7 @@ final class BarModel {
             let retainedRequest = displayRequest ?? automatic ?? radix ?? machine ?? mixedUnits ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
-            case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals, .series: break
+            case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals, .series, .equation: break
             case .factored where exact.native?.kind == .closedSum: break
             case .decimal where exact.native?.measurement != nil || exact.isBracketedSolve && exact.retainedFidelity == .estimate: break
             case let form where form.isIntegerView:

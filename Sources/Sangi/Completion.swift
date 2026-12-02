@@ -152,7 +152,8 @@ enum Completion: Equatable {
         // Keep short prefixes useful across functions. Expand the inverse signatures once the name is identified.
         let entries = wordPrefix == "inv" ? LibraryEntry.inverseCompletions : LibraryEntry.entries
         let library = entries.lazy.filter { entry in
-            let matchAliases = ["nCr", "nPr"].contains(entry.name) || entry.name == "norminv" && wordPrefix.count > 3
+            let matchAliases = ["nCr", "nPr"].contains(entry.name) ||
+                entry.name == "norminv" && wordPrefix.count > 3 || entry.name == "corr" && wordPrefix.count >= 3
             return entry.shipped && (entry.name.lowercased().hasPrefix(wordPrefix) ||
                 matchAliases && entry.aliases.contains { $0.hasPrefix(wordPrefix) })
                 && (entry.name != prefix || !entry.arguments.isEmpty)

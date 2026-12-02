@@ -194,7 +194,15 @@ struct MeasuredValue {
     Number uncertainty;
 };
 
+struct LineFit {
+    Number slope;
+    Number intercept;
+
+    bool approximate() const { return slope.isApproximate() || intercept.isApproximate(); }
+};
+
 enum class DistributionResult { none, value, estimate };
+enum class PairedScalar { none, derived, statistics, geometry };
 // Two integers of this size fit in the 20,000-byte fraction display.
 static constexpr unsigned distributionFractionBits = 32'000;
 
@@ -229,6 +237,8 @@ struct QalcValue {
     std::optional<MeasuredValue> measurement;
     bool authoredAngleUncertainty = false;
     DistributionResult distribution = DistributionResult::none;
+    std::optional<LineFit> lineFit;
+    PairedScalar pairedScalar = PairedScalar::none;
 };
 
 struct EvaluationEvidence {
@@ -247,6 +257,7 @@ struct EvaluationEvidence {
     bool estimate = false, spectrumEstimate = false;
     bool measurementDecimal = false;
     bool statistics = false;
+    PairedScalar pairedScalar = PairedScalar::none;
     bool conversion = false;
     bool authoredConstant = false;
     bool authoredUncertainty = false;
@@ -1739,6 +1750,7 @@ struct RuntimeFailure {
 static thread_local RuntimeFailure runtimeFailure;
 static thread_local bool usedSpectrumEstimate;
 static thread_local DistributionResult usedDistribution;
+static thread_local bool usedPairedScalar;
 
 struct InterpolationDataScope {
     static thread_local bool active;
@@ -2084,6 +2096,43 @@ static bool vectorOperand(const MathStructure &value) {
     return true;
 }
 
+static bool authoredUncertainty(const MathStructure &parsed);
+
+// Bound intermediate denominator growth as well as the size of any one observation.
+static constexpr unsigned pairedArithmeticBits = 8192;
+
+static bool boundedPaired(const Number &value) {
+    if (value.isRational() &&
+        (mpz_sizeinbase(mpq_numref(value.internalRational()), 2) > pairedArithmeticBits ||
+         mpz_sizeinbase(mpq_denref(value.internalRational()), 2) > pairedArithmeticBits)) {
+        runtimeFailure = {"Paired calculations are limited to 8,192-bit fractions", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    return true;
+}
+
+static bool boundedPaired(const MathStructure &value) { return !value.isNumber() || boundedPaired(value.number()); }
+
+static bool boundedPairedExpression(const MathStructure &value, unsigned &nodes) {
+    if (++nodes > 128) {
+        runtimeFailure = {"Paired calculations need simpler data values", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    if (!boundedPaired(value)) return false;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (!boundedPairedExpression(value[i], nodes)) return false;
+    return true;
+}
+
+enum class DatasetCheck { legacy, bounded, points };
+
+static bool uncertainObservation(const MathStructure &value) {
+    if (value.isNumber()) return value.number().isInterval() && value.number().precision(1) < 8;
+    for (size_t i = 0; i < value.size(); ++i)
+        if (uncertainObservation(value[i])) return true;
+    return false;
+}
+
 static bool datasetCount(const MathStructure &data, size_t minimum, const std::string &name) {
     if (data.size() > 4096) {
         runtimeFailure = {datasetSizeLimit, QALC_STATUS_SIZE_LIMIT};
@@ -2099,7 +2148,12 @@ static bool datasetCount(const MathStructure &data, size_t minimum, const std::s
 // Preserve the vector's shape while resolving entries. A computed vector-valued
 // entry is not another set of observations.
 static bool realDataset(const MathStructure &input, MathStructure &data, size_t minimum,
-                        const std::string &name, const EvaluationOptions &eo, const char *shape) {
+                        const std::string &name, const EvaluationOptions &eo, const char *shape,
+                        DatasetCheck check = DatasetCheck::legacy) {
+    if (check == DatasetCheck::points && authoredUncertainty(input)) {
+        runtimeFailure = {name + " needs point values without uncertainty"};
+        return false;
+    }
     if (isCall(input, FUNCTION_ID_VECTOR)) {
         data.clearVector();
         for (size_t i = 0; i < input.size(); ++i) data.addChild(input[i]);
@@ -2123,6 +2177,8 @@ static bool realDataset(const MathStructure &input, MathStructure &data, size_t 
             runtimeFailure = {name + shape};
             return false;
         }
+        unsigned nodes = 0;
+        if (check != DatasetCheck::legacy && !boundedPairedExpression(data[i], nodes)) return false;
         auto value = evaluated(data[i], eo);
         if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
         if (!value.representsReal(true) || value.containsInfinity(false, true, true)) {
@@ -2131,6 +2187,12 @@ static bool realDataset(const MathStructure &input, MathStructure &data, size_t 
                 runtimeFailure = {name + " needs finite real values"};
             return false;
         }
+        if (check == DatasetCheck::points && uncertainObservation(value)) {
+            runtimeFailure = {name + " needs point values without uncertainty"};
+            return false;
+        }
+        nodes = 0;
+        if (check != DatasetCheck::legacy && !boundedPairedExpression(value, nodes)) return false;
         data.setChild(value, i + 1);
     }
     return true;
@@ -2142,6 +2204,15 @@ static bool finiteAggregate(const MathStructure &data, const std::string &name, 
     if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
     if (!values.containsInfinity(false, true, true)) return true;
     runtimeFailure = {name + " needs finite values"};
+    return false;
+}
+
+static bool equalDatasets(const MathStructure &args, MathStructure &left, MathStructure &right, size_t minimum,
+                          const std::string &name, const EvaluationOptions &eo, DatasetCheck check = DatasetCheck::legacy) {
+    if (!realDataset(args[0], left, minimum, name, eo, " needs two lists of values", check) ||
+        !realDataset(args[1], right, minimum, name, eo, " needs two lists of values", check)) return false;
+    if (left.size() == right.size()) return true;
+    runtimeFailure = {name + " needs lists of the same length"};
     return false;
 }
 
@@ -2187,12 +2258,7 @@ public:
         }
         MathStructure left, right;
         const auto &name = referenceName();
-        if (!realDataset(args[0], left, minimum, name, eo, " needs two lists of values") ||
-            !realDataset(args[1], right, minimum, name, eo, " needs two lists of values")) return 0;
-        if (left.size() != right.size()) {
-            runtimeFailure = {name + " needs lists of the same length"};
-            return 0;
-        }
+        if (!equalDatasets(args, left, right, minimum, name, eo)) return 0;
         MathStructure checked;
         checked.clearVector();
         checked.addChild(left);
@@ -2214,6 +2280,316 @@ public:
         if (auto *original = c->getActiveFunction("cov")) original->setActive(false);
         c->addFunction(new StatisticsAggregate(true));
         c->addFunction(new StatisticsAggregate(false));
+    }
+};
+
+// Extract the dimensional factor even from an explicitly unitful zero.
+static MathStructure coordinateUnit(const MathStructure &value) {
+    if (value.isUnit() || (value.isPower() && value[0].isUnit())) return value;
+    if (value.isAddition() && value.size()) return coordinateUnit(value[0]);
+    MathStructure units(1);
+    if (value.isMultiplication()) {
+        for (size_t i = 0; i < value.size(); ++i) {
+            auto part = coordinateUnit(value[i]);
+            if (!part.isOne()) units.multiply(part, true);
+        }
+    }
+    return units;
+}
+
+static bool affineCoordinate(const MathStructure &value) {
+    if (value.isUnit()) return value.unit()->hasNonlinearRelationToBase();
+    for (size_t i = 0; i < value.size(); ++i)
+        if (affineCoordinate(value[i])) return true;
+    return false;
+}
+
+// A plain zero is neutral. An explicit zero in metres still has a dimension.
+static bool coordinateMagnitude(MathStructure &value, MathStructure &basis,
+                                const std::string &name, const EvaluationOptions &eo) {
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    const auto units = coordinateUnit(value);
+    const bool dimensional = hasUnit(units);
+    if (!dimensional && value.isZero()) return true;
+    if (affineCoordinate(units)) {
+        runtimeFailure = {name + " needs linear units"};
+        return false;
+    }
+    if (basis.isUndefined()) basis = units;
+    if (dimensional || !basis.isOne()) {
+        // Check the unit ratio separately. A zero magnitude cannot cancel a dimension.
+        if (!units.equals(basis)) {
+            auto ratio = units;
+            ratio.divide(basis, true);
+            if (hasUnit(evaluated(ratio, eo))) {
+                runtimeFailure = {name + " needs compatible units"};
+                return false;
+            }
+        }
+        value.divide(basis, true);
+        value.eval(eo);
+    }
+    if (hasUnit(coordinateUnit(value))) {
+        runtimeFailure = {name + " needs compatible units"};
+        return false;
+    }
+    return boundedPaired(value);
+}
+
+static bool normalizePairedDataset(MathStructure &data, MathStructure &basis, const std::string &name,
+                                   const EvaluationOptions &eo, bool units) {
+    if (units) basis.setUndefined();
+    else basis.set(1);
+    for (size_t i = 0; i < data.size(); ++i) {
+        auto entry = data[i];
+        if (!coordinateMagnitude(entry, basis, name, eo)) return false;
+        data.setChild(entry, i + 1);
+    }
+    return true;
+}
+
+static bool pairedNumbers(MathStructure &data, const std::string &name, const EvaluationOptions &eo) {
+    for (size_t i = 0; i < data.size(); ++i) {
+        auto entry = data[i];
+        if (!entry.isNumber() && eo.approximation != APPROXIMATION_EXACT) {
+            auto numeric = eo;
+            numeric.approximation = APPROXIMATION_APPROXIMATE;
+            entry.eval(numeric);
+        }
+        if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+        if (!entry.isNumber()) {
+            if (eo.approximation != APPROXIMATION_EXACT) runtimeFailure = {name + " needs finite real values"};
+            return false;
+        }
+        if (entry.number().isInfinite() || !entry.number().isReal()) {
+            runtimeFailure = {name + " needs finite real values"};
+            return false;
+        }
+        data.setChild(entry, i + 1);
+    }
+    return true;
+}
+
+static bool pairedFailure(const std::string &name) {
+    if (!CALCULATOR->aborted() && runtimeFailure.message.empty())
+        runtimeFailure = {name + " could not resolve the data", QALC_STATUS_UNSUPPORTED};
+    return false;
+}
+
+// Center relative to the first observation, keeping small differences even when
+// all inputs have a large offset. The two passes accumulate O(n) terms.
+static bool centerDataset(const MathStructure &data, std::vector<Number> &centered, Number &mean) {
+    const auto &origin = data[0].number();
+    for (size_t i = 0; i < data.size(); ++i) {
+        if (CALCULATOR->aborted()) return false;
+        auto delta = data[i].number();
+        if (!delta.subtract(origin) || !boundedPaired(delta) || !mean.add(delta) || !boundedPaired(mean)) return false;
+        centered.push_back(std::move(delta));
+    }
+    if (!mean.divide(static_cast<long>(data.size()))) return false;
+    for (auto &delta : centered) {
+        if (CALCULATOR->aborted() || !delta.subtract(mean) || !boundedPaired(delta)) return false;
+    }
+    return mean.add(origin) && boundedPaired(mean);
+}
+
+static bool addPairedProduct(Number &total, Number left, const Number &right) {
+    return left.multiply(right) && boundedPaired(left) && total.add(left) && boundedPaired(total);
+}
+
+static bool pairedMoments(const MathStructure &left, const MathStructure &right, Number &meanX, Number &meanY,
+                          Number &xx, Number &xy, Number *yy) {
+    std::vector<Number> x, y;
+    x.reserve(left.size());
+    y.reserve(left.size());
+    if (!centerDataset(left, x, meanX) || !centerDataset(right, y, meanY)) return false;
+    for (size_t i = 0; i < x.size(); ++i) {
+        if (CALCULATOR->aborted() || !addPairedProduct(xx, x[i], x[i]) ||
+            !addPairedProduct(xy, x[i], y[i]) || (yy && !addPairedProduct(*yy, y[i], y[i]))) return false;
+    }
+    return true;
+}
+
+static bool hasVariation(const Number &sumOfSquares, const std::string &name, const char *message) {
+    if (sumOfSquares.isPositive()) return true;
+    if (sumOfSquares.isZero()) runtimeFailure = {message, QALC_STATUS_UNDEFINED};
+    else return pairedFailure(name);
+    return false;
+}
+
+static bool exactConstantDataset(const MathStructure &data) {
+    if (data[0].isApproximate()) return false;
+    for (size_t i = 1; i < data.size(); ++i)
+        if (CALCULATOR->aborted() || data[i].isApproximate() || !data[i].equals(data[0])) return false;
+    return true;
+}
+
+static constexpr const char *constantPredictor = "Linear regression needs varying x values";
+static constexpr const char *constantCorrelation = "Correlation needs two lists with varying values";
+
+static bool lineFit(const MathStructure &args, LineFit &fit, bool &constantResponse, const EvaluationOptions &eo) {
+    MathStructure left, right, xUnits, yUnits;
+    const std::string name = "linreg";
+    if (!equalDatasets(args, left, right, 2, name, eo, DatasetCheck::points) ||
+        !normalizePairedDataset(left, xUnits, name, eo, false) ||
+        !normalizePairedDataset(right, yUnits, name, eo, false)) return false;
+    if (exactConstantDataset(left)) {
+        runtimeFailure = {constantPredictor, QALC_STATUS_UNDEFINED};
+        return false;
+    }
+    constantResponse |= exactConstantDataset(right);
+    if (!pairedNumbers(left, name, eo) || !pairedNumbers(right, name, eo)) return false;
+    Number meanX, meanY, xx, xy;
+    if (!pairedMoments(left, right, meanX, meanY, xx, xy, nullptr)) return pairedFailure(name);
+    if (!hasVariation(xx, name, constantPredictor)) return false;
+    if (constantResponse) {
+        fit = {Number(0), right[0].number()};
+        return true;
+    }
+    if (!xy.divide(xx) || !boundedPaired(xy) || !meanX.multiply(xy) || !boundedPaired(meanX) ||
+        !meanY.subtract(meanX) || !boundedPaired(meanY)) return pairedFailure(name);
+    fit = {std::move(xy), std::move(meanY)};
+    return true;
+}
+
+class PairedFunction final : public MathFunction {
+    enum Operation { correlation, fit, weightedMean, distance, hypot };
+    const Operation operation;
+
+    PairedFunction(const char *name, Operation operation)
+        : MathFunction(name, 2), operation(operation) {
+        if (operation != hypot) {
+            setArgumentDefinition(1, new VectorArgument("", false));
+            setArgumentDefinition(2, new VectorArgument("", false));
+        }
+    }
+    explicit PairedFunction(const PairedFunction *source) : MathFunction(source), operation(source->operation) {}
+
+    int geometry(MathStructure &result, const MathStructure &left, const MathStructure &right,
+                 const EvaluationOptions &eo) const {
+        MathStructure basis, sum(0);
+        basis.setUndefined();
+        for (size_t i = 0; i < left.size(); ++i) {
+            auto a = left[i], b = right[i];
+            if (!coordinateMagnitude(a, basis, referenceName(), eo) ||
+                !coordinateMagnitude(b, basis, referenceName(), eo)) return 0;
+            auto delta = std::move(a);
+            delta.subtract(b, true);
+            delta.eval(eo);
+            if (!boundedPaired(delta)) return 0;
+            delta.raise(2);
+            sum.add(delta, true);
+            sum.eval(eo);
+            unsigned nodes = 0;
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty() || !boundedPairedExpression(sum, nodes)) return 0;
+        }
+        sum.raise(Number(1, 2, 0));
+        sum.eval(eo);
+        if (!basis.isUndefined() && !basis.isOne()) sum.multiply(basis, true);
+        result = std::move(sum);
+        return 1;
+    }
+
+public:
+    ExpressionItem *copy() const override { return new PairedFunction(this); }
+
+    static void install(Calculator *c) {
+        for (auto [name, operation, alias] : {
+                std::tuple{"corr", correlation, "correl"}, {"linreg", fit, ""},
+                {"weightedmean", weightedMean, ""}, {"distance", distance, "dist"}, {"hypot", hypot, ""}}) {
+            const char *upstream = operation == correlation ? "pearson" : name;
+            if (auto *original = c->getActiveFunction(upstream)) original->setActive(false);
+            auto *function = new PairedFunction(name, operation);
+            if (*alias) function->addName(alias);
+            if (operation == correlation) {
+                function->addName("pearson");
+                function->addName("cor");
+            }
+            c->addFunction(function);
+        }
+    }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        const auto calculated = calculatePaired(result, args, eo);
+        usedPairedScalar |= calculated > 0;
+        return calculated;
+    }
+
+private:
+    int calculatePaired(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) {
+        const auto &name = referenceName();
+        if (operation == fit) {
+            runtimeFailure = {"Use linreg on its own line", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
+        MathStructure left, right;
+        if (operation == hypot) {
+            left.clearVector();
+            right.clearVector();
+            for (size_t i = 0; i < 2; ++i) {
+                const auto leg = evaluated(args[i], eo);
+                if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+                if (!leg.representsReal(true) || leg.containsInfinity(false, true, true)) {
+                    if (eo.approximation != APPROXIMATION_EXACT || leg.isNumber() || leg.isVector())
+                        runtimeFailure = {"hypot needs two finite real legs"};
+                    return 0;
+                }
+                unsigned nodes = 0;
+                if (!boundedPairedExpression(leg, nodes)) return 0;
+                left.addChild(leg);
+                right.addChild(MathStructure(0));
+            }
+        } else if (!equalDatasets(args, left, right, operation == correlation ? 2 : 1, name, eo,
+                                  operation == correlation ? DatasetCheck::points : DatasetCheck::bounded)) return 0;
+        if (operation == hypot || operation == distance) return geometry(result, left, right, eo);
+
+        MathStructure xUnits, yUnits;
+        if (!normalizePairedDataset(left, xUnits, name, eo, true) ||
+            !normalizePairedDataset(right, yUnits, name, eo, operation == correlation)) return 0;
+        if (operation == correlation && (exactConstantDataset(left) || exactConstantDataset(right))) {
+            runtimeFailure = {constantCorrelation, QALC_STATUS_UNDEFINED};
+            return 0;
+        }
+        if (!pairedNumbers(left, name, eo) || !pairedNumbers(right, name, eo)) return 0;
+        if (operation == weightedMean) {
+            Number sum, total;
+            for (size_t i = 0; i < left.size(); ++i) {
+                if (CALCULATOR->aborted()) return 0;
+                const auto &weight = right[i].number();
+                if (!weight.isNonNegative()) {
+                    runtimeFailure = {"weightedmean needs nonnegative weights"};
+                    return 0;
+                }
+                if (!total.add(weight) || !boundedPaired(total) || !addPairedProduct(sum, left[i].number(), weight))
+                    return pairedFailure(name);
+            }
+            if (!total.isPositive()) {
+                runtimeFailure = {"weightedmean needs a positive total weight"};
+                return 0;
+            }
+            if (!sum.divide(total) || !boundedPaired(sum)) return pairedFailure(name);
+            result.set(sum);
+            if (!xUnits.isUndefined() && !xUnits.isOne()) result.multiply(xUnits, true);
+            return 1;
+        }
+
+        Number meanX, meanY, xx, xy, yy;
+        if (!pairedMoments(left, right, meanX, meanY, xx, xy, &yy)) return pairedFailure(name);
+        if (!hasVariation(xx, name, constantCorrelation) || !hasVariation(yy, name, constantCorrelation)) return 0;
+        if (!xx.multiply(yy) || !boundedPaired(xx)) return pairedFailure(name);
+        if (xx.isApproximate() || xy.isApproximate()) {
+            if (!xx.sqrt() || !xy.divide(xx)) return pairedFailure(name);
+            result.set(xy);
+            return 1;
+        }
+        const bool negative = xy.isNegative();
+        if (!xy.square() || !boundedPaired(xy) ||
+            !xy.divide(xx) || !boundedPaired(xy)) return pairedFailure(name);
+        MathStructure squared(xy);
+        squared.raise(Number(1, 2, 0));
+        if (negative) squared.negate();
+        result = std::move(squared);
+        return 1;
     }
 };
 
@@ -4274,6 +4650,7 @@ static bool calculateModularMatrixPower(MathStructure &result, const MathStructu
 static void registerMathFunctions(Calculator *c) {
     MathCommand::install(c);
     StatisticsAggregate::install(c);
+    PairedFunction::install(c);
     c->addFunction(new QuantileFunction());
     c->addFunction(new NormalProbability(false));
     c->addFunction(new NormalProbability(true));
@@ -6514,7 +6891,8 @@ static bool statisticsResult(const MathStructure &parsed, const MathStructure &v
     if (!parsed.isFunction() || value.isVector() || hasUnit(value) || !value.representsReal() ||
         value.containsUnknowns() || value.isInfinity()) return false;
     const auto &name = parsed.function()->referenceName();
-    for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "pcov", "percentile", "quantile"}) {
+    for (const auto *statistic : {"mean", "median", "stdev", "stdevp", "var", "varp", "cov", "pcov", "percentile",
+                                  "quantile", "corr", "weightedmean"}) {
         if (name == statistic) return true;
     }
     return false;
@@ -6550,7 +6928,7 @@ static bool measurementDecimal(Calculator *c, const MathStructure &parsed, MathS
     if (!parsed.isFunction() || hasUnit(value) || !value.representsReal() ||
         value.containsUnknowns() || value.isInfinity()) return false;
     const auto &name = parsed.function()->referenceName();
-    for (const auto *statistic : {"corr", "normcdf", "normsf", "normdist", "normpdf", "norminv",
+    for (const auto *statistic : {"normcdf", "normsf", "normdist", "normpdf", "norminv",
                                   "binomdist", "binompmf", "binomcdf", "poissondist", "poissonpmf",
                                   "poissoncdf", "chisqdist", "tdist", "fdist", "expdist", "gammadist"}) {
         if (name == statistic) return !value.isNumber() || !shortRational(value.number());
@@ -6608,6 +6986,54 @@ static std::string roundForDisplay(Calculator *c, Number &number, int figures, i
     if (negative) mantissa.insert(0, "−");
     if (auto sign = mantissa.find("E-"); sign != std::string::npos) mantissa.replace(sign + 1, 1, "−");
     return mantissa;
+}
+
+static std::string writeLineFit(Calculator *c, const LineFit &fit, bool coefficients, const PrintOptions &po,
+                                std::string &json) {
+    const auto coefficient = [&](Number number) {
+        if (!number.isApproximate()) return number.print(po);
+        auto options = po;
+        bool rounded;
+        return roundForDisplay(c, number, 6, 0, options, rounded);
+    };
+    const auto numeric = [](const std::string &text) {
+        std::string node = R"(["n",)";
+        quote(node, text);
+        return node + ']';
+    };
+    const auto slope = coefficient(fit.slope);
+    const auto intercept = coefficient(fit.intercept);
+    const auto *relation = fit.approximate() ? " ≈ " : " = ";
+    json = fit.approximate() ? R"(["line-fit",true,)" : R"(["line-fit",false,)";
+    json += numeric(slope) + ',' + numeric(intercept);
+    if (coefficients) {
+        json += ']';
+        return "slope" + std::string(relation) + slope + ", intercept" + relation + intercept;
+    }
+
+    std::string rhs, formula;
+    if (fit.slope.isZero()) {
+        rhs = intercept;
+        formula = numeric(intercept);
+    } else {
+        const bool negative = slope.rfind("−", 0) == 0;
+        const auto magnitude = negative ? slope.substr(std::strlen("−")) : slope;
+        rhs = negative ? "−" : "";
+        formula = R"(["v","x"])";
+        if (magnitude != "1") {
+            rhs += magnitude.find(" ∕ ") == std::string::npos ? magnitude : "(" + magnitude + ")";
+            formula = R"(["*",)" + numeric(magnitude) + ',' + formula + ']';
+        }
+        rhs += 'x';
+        if (negative) formula = R"(["-",)" + formula + ']';
+        if (!fit.intercept.isZero()) {
+            const bool minus = intercept.rfind("−", 0) == 0;
+            rhs += minus ? " − " + intercept.substr(std::strlen("−")) : " + " + intercept;
+            formula = R"(["+",)" + formula + ',' + numeric(intercept) + ']';
+        }
+    }
+    json += ',' + formula + ']';
+    return "ŷ" + std::string(relation) + rhs;
 }
 
 static std::string normalTailText(Calculator *c, const NormalTail &tail, PrintOptions options) {
@@ -8331,6 +8757,11 @@ public:
             if (!writeNumber(out, measurement.uncertainty) || !writeNode(out, measurement.nominal, 0)) return {};
             return out.tellp() <= maxBytes ? out.str() : std::string();
         }
+        if (value.lineFit) {
+            out << "line-fit ";
+            return writeNumber(out, value.lineFit->slope) && writeNumber(out, value.lineFit->intercept)
+                && out.tellp() <= maxBytes ? out.str() : std::string();
+        }
         if (value.calculusExpansion) {
             const auto &result = *value.calculusExpansion;
             out << "calculus-expansion " << result.variable << ' ' << result.order << ' '
@@ -8400,6 +8831,9 @@ public:
             distribution = true;
             out << (value.distribution == DistributionResult::estimate ? "distribution-estimate " : "distribution ");
         }
+        else if (value.pairedScalar == PairedScalar::geometry) out << "paired-geometry ";
+        else if (value.pairedScalar == PairedScalar::statistics) out << "paired-statistics ";
+        else if (value.pairedScalar == PairedScalar::derived) out << "paired-derived ";
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
         if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
         return out.str();
@@ -8411,6 +8845,18 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "line-fit") {
+            LineFit fit;
+            if (!readNumber(in, fit.slope, false) || !readNumber(in, fit.intercept, false) ||
+                !fit.slope.isReal() || !fit.intercept.isReal() || fit.slope.isInfinite() || fit.intercept.isInfinite() ||
+                oversizedExact(MathStructure(fit.slope), pairedArithmeticBits) ||
+                oversizedExact(MathStructure(fit.intercept), pairedArithmeticBits)) return {};
+            in >> std::ws;
+            if (!in.eof()) return {};
+            value.exact.setUndefined();
+            value.lineFit = std::move(fit);
+            return value;
+        }
         if (kind == "measurement") {
             MeasuredValue result;
             if (!(in >> result.id) || result.id.size() > 32 ||
@@ -8609,11 +9055,16 @@ public:
             distribution = true;
             value.distribution = kind == "distribution-estimate" ? DistributionResult::estimate : DistributionResult::value;
         }
+        else if (kind == "paired-geometry") value.pairedScalar = PairedScalar::geometry;
+        else if (kind == "paired-statistics") value.pairedScalar = PairedScalar::statistics;
+        else if (kind == "paired-derived") value.pairedScalar = PairedScalar::derived;
         else if (kind != "value") return {};
         if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
+        if (value.pairedScalar != PairedScalar::none && (exact.containsUnknowns() || !exact.representsReal(true) ||
+            exact.containsInfinity(false, true, true))) return {};
         if (value.distribution == DistributionResult::estimate && !exact.isApproximate()) return {};
         if (value.coefficientVector && (!exact.isVector() || exact.isMatrix() || !exact.size() || exact.size() > 129))
             return {};
@@ -11885,6 +12336,65 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return domain.violated ? fail("Undefined", QALC_STATUS_UNDEFINED)
             : domain.tooLarge ? fail("Too many conditions", QALC_STATUS_SIZE_LIMIT) : fail("Invalid condition");
     }
+    const QalcValue *retainedFit = formatOnly && request.formatted->lineFit ? request.formatted : nullptr;
+    if (!formatOnly) {
+        for (const auto &[name, bound] : request.bindings) {
+            if (!bound->lineFit) continue;
+            auto *variable = c->getActiveVariable(name);
+            if (!variable || !parsed.contains(MathStructure(variable))) continue;
+            if (parsed.isVariable() && parsed.variable() == variable) retainedFit = bound;
+            else {
+                c->endTemporaryStopMessages(false);
+                return fail("Use a line fit on its own line", QALC_STATUS_UNSUPPORTED);
+            }
+        }
+    }
+    const bool fitCall = parsed.isFunction() && parsed.function() == c->getActiveFunction("linreg");
+    if (retainedFit || fitCall) {
+        c->endTemporaryStopMessages(false);
+        if (!to.empty() || plotting) return fail("Use a line fit on its own line", QALC_STATUS_UNSUPPORTED);
+        if (fitCall && parsed.size() != 2) return fail("linreg needs two lists of values");
+        LineFit fit;
+        if (retainedFit) fit = *retainedFit->lineFit;
+        else {
+            c->beginTemporaryStopMessages();
+            auto options = eo;
+            options.approximation = APPROXIMATION_EXACT;
+            options.auto_post_conversion = POST_CONVERSION_NONE;
+            bool constantResponse = false;
+            bool calculated = lineFit(parsed, fit, constantResponse, options);
+            if (!calculated && session.running() && runtimeFailure.message.empty()) {
+                c->setPrecision(50);
+                options.approximation = APPROXIMATION_TRY_EXACT;
+                calculated = lineFit(parsed, fit, constantResponse, options);
+            }
+            c->endTemporaryStopMessages(false);
+            if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
+            if (!calculated) return fail("linreg needs two lists of finite real values");
+            if (request.approximateInput) {
+                fit.slope.setApproximate(true);
+                fit.intercept.setApproximate(true);
+            }
+        }
+        const bool coefficients = evidence && evidence->coefficients;
+        po.base = BASE_DECIMAL;
+        std::string json;
+        const auto output = writeLineFit(c, fit, coefficients, po, json);
+        if (!session.running()) return nullptr;
+        if (output.size() > scalarDisplayLimit) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        if (evidence) evidence->kind = "line-fit";
+        const auto conditionText = visibleDomain(request.conditions);
+        if (note && !conditionText.empty()) *note = strdup(conditionText.c_str());
+        if (tree) *tree = strdup(json.c_str());
+        *flags = fit.approximate() ? 1 : 0;
+        if (value && !formatOnly) {
+            *value = new QalcValue;
+            (*value)->exact.setUndefined();
+            (*value)->lineFit = std::move(fit);
+            (*value)->conditions = request.conditions;
+        }
+        return strdup(output.c_str());
+    }
     const QalcValue *retainedCoefficients = formatOnly && request.formatted->coefficientVector ? request.formatted : nullptr;
     if (!formatOnly && to.empty() && parsed.isVariable() && parsed.variable()->isKnown()) {
         for (const auto &[name, bound] : request.bindings)
@@ -13141,10 +13651,32 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             }
         }
     }
+    if (evidence && formatOnly) {
+        evidence->pairedScalar = request.formatted->pairedScalar;
+        evidence->statistics = evidence->pairedScalar == PairedScalar::statistics && !hasUnit(result);
+    }
     if (evidence && !formatOnly && !preview && !boolean && solve_variable.empty()) {
         evidence->authoredUncertainty = from.find("±") != std::string::npos ||
             from.find("+/-") != std::string::npos || authoredUncertainty(parsed);
         evidence->statistics = statisticsResult(parsed, result);
+        if (parsed.isFunction()) {
+            const auto &name = parsed.function()->referenceName();
+            if (name == "corr" || name == "weightedmean") evidence->pairedScalar = PairedScalar::statistics;
+            if (name == "distance" || name == "hypot") evidence->pairedScalar = PairedScalar::geometry;
+        }
+        if (evidence->pairedScalar == PairedScalar::none && result.representsReal(true) && !result.isVector()) {
+            if (usedPairedScalar && result.isApproximate()) evidence->pairedScalar = PairedScalar::derived;
+            for (const auto &[name, bound] : request.bindings) {
+                if (bound->pairedScalar == PairedScalar::none) continue;
+                auto *variable = c->getActiveVariable(name);
+                if (parsed.isVariable() && parsed.variable() == variable) {
+                    evidence->pairedScalar = bound->pairedScalar;
+                    break;
+                }
+                if (result.isApproximate() && variable && parsed.contains(MathStructure(variable)))
+                    evidence->pairedScalar = PairedScalar::derived;
+            }
+        }
         evidence->measurementDecimal = !evidence->authoredUncertainty &&
             measurementDecimal(c, parsed, result, !units.empty(), evidence->statistics);
         if (!evidence->conversion && real && !hasUnit(result) && !result.isNumber())
@@ -13597,6 +14129,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
         retained->distribution = distribution;
+        if (evidence) retained->pairedScalar = evidence->pairedScalar;
         retained->antiderivative = antiderivative;
         retained->authoredAngleUncertainty = evidence && evidence->authoredAngleUncertainty;
         *value = retained;
@@ -13633,6 +14166,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
     runtimeFailure = {};
     usedSpectrumEstimate = false;
     usedDistribution = DistributionResult::none;
+    usedPairedScalar = false;
     char *answer;
     {
         CalculatorSession session(c, *request);
@@ -13884,7 +14418,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     const char *kind = evidence.kind ? evidence.kind : characteristic ? "polynomial" : integerForm ? integerForm
         : taggedMatrix ? "matrix" : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
     const char *fidelity = evidence.estimate ? "estimate"
-        : retained && retained->exact.isApproximate() ? "rounded" : "exact";
+        : retained && (retained->exact.isApproximate() || (retained->lineFit && retained->lineFit->approximate()))
+            ? "rounded" : "exact";
     std::string json = "{\"kind\":";
     quote(json, kind);
     if (evidence.affineSystem) json += ",\"affineSystem\":true";
@@ -13961,6 +14496,8 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     json += ",\"decimalDigits\":" + std::to_string(digits);
     json += evidence.measurementDecimal ? ",\"measurementDecimal\":true" : ",\"measurementDecimal\":false";
     if (evidence.statistics) json += ",\"statistics\":true";
+    if (evidence.pairedScalar != PairedScalar::none) json += ",\"pairedScalar\":true";
+    if (evidence.pairedScalar == PairedScalar::geometry) json += ",\"pairedGeometry\":true";
     json += evidence.conversion ? ",\"conversion\":true" : ",\"conversion\":false";
     json += evidence.authoredConstant ? ",\"authoredConstant\":true" : ",\"authoredConstant\":false";
     json += evidence.authoredUncertainty ? ",\"authoredUncertainty\":true" : ",\"authoredUncertainty\":false";

@@ -68,8 +68,14 @@ final class E2E {
             Self.viewRecorder = ViewRecorder()
         }
         Self.measuresCaret = steps.contains { $0["measureCaret"] != nil }
+        let checksAnswerGlyphs = steps.contains { step in
+            let capture = step["snap"] as? [String: Any]
+            let expect = (step["expect"] ?? capture?["expect"]) as? [String: Any]
+            return expect?["visibleAnswerGlyphs"] != nil
+        }
         let glyphRegions = steps.flatMap { ($0["measureGlyphs"] as? [String: Any])?["keep"] as? [String] ?? [] }
             + (Self.measuresCaret ? Self.caretRegions : [])
+            + (checksAnswerGlyphs ? ["answer"] : [])
         if !glyphRegions.isEmpty { Self.glyphRecorder = GlyphRecorder(regions: Set(glyphRegions)) }
         NSApp.appearance = NSAppearance(named: appearance)
         panel.appearance = NSApp.appearance
@@ -777,6 +783,11 @@ final class E2E {
                 let spoken = model.spokenAnswer
                 return parts.allSatisfy { spoken.contains($0) } ? nil : "spoken expected \(parts), got \(spoken)"
             }
+            if key == "visibleAnswerGlyphs", let glyphs = expected[key] as? [String] {
+                let visible = Self.glyphRecorder?.frames(in: ["answer"], visibleOnly: true)["answer"] ?? []
+                let missing = glyphs.filter { glyph in !visible.contains { $0.text == glyph } }
+                return missing.isEmpty ? nil : "answer glyphs clipped or missing: \(missing)"
+            }
             guard let actual = state[key]?() else { return "unknown expectation \(key)" }
             let wanted = Self.json(expected[key]!)
             let got = Self.json(actual)
@@ -906,10 +917,11 @@ final class GlyphRecorder {
 
     init(regions: Set<String>) { self.regions = regions }
 
-    func frames(in regions: [String]) -> [String: [Run]] {
+    func frames(in regions: [String], visibleOnly: Bool = false) -> [String: [Run]] {
         var result: [String: [Run]] = [:]
         for marker in markers.allObjects where regions.contains(marker.region) {
             guard let content = marker.window?.contentView, !marker.isHiddenOrHasHiddenAncestor else { continue }
+            if visibleOnly && !marker.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(marker.bounds) { continue }
             let frame = content.convert(marker.bounds, from: marker)
             result[marker.region, default: []].append(Run(text: marker.text, frame: frame))
         }

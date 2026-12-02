@@ -11,6 +11,7 @@ struct MathView: View {
     var baselineLayout = false
     var leadingFraction = false
     var muted = false
+    var stackedFit = false
 
     private var functionInk: Color { muted ? Theme.ink3 : Theme.fnc }
 
@@ -191,6 +192,20 @@ struct MathView: View {
             return AnyView(row([glyph("O", s), render(.parens(term), s)]))
         case .closedSum(_, _, let formula):
             return render(formula, s)
+        case .lineFit(let slope, let intercept, let equation, let approximate):
+            let mark = approximate ? "≈" : "="
+            if let equation {
+                return AnyView(row([glyph(Self.mathItalic("y") + "\u{302}", s), relation(mark, s), render(equation, s)]))
+            }
+            let slopeRow = row([glyph("slope", s), relation(mark, s), render(slope, s)])
+            let interceptRow = row([glyph("intercept", s), relation(mark, s), render(intercept, s)])
+            if stackedFit {
+                return AnyView(VStack(alignment: .leading, spacing: Theme.rowGap) {
+                    slopeRow
+                    interceptRow
+                })
+            }
+            return AnyView(row([AnyView(slopeRow), comma(s), AnyView(interceptRow)]))
         case .realSet(let set):
             return AnyView(row(set.elements.map { element in
                 switch element {

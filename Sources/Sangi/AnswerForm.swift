@@ -12,6 +12,7 @@ enum AnswerForm: Int, CaseIterable {
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
     case expandedTrig, powerReduced, expandedLogs, condensed, denested, series, dms, mixedUnits
     case date, isoDate, weekday, duration, durationUnit, utc, offset, epoch
+    case equation
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -23,7 +24,7 @@ enum AnswerForm: Int, CaseIterable {
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
          .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits,
-         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch][rawValue]
+         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .equation][rawValue]
     }
 
     var title: String { id.label }
@@ -161,6 +162,10 @@ extension MathNode {
         case .closedSum(let name, let lower, let formula):
             return #"\begin{cases} "# + formula.latex + " & " + name + #" \ge "# + lower +
                 #" \\ 0 & "# + name + " < " + lower + #" \end{cases} \quad "# + name + #" \in \mathbb{Z}"#
+        case .lineFit(let slope, let intercept, let equation, let approximate):
+            let mark = approximate ? #" \approx "# : " = "
+            if let equation { return #"\hat{y}"# + mark + equation.latex }
+            return #"\text{slope}"# + mark + slope.latex + #",\quad \text{intercept}"# + mark + intercept.latex
         case .realSet(let set):
             return set.elements.map { element in
                 switch element {
@@ -348,6 +353,10 @@ extension MathNode {
             return lower.spoken + left + name + right + upper.spoken
         case .bigO(let term): return "big O of " + term.spoken
         case .closedSum(_, _, let formula): return formula.spoken
+        case .lineFit(let slope, let intercept, let equation, let approximate):
+            let relation = approximate ? " approximately equals " : " equals "
+            if let equation { return "y hat" + relation + equation.spoken }
+            return "slope" + relation + slope.spoken + ", intercept" + relation + intercept.spoken
         case .realSet(let set): return set.spoken
         case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " approximately " : " equals ") + roots.map(\.spokenListEntry).joined(separator: " or ")
@@ -679,6 +688,12 @@ extension MathNode {
             guard !style.isCode, let expression = operand(formula, wrap: false) else { return nil }
             let mark = style == .unicode ? "≥" : ">="
             return "\(expression) if \(name) \(mark) \(lower); 0 if \(name) < \(lower)  (\(name) ∈ ℤ)"
+        case .lineFit(let slope, let intercept, let equation, let approximate):
+            guard !style.isCode else { return nil }
+            let mark = approximate ? " ≈ " : " = "
+            if let equation, let expression = operand(equation, wrap: false) { return "ŷ" + mark + expression }
+            guard let m = operand(slope, wrap: false), let b = operand(intercept, wrap: false) else { return nil }
+            return "slope" + mark + m + ", intercept" + mark + b
         case .realSet(let set):
             guard !style.isCode else { return nil }
             let unicode = style == .unicode

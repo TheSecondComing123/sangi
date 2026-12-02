@@ -2260,8 +2260,9 @@ struct Reading: Equatable {
     // vector-valued entries. Column and row matrix spellings keep their shape.
     private static func statisticsListOpenings(in source: String) -> Set<String.Index> {
         let lower = source.lowercased()
-        guard lower.contains("cov") || lower.contains("quantile") else { return [] }
-        let calls = #/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(cov|covar|pcov|quantile)\s*\(/#.ignoresCase()
+        guard ["cov", "quantile", "cor", "pearson", "linreg", "weightedmean", "dist"].contains(where: lower.contains)
+        else { return [] }
+        let calls = #/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(cov|covar|pcov|quantile|cor|corr|correl|pearson|linreg|weightedmean|distance|dist)\s*\(/#.ignoresCase()
         var openings = Set<String.Index>()
         for match in source.matches(of: calls) {
             guard let name = match.1 else { continue }

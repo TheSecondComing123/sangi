@@ -21,6 +21,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case date, weekday, duration, utc, offset, epoch
     case isoDate = "iso-date"
     case durationUnit = "duration-unit"
+    case equation
 
     var isTemporal: Bool {
         switch self {
@@ -164,6 +165,7 @@ enum ResultKind: String, Codable, Sendable {
     case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, antiderivative, other
     case bezout, congruence, list, tuple
     case series
+    case lineFit = "line-fit"
     case closedSum = "closed-sum"
     case date, duration, instant
     case calendarDays = "calendar-days"
@@ -458,6 +460,7 @@ struct Resolver: Sendable {
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
         if let form = answer.value?.temporal?.forms.first { return DefaultSelection(form: form) }
         if answer.native?.measurement != nil { return DefaultSelection(form: .decimal) }
+        if answer.kind == .lineFit { return DefaultSelection(form: .equation) }
         if answer.isRealSet { return DefaultSelection(form: .intervals) }
         if let form = answer.integerForms.first ?? answer.matrixForm { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
@@ -492,6 +495,8 @@ struct Resolver: Sendable {
     static func exactChoice(for answer: Answer) -> AnswerForm {
         if let form = answer.value?.temporal?.forms.first { return form }
         if answer.native?.kind == .series { return .series }
+        if answer.kind == .lineFit { return .equation }
+        if answer.native?.pairedGeometry == true { return .exact }
         if answer.native?.kind == .closedSum { return .factored }
         if answer.isRealSet { return .intervals }
         if answer.isAffineSystem { return .solutions }
@@ -547,9 +552,13 @@ struct Resolver: Sendable {
                           requested: answer.formConflict ? nil : requested?.form)
             : FormOffers()
         let primaryIntegerForm = answer.integerForms.first
-        let sourceForm = primaryIntegerForm?.id ?? answer.polynomialForm?.id ??
-            (answer.authoredForm.flatMap { $0.isRadix && answer.numericRadixRequest == nil && available.contains($0) ? $0.id : nil }
-             ?? (Self.hasExactView(answer) || answer.native?.offers.rectangular == true ? Self.exactChoice(for: answer).id : .decimal))
+        let sourceForm: FormID = if answer.kind == .lineFit {
+            .equation
+        } else {
+            primaryIntegerForm?.id ?? answer.polynomialForm?.id ??
+                (answer.authoredForm.flatMap { $0.isRadix && answer.numericRadixRequest == nil && available.contains($0) ? $0.id : nil }
+                 ?? (Self.hasExactView(answer) || answer.native?.offers.rectangular == true ? Self.exactChoice(for: answer).id : .decimal))
+        }
         let shown = primaryIntegerForm.flatMap(answer.displayingIntegerForm) ?? answer
         let defaultView: RenderedView? = if answer.isUndefinedComparison {
             Self.undefinedView
@@ -941,7 +950,9 @@ struct Resolver: Sendable {
         case .expanded:
             "Expanded needs an algebraic expression"
         case .coefficients:
-            "Coefficients needs a characteristic polynomial"
+            "Coefficients needs a polynomial or line fit"
+        case .equation:
+            "Equation needs a line fit"
         case .vertex:
             "Vertex form needs a quadratic"
         case .horner:
@@ -1000,6 +1011,21 @@ struct Resolver: Sendable {
         if exact.native?.kind == .series {
             let row: [AnswerForm] = [.series, .latex]
             return FormOffers(row: row, order: row)
+        }
+        if exact.kind == .lineFit {
+            let row: [AnswerForm] = [.equation, .coefficients, .latex]
+            return FormOffers(row: row, order: row)
+        }
+        if exact.native?.pairedGeometry == true {
+            let order: [AnswerForm] = [.exact, .decimal, .latex]
+            let row: [AnswerForm] = if !hasExactView(exact) { [.decimal, .latex] }
+                else if exact.hasDecimal || requested == .decimal || exact.authoredForm == .decimal { order }
+                else { [.exact, .latex] }
+            let authored = exact.authoredForm?.id
+            let integerForms: [AnswerForm] = exact.isInteger
+                ? [.hex, .binary, .octal, .factors] + (exact.supportsRoman ? [.roman] : []) : []
+            let named = integerForms.filter { $0.id == requested || $0.id == authored }
+            return FormOffers(row: row, named: named, order: order)
         }
         if exact.native?.kind == .closedSum {
             let order: [AnswerForm] = [.factored, .expanded, .latex]
@@ -1276,6 +1302,7 @@ struct Resolver: Sendable {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if case .closedSum = tree, form != .latex, form != .code { return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
+        if case .lineFit = tree, form != .latex, form != .code { return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
         if (form == .series || form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isNamedRewrite || form.isAngleScale || form.isPhaseView ||
             form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF ||
             form == .intervals || form == .inequality),
