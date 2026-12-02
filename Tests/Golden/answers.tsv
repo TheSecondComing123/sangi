@@ -492,3 +492,4 @@ fromtwos(0b11010110, 8)	exact	−42
 expand sin(2x)	exact	2 sin(x) cos(x)
 cos(x)^4-sin(x)^4 as power-reduced	exact	cos(2x)
 condense(ln(2)+ln(3))	exact	ln(6)
+sqrt(5+2sqrt(6)) as denested	denested	√3 + √2

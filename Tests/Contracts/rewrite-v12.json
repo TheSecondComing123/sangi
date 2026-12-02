@@ -314,5 +314,74 @@
       }
     },
     "cliExit": 0
+  },
+  {
+    "id": "denest",
+    "source": "sqrt(5+2sqrt(6)) as denested",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "denested",
+      "selectedForm": "denested",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "namedForms": [
+        "denested"
+      ],
+      "answer": "√3 + √2",
+      "copy": "sqrt(3) + sqrt(2)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "denest-fail",
+    "source": "sqrt(2+sqrt(3)+sqrt(5)) as denested",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "denested",
+      "selectedForm": "exact",
+      "selectedBy": "fallback",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "√(√(5) + √(3) + 2)",
+      "copy": "sqrt(sqrt(5) + sqrt(3) + 2)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "No supported rewrite found",
+        "action": null
+      }
+    },
+    "cliExit": 1
   }
 ]

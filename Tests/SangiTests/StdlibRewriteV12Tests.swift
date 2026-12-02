@@ -3,6 +3,53 @@ import Synchronization
 import Testing
 @testable import Sangi
 
+@Test func denestedRealRadicalHasCorrectPrincipalSign() async throws {
+    let calls = Mutex<[Engine.NativeOperation]>([])
+    let resolver = Resolver(engine: Engine(observeNative: { job in calls.withLock { $0.append(job) } }))
+    let base = await resolver.evaluate(EvaluationInput("sqrt(5+2sqrt(6))"))
+    let denested = await resolver.view(FormRequest(.denested), of: base)
+    #expect(denested.value === base.value)
+    #expect(calls.withLock { $0 } == [.evaluate, .format])
+    #expect(denested.view?.text == "√3 + √2")
+    #expect(denested.rowForms == [.exact, .decimal, .latex] && denested.namedForms == [.denested])
+    #expect(Completion.atEnd(of: "sqrt(5+2sqrt(6)) as den")?.formMatches(for: base).map(\.id) == [.denested])
+
+    for (source, copy) in [
+        ("denest(sqrt(5-2sqrt(6)))", "sqrt(3) - sqrt(2)"),
+        ("denest sqrt((5+2sqrt(6))/4)", "(sqrt(3) + sqrt(2))/2"),
+        ("sqrt(7-4sqrt(3)) denested", "2 - sqrt(3)"),
+        ("sqrt(6-2*sqrt(8)) as denested", "2 - sqrt(2)"),
+        ("sqrt(6-2*8^(1/2)) as denested", "2 - sqrt(2)"),
+        ("sqrt(3+sqrt(5)) as denested", "(sqrt(5) + 1)/sqrt(2)"),
+    ] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.selected == .denested && result.metadata.kind == .exactReal)
+        #expect(result.metadata.retainedFidelity == .exact && result.view?.displayFidelity == .exact)
+        #expect(result.view?.copyText == copy)
+        let positive = await resolver.evaluate(EvaluationInput("(\(copy)) > 0"))
+        #expect(positive.view?.text == "true")
+    }
+    let product = await resolver.evaluate(EvaluationInput("sqrt(8+2*sqrt(12)) as denested"))
+    #expect(product.selected == .denested && product.view?.displayFidelity == .exact)
+    let composed = await resolver.evaluate(EvaluationInput("1+denest(sqrt(5+2sqrt(6)))"))
+    #expect(composed.view?.copyText == "1 + sqrt(2*sqrt(6) + 5)")
+    for form: FormID in [.code, .scientific] {
+        #expect(await resolver.view(FormRequest(form), of: base).selected == form)
+    }
+    for source in ["sqrt(2+sqrt(3)+sqrt(5))", "sqrt(5+sqrt(2))", "sqrt(-5+2sqrt(6))", "sqrt(5+x*sqrt(6))",
+                   "sqrt(2^258+2*sqrt(6))"] {
+        let input = EvaluationInput(source, request: FormRequest(.denested))
+        let result = await resolver.evaluate(input)
+        #expect(result.status.info?.code == "form-not-applicable", Comment(rawValue: source))
+        #expect(result.selected != .denested && result.view != nil)
+    }
+    let cancelled = await Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return await resolver.view(FormRequest(.denested), of: base)
+    }.value
+    #expect(cancelled.status.request == .cancelled)
+}
+
 @Test func topLevelExpandUsesGuardedTrigOrLogRules() async throws {
     let calls = Mutex<[Engine.NativeOperation]>([])
     let resolver = Resolver(engine: Engine(observeNative: { call in calls.withLock { $0.append(call) } }))

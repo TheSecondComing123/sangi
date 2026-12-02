@@ -67,7 +67,7 @@ enum Words {
     static let primeFactorAliases: Set<String> = ["prime", "primes", "prime factors", "prime factorization",
                                                    "prime factorisation", "product of primes"]
     static let participles: Set<String> = [
-        "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rationalised", "rounded", "decomposed",
+        "factored", "expanded", "simplified", "combined", "reduced", "rationalized", "rationalised", "rounded", "decomposed", "denested",
     ]
     struct Verb: Sendable {
         let spelling: String
@@ -83,6 +83,7 @@ enum Words {
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
         .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
         .init(spelling: "condense", tier: .v12),
+        .init(spelling: "denest", tier: .v12),
         .init(spelling: "combine logs", tier: .v12),
         .init(spelling: "expand logs", tier: .v12),
         .init(spelling: "split logs", tier: .v12),
@@ -164,6 +165,8 @@ enum Words {
               aliases: ["expand logs", "split logs"], kinds: [.other, .exactReal], tier: .v12),
         .init(.condensed, "combine logs with the same valid base", canonical: "one log",
               aliases: ["condensed", "condense", "combine logs"], kinds: [.other, .exactReal], tier: .v12),
+        .init(.denested, "split a nested square root",
+              aliases: ["denest"], kinds: [.exactReal], tier: .v12),
         .init(.coefficients, "coefficients in descending powers", kinds: [.polynomial], tier: .v12),
         .init(.vertex, "complete the square", label: "Vertex form", canonical: "vertex form",
               aliases: ["vertex", "completed square"], kinds: [.polynomial], tier: .v12),

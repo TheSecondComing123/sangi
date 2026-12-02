@@ -216,6 +216,8 @@ struct NativeResultMetadata: Decodable, Sendable {
         static let logs = Self(rawValue: 8)
         static let condensed = Self(rawValue: 16)
         static let topLog = Self(rawValue: 32)
+        static let denested = Self(rawValue: 64)
+        static let alreadyDenested = Self(rawValue: 128)
 
         var hasViews: Bool { !intersection([.trig, .power, .logs, .condensed]).isEmpty }
     }

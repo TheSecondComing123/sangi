@@ -312,9 +312,9 @@
   {"setting":{"degrees":false}},
   {"key":"cmd-a"},
   {"paste":"3+4i as polar"},
-  {"expect":{"answer":"5∠0.9273","approximate":true,"form":"Polar","forms":["Rectangular","Polar","Exponential","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"answer":"5∠atan2(4, 3)","approximate":false,"form":"Polar","forms":["Rectangular","Polar","Exponential","Decimal","LaTeX","Code"],"canCopy":true}},
   {"key":"cmd-c"},
-  {"expect":{"clipboard":"5*(cos(0.9273*rad)+i*sin(0.9273*rad))"}},
+  {"expect":{"clipboard":"5*exp(i*atan2rad(4, 3))"}},
 
   {"setting":{"degrees":true}},
   {"key":"cmd-a"},

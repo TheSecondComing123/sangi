@@ -256,7 +256,12 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     }
 
     static func polarAngle(_ phase: MathNode, _ notation: PhaseNotation) -> MathNode {
-        if notation == .degrees { return .multiply([phase, .unit("°")]) }
+        if notation == .degrees {
+            let degrees: MathNode = if case .function("atan2", _, _) = phase {
+                .parens(.divide(.multiply([.number("180"), phase]), .variable("π")))
+            } else { phase }
+            return .multiply([degrees, .unit("°")])
+        }
         if case .divide = phase.unsignedTerm ?? phase { return .parens(phase) }
         return phase
     }

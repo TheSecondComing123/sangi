@@ -39,6 +39,7 @@
 #include <vector>
 
 static void registerMathFunctions(Calculator *c);
+static void registerRadianPhase(Calculator *c);
 static void installBoundedFunctions(Calculator *c);
 static bool roundToStep(Number &number, const Number &step);
 
@@ -91,13 +92,14 @@ static Calculator *shared() {
         }
         for (auto [name, formula] : {std::pair{"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"},
                                      {"simplify", R"(\x)"}, {"rationalize", R"(\x)"}, {"rationalise", R"(\x)"},
-                                     {"condense", R"(\x)"}, {"expand", R"(\x)"}}) {
+                                     {"condense", R"(\x)"}, {"expand", R"(\x)"}, {"denest", R"(\x)"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
         c->addVariable(new KnownVariable("", "SangiSpeedOfLight", c->parse("299792458 m/s")));
         c->addVariable(new KnownVariable("", "SangiPlanckConstant", c->parse("6.62607015e-34 J*s")));
         c->addVariable(new KnownVariable("", "SangiAuthoredMinus", MathStructure(-1)));
         registerMathFunctions(c);
+        registerRadianPhase(c);
         installBoundedFunctions(c);
         if (auto kelvin = c->getActiveUnit("K")) {
             for (auto [name, symbol, scale] : {std::tuple{"deltaC", "Δ°C", "1"}, {"deltaF", "Δ°F", "5/9"}}) {
@@ -4944,7 +4946,84 @@ static void groupAngleScale(Calculator *c, MathStructure &m) {
     }
 }
 
+static bool phaseFits(const MathStructure &value, unsigned &nodes, unsigned depth = 0);
+
+static MathStructure phaseNorm(const MathStructure &x, const MathStructure &y, const EvaluationOptions &eo) {
+    MathStructure real(x), imaginary(y);
+    real.raise(2);
+    imaginary.raise(2);
+    real.add(imaginary);
+    real.raise(Number(1, 2));
+    return evaluated(real, eo);
+}
+
+static bool provesPositivePhaseNorm(const MathStructure &x, const MathStructure &y, const MathStructure &norm) {
+    if (norm.isUndefined() || norm.isZero() || norm.isInfinity()) return false;
+    return norm.representsPositive() ||
+        (!norm.isApproximate() && !x.isApproximate() && !y.isApproximate() &&
+         (x.representsNonZero() || y.representsNonZero()));
+}
+
+// atan2rad is a dimensionless principal phase, independent of the angle setting.
+// Its unit-circle exponential can be evaluated exactly without calling atan2.
+class RadianPhase final : public MathFunction {
+    const bool direction;
+
+public:
+    explicit RadianPhase(bool direction = false)
+        : MathFunction(direction ? "sangiRadianDirection" : "atan2rad", 2), direction(direction) {}
+
+    ExpressionItem *copy() const override { return new RadianPhase(direction); }
+
+    int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
+        auto options = eo;
+        options.parse_options.angle_unit = ANGLE_UNIT_RADIANS;
+        // The arguments are ordinary real expressions in the caller's angle mode.
+        auto y = evaluated(args[0], eo), x = evaluated(args[1], eo);
+        auto *c = CALCULATOR;
+        if (c->aborted() || !runtimeFailure.message.empty() || x.containsUnknowns() || y.containsUnknowns()) return 0;
+        if (!x.representsReal() || !y.representsReal() || hasUnit(x) || hasUnit(y) ||
+            x.isInfinity() || y.isInfinity()) {
+            runtimeFailure = {"atan2rad needs two finite real numbers"};
+            return 0;
+        }
+        if (x.isZero() && y.isZero()) {
+            runtimeFailure = {"atan2rad is undefined at the origin", QALC_STATUS_UNDEFINED};
+            return 0;
+        }
+        unsigned nodes = 0;
+        if (!phaseFits(x, nodes) || !phaseFits(y, nodes)) {
+            runtimeFailure = {"Phase operands exceed the size limit", QALC_STATUS_SIZE_LIMIT};
+            return 0;
+        }
+        if (direction) {
+            const auto radius = phaseNorm(x, y, options);
+            if (c->aborted()) return 0;
+            if (!provesPositivePhaseNorm(x, y, radius)) {
+                runtimeFailure = {"Couldn't determine a nonzero magnitude", QALC_STATUS_UNSUPPORTED};
+                return 0;
+            }
+            y.multiply(MathStructure(c->getActiveVariable("i")));
+            y.add(x);
+            y.divide(radius);
+            result.set(y);
+        } else {
+            MathStructure angle(c->getFunctionById(FUNCTION_ID_ATAN2), &y, &x, nullptr);
+            angle.eval(options);
+            if (angle.containsFunction(c->getFunctionById(FUNCTION_ID_ATAN)) ||
+                angle.containsFunction(c->getFunctionById(FUNCTION_ID_ATAN2))) return 0;
+            result.set(angle);
+        }
+        return 1;
+    }
+};
+
+static void registerRadianPhase(Calculator *c) {
+    c->addFunction(new RadianPhase());
+}
+
 static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOptions &eo) {
+    if (c->aborted()) return false;
     bool changed = false;
     for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size(); ++i) {
         if (normalizeCalls(c, m[i], eo)) { m.childUpdated(i + 1); changed = true; }
@@ -4981,6 +5060,20 @@ static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOpti
         m[0].multiply(MathStructure(c->getDegUnit()));
         m.childUpdated(1);
         return true;
+    }
+    if (isCall(m, FUNCTION_ID_EXP) && m.size() == 1 && m[0].isMultiplication() && m[0].size() == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+            const auto &phase = m[0][i], &factor = m[0][1-i];
+            if (phase.isFunction() && phase.size() == 2 && phase.function() == c->getActiveFunction("atan2rad") &&
+                !phase.containsUnknowns() &&
+                ((factor.isNumber() && factor.number().isI()) ||
+                 (factor.isVariable() && factor.variable() == c->getActiveVariable("i")))) {
+                static auto *direction = new RadianPhase(true);
+                MathStructure x(phase[1]), y(phase[0]);
+                m.set(direction, &y, &x, nullptr);
+                return true;
+            }
+        }
     }
     if (isCall(m, FUNCTION_ID_ATAN2) && m.size() == 2) {
         auto x = evaluated(m[1], eo), y = evaluated(m[0], eo);
@@ -6066,7 +6159,7 @@ static bool hasComplexComponent(const MathStructure &value) {
     return false;
 }
 
-static bool phaseFits(const MathStructure &value, unsigned &nodes, unsigned depth = 0) {
+static bool phaseFits(const MathStructure &value, unsigned &nodes, unsigned depth) {
     if (++nodes > 512 || depth > 48 || value.isInfinity()) return false;
     if (value.isNumber()) {
         if (value.number().includesInfinity()) return false;
@@ -6334,10 +6427,23 @@ static std::string phaseDisplay(Calculator *c, QalcFormID form, bool degrees, co
     const auto special = specialPhase(c, value, parts, exactOptions, x, y, angle);
     if (c->aborted()) return {};
     MathStructure operand(value);
-    auto magnitude = complexCall(c, FUNCTION_ID_ABS, operand, exactOptions);
-    if (!magnitude.representsReal() || magnitude.isApproximate())
+    unsigned phaseNodes = 0;
+    bool exactPhase = form == QALC_FORM_POLAR && !special && !value.isApproximate() &&
+        !parts.real.isApproximate() && !parts.imaginary.isApproximate() &&
+        parts.real.representsReal() && parts.imaginary.representsReal() &&
+        (parts.real.representsNonZero() || parts.imaginary.representsNonZero()) &&
+        !unresolvedComponents(parts.real) && !unresolvedComponents(parts.imaginary) &&
+        phaseFits(parts.real, phaseNodes) && phaseFits(parts.imaginary, phaseNodes);
+    MathStructure magnitude;
+    if (exactPhase) {
+        magnitude = phaseNorm(parts.real, parts.imaginary, exactOptions);
+        exactPhase = provesPositivePhaseNorm(parts.real, parts.imaginary, magnitude) &&
+            !magnitude.isApproximate() && phaseFits(magnitude, phaseNodes);
+    }
+    if (!exactPhase) magnitude = complexCall(c, FUNCTION_ID_ABS, operand, exactOptions);
+    if ((!exactPhase && !magnitude.representsReal()) || magnitude.isApproximate())
         magnitude = complexCall(c, FUNCTION_ID_ABS, operand, numeric);
-    if (!magnitude.representsReal() || magnitude.isInfinity()) return {};
+    if ((!exactPhase && !magnitude.representsReal()) || magnitude.isInfinity()) return {};
     c->setPrecision(precision.precision);
     magnitude.format(po);
     std::string magnitudeText = magnitude.print(po);
@@ -6378,6 +6484,17 @@ static std::string phaseDisplay(Calculator *c, QalcFormID form, bool degrees, co
         phase = sign + coefficient + (form == QALC_FORM_EXPONENTIAL ? "iπ" : "π");
         if (divide) phase += "/" + denominator.print(po);
         if (divide && form == QALC_FORM_POLAR) phase = "(" + phase + ")";
+    } else if (exactPhase) {
+        auto real = parts.real, imaginary = parts.imaginary;
+        real.format(po);
+        imaginary.format(po);
+        tree += "[\"f\",\"atan2\",";
+        write(tree, imaginary, po, true);
+        tree += ',';
+        write(tree, real, po, true);
+        tree += ']';
+        phase = "atan2(" + imaginary.print(po) + ", " + real.print(po) + ")";
+        if (degrees) phase = "(180 · " + phase + "/π)";
     } else {
         phase = roundedPhase(c, angle, degrees, po);
         if (phase.empty()) return {};
@@ -6387,7 +6504,7 @@ static std::string phaseDisplay(Calculator *c, QalcFormID form, bool degrees, co
         if (form == QALC_FORM_EXPONENTIAL) phase += "i";
     }
     tree += ']';
-    rounded = !special || magnitude.isApproximate() || value.isApproximate();
+    rounded = (!special && !exactPhase) || magnitude.isApproximate() || value.isApproximate();
     if (form == QALC_FORM_EXPONENTIAL)
         return (magnitude.isOne() ? "" : magnitudeText) + "e^(" + phase + ")";
     return magnitudeText + "∠" + phase + (degrees ? "°" : "");
@@ -6662,7 +6779,8 @@ static std::string domainExpression(const MathStructure &m) {
 namespace guarded_rewrite {
 constexpr unsigned nodeLimit = 512, termLimit = 256, depthLimit = 48;
 constexpr int maxPower = 8;
-enum Offer : unsigned { trig = 1, topTrig = 2, power = 4, logs = 8, condensed = 16, topLog = 32 };
+enum Offer : unsigned { trig = 1, topTrig = 2, power = 4, logs = 8, condensed = 16, topLog = 32,
+                        denested = 64, alreadyDenested = 128 };
 
 static bool fits(Calculator *c, const MathStructure &m, unsigned &nodes, unsigned &terms, unsigned depth = 0) {
     if (c->aborted() || !nodes || depth > depthLimit) return false;
@@ -7978,20 +8096,20 @@ static bool boundedRadicalNumber(const Number &n) {
         mpz_sizeinbase(mpq_denref(n.internalRational()), 2) <= 256;
 }
 
-static bool readRadicalTerm(const MathStructure &m, RadicalTerm &term, bool &rationalized) {
+static bool readRadicalTerm(const MathStructure &m, RadicalTerm &term, bool &rationalized, bool combineRoots = false) {
     const auto factor = [&](const MathStructure &part) {
         if (part.isNumber() && boundedRadicalNumber(part.number())) {
             term.coefficient *= mpq_class(part.number().internalRational());
             return true;
         }
-        if (term.radicand != 1 || !part.isPower() || !part[0].isNumber() ||
+        if ((!combineRoots && term.radicand != 1) || !part.isPower() || !part[0].isNumber() ||
             !part[0].number().isPositive() || !boundedRadicalNumber(part[0].number()) ||
             !part[1].isNumber() || !boundedRadicalNumber(part[1].number())) return false;
         const mpq_class exponent(part[1].number().internalRational());
         if (exponent.get_den() != 2 || exponent.get_num() < -15 || exponent.get_num() > 17) return false;
         const auto power = (exponent.get_num().get_si() - 1) / 2;
         const mpq_class radicand(part[0].number().internalRational());
-        term.radicand = radicand.get_num() * radicand.get_den();
+        term.radicand *= radicand.get_num() * radicand.get_den();
         mpz_class numerator, denominator;
         mpz_pow_ui(numerator.get_mpz_t(), radicand.get_num_mpz_t(), std::abs(power));
         mpz_pow_ui(denominator.get_mpz_t(), radicand.get_den_mpz_t(), std::abs(power));
@@ -8010,6 +8128,111 @@ static bool readRadicalTerm(const MathStructure &m, RadicalTerm &term, bool &rat
     if (m.size() > 3) return false;
     for (size_t i = 0; i < m.size(); ++i) if (!factor(m[i])) return false;
     return true;
+}
+
+static std::optional<mpq_class> rationalSquareRoot(const mpq_class &value) {
+    if (value < 0 || !mpz_perfect_square_p(value.get_num_mpz_t()) ||
+        !mpz_perfect_square_p(value.get_den_mpz_t())) return {};
+    mpq_class root;
+    mpz_sqrt(root.get_num_mpz_t(), value.get_num_mpz_t());
+    mpz_sqrt(root.get_den_mpz_t(), value.get_den_mpz_t());
+    return root;
+}
+
+static std::optional<MathStructure> denestedRadical(const MathStructure &value) {
+    const auto *root = &value;
+    mpq_class scale = 1;
+    // Qalc may have pulled a rational square factor out of the root.
+    if (value.isMultiplication() && value.size() == 2 && value[0].isNumber() &&
+        boundedRadicalNumber(value[0].number())) {
+        scale = mpq_class(value[0].number().internalRational());
+        root = &value[1];
+    }
+    if (!root->isPower() || !(*root)[1].equals(MathStructure(1, 2)) || value.isApproximate()) return {};
+    const auto &sum = (*root)[0];
+    if (!sum.isAddition() || sum.size() != 2) return {};
+    const auto &constant = sum[sum[0].isNumber() ? 0 : 1];
+    const auto &radical = sum[sum[0].isNumber() ? 1 : 0];
+    if (!constant.isNumber() || !boundedRadicalNumber(constant.number()) || !constant.number().isPositive()) return {};
+    RadicalTerm term;
+    bool rationalized = false;
+    if (!readRadicalTerm(radical, term, rationalized) || term.radicand == 1 || term.coefficient == 0) return {};
+    const mpq_class a(constant.number().internalRational()), cross = term.magnitudeSquared();
+    const auto difference = rationalSquareRoot(a * a - cross);
+    if (!difference) return {};
+    const mpq_class u = (a + *difference) / 2, v = (a - *difference) / 2;
+    // Squaring gives u + v and the signed cross term 2√(uv). The
+    // larger root comes first, so even subtraction has the principal sign.
+    if (v < 0 || u < v || u + v != a || 4 * u * v != cross) return {};
+    const auto termRoot = [](const mpq_class &radicand) {
+        if (const auto exact = rationalSquareRoot(radicand)) return MathStructure(rationalNumber(*exact));
+        MathStructure root(rationalNumber(radicand));
+        root.raise(Number(1, 2));
+        return root;
+    };
+    auto result = termRoot(u);
+    auto other = termRoot(v);
+    if (term.coefficient < 0) other.negate();
+    result.add(other);
+    if (scale != 1) result.multiply(rationalNumber(scale));
+    return result;
+}
+
+// The calculator can already denest some inputs while producing its exact value.
+// Accept an explicit request for the equivalent view of an ordinary radical sum.
+static bool alreadyDenestedRadical(const MathStructure &value) {
+    const auto *sum = &value;
+    RadicalTerm scale, first, second;
+    bool rationalized = false;
+    if (value.isMultiplication() && value.size() == 2) {
+        if (value[0].isAddition()) sum = &value[0];
+        else if (value[1].isAddition()) sum = &value[1];
+        if (sum == &value || !readRadicalTerm(sum == &value[0] ? value[1] : value[0], scale, rationalized)) return false;
+    }
+    return sum->isAddition() && sum->size() == 2 && !value.isApproximate() &&
+        readRadicalTerm((*sum)[0], first, rationalized, true) && readRadicalTerm((*sum)[1], second, rationalized, true) &&
+        first.radicand != second.radicand;
+}
+
+static const MathStructure *squareRootOperand(const MathStructure &m) {
+    if (isCall(m, FUNCTION_ID_SQRT) && m.size() == 1) return &m[0];
+    if (m.isPower() && (m[1].equals(MathStructure(1, 2)) ||
+        (m[1].isDivision() && m[1][0].isOne() && m[1][1].equals(MathStructure(2))))) return &m[0];
+    return nullptr;
+}
+
+static bool boundedRadicand(const MathStructure &m, unsigned &remaining, unsigned &roots) {
+    if (!remaining) return false;
+    --remaining;
+    if (m.isNumber()) return boundedRadicalNumber(m.number());
+    if (const auto *operand = squareRootOperand(m)) {
+        if (++roots > 1) return false;
+        return boundedRadicand(*operand, remaining, roots);
+    }
+    if (m.isPower())
+        return m[0].isNumber() && boundedRadicalNumber(m[0].number()) && exactInteger(m[1]) &&
+            m[1].number().isGreaterThanOrEqualTo(-16) && m[1].number().isLessThanOrEqualTo(16);
+    if (!guarded_rewrite::arithmetic(m)) return false;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!boundedRadicand(m[i], remaining, roots)) return false;
+    return true;
+}
+
+// A TRY_EXACT evaluation can round the whole root before the view phase.
+// Recover an exact value only from bounded, literal arithmetic.
+static std::optional<MathStructure> recoverDenestableRoot(const MathStructure &source, EvaluationOptions eo) {
+    const auto *operand = squareRootOperand(source);
+    if (!operand) return {};
+    unsigned remaining = 32, roots = 0;
+    if (!boundedRadicand(*operand, remaining, roots) || roots != 1) return {};
+    eo.approximation = APPROXIMATION_EXACT;
+    auto *c = CALCULATOR;
+    c->beginTemporaryStopMessages();
+    auto radicand = evaluated(*operand, eo);
+    c->endTemporaryStopMessages(false);
+    radicand.raise(Number(1, 2));
+    if (!c->aborted()) return denestedRadical(radicand);
+    return {};
 }
 
 static bool radicalDenominator(const MathStructure &m) {
@@ -11015,6 +11238,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             evidence->significantFigures = 6;
         }
     }
+    if (!formatOnly && units.empty() && !boolean && !compare && solve_variable.empty() && result.isApproximate() &&
+        !request.approximateInput && !approximate_binding) {
+        const auto recovered = recoverDenestableRoot(parsed, eo);
+        if (c->aborted()) return nullptr;
+        if (recovered) result = *recovered;
+    }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
     bool real = !boolean && result.representsReal() && !result.containsUnknowns();
@@ -11035,7 +11264,24 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const MathStructure exact = result;
     if (evidence && !preview && units.empty() && !boolean && !compare && solve_variable.empty()) {
         const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
-        if (formatOnly && evidence->rewriteView != QALC_FORM_EXACT) {
+        if (evidence->rewriteView == QALC_FORM_DENESTED || evidence->rewriteView == QALC_FORM_EXACT || !formatOnly) {
+            const auto denested = denestedRadical(exact);
+            if (denested) {
+                evidence->rewriteOffers |= guarded_rewrite::denested;
+                evidence->kind = "exact-real";
+                real = true;
+            } else if (alreadyDenestedRadical(exact)) {
+                evidence->rewriteOffers |= guarded_rewrite::alreadyDenested;
+                evidence->kind = "exact-real";
+                real = true;
+            }
+            if (formatOnly && evidence->rewriteView == QALC_FORM_DENESTED) {
+                if (denested) result = *denested;
+                else if (!(evidence->rewriteOffers & guarded_rewrite::alreadyDenested))
+                    return fail("No supported rewrite found", QALC_STATUS_UNSUPPORTED);
+            }
+        }
+        if (formatOnly && evidence->rewriteView != QALC_FORM_EXACT && evidence->rewriteView != QALC_FORM_DENESTED) {
             std::string requirement;
             const auto rewrite = !exact.isApproximate() && guarded_rewrite::fits(c, exact)
                 ? guarded_rewrite::view(c, exact, evidence->rewriteView, degrees, &requirement) : std::nullopt;
@@ -11534,6 +11780,17 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
     std::string answer = !complexText.empty() ? complexText : !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
+    if (formatOnly && evidence->rewriteView == QALC_FORM_DENESTED) {
+        const std::string root = "√(";
+        for (size_t at = 0; (at = answer.find(root, at)) != std::string::npos; ++at) {
+            const auto digit = at + root.size();
+            const auto end = answer.find_first_not_of("0123456789", digit);
+            if (end != digit && end != std::string::npos && answer[end] == ')') {
+                answer.erase(end, 1);
+                answer.erase(digit - 1, 1);
+            }
+        }
+    }
     if (formatOnly && (evidence->rewriteView == QALC_FORM_EXPANDED_TRIG ||
         (evidence->rewriteView == QALC_FORM_EXPANDED && (evidence->rewriteOffers & guarded_rewrite::topTrig)))) {
         const std::string dot = " ⋅ ";
@@ -11891,6 +12148,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_EXPANDED_TRIG:
         case QALC_FORM_POWER_REDUCED:
         case QALC_FORM_EXPANDED_LOGS:
+        case QALC_FORM_DENESTED:
         case QALC_FORM_CONDENSED: evidence.rewriteView = options.form_id; break;
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
         case QALC_FORM_LONG_DIVISION: evidence.preferred = PolynomialForm::division; break;

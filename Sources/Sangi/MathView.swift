@@ -386,6 +386,7 @@ struct MathView: View {
 
     private static func needsTimes(between left: MathNode, and right: MathNode) -> Bool {
         if case .text("…") = right { return true }
+        if case .function("atan2", _, _) = right, left.isNumeral { return true }
         if right.isNumeral {
             if case .power = left { return true }
             return left.isNumeral

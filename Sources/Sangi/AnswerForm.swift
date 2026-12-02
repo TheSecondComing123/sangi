@@ -10,7 +10,7 @@ enum AnswerForm: Int, CaseIterable {
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
-    case expandedTrig, powerReduced, expandedLogs, condensed
+    case expandedTrig, powerReduced, expandedLogs, condensed, denested
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -21,7 +21,7 @@ enum AnswerForm: Int, CaseIterable {
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
-         .expandedTrig, .powerReduced, .expandedLogs, .condensed][rawValue]
+         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested][rawValue]
     }
 
     var title: String { id.label }
@@ -96,7 +96,10 @@ extension MathNode {
             var out = ""
             for (i, factor) in factors.enumerated() {
                 let next = factor.isSum ? "\\left(\(factor.latex)\\right)" : factor.latex
-                if i > 0, factors[i - 1].isNumeral, factor.isNumeral { out += " \\cdot " }
+                if i > 0, factors[i - 1].isNumeral {
+                    if factor.isNumeral { out += " \\cdot " }
+                    if case .function("atan2", _, _) = factor { out += " \\cdot " }
+                }
                 else if let last = out.last, last.isLetter, next.first?.isLetter == true { out += " " }
                 out += next
             }
@@ -281,7 +284,8 @@ extension MathNode {
             let head = ["sin": "sine", "cos": "cosine", "tan": "tangent", "ln": "natural log",
                         "log₁₀": "log base ten", "fresnels": "Fresnel S", "fresnelc": "Fresnel C",
                         "abs": "the absolute value", "cbrt": "the cube root", "asin": "arc sine", "arcsin": "arc sine",
-                        "acos": "arc cosine", "arccos": "arc cosine", "atan": "arc tangent", "arctan": "arc tangent"][name] ?? name
+                        "acos": "arc cosine", "arccos": "arc cosine", "atan": "arc tangent", "arctan": "arc tangent",
+                        "atan2": "two-argument arc tangent"][name] ?? name
             if name == "log", let argument = args.first {
                 return "log base \(args.dropFirst().first?.spoken ?? "ten") of \(argument.spoken)"
             }
@@ -577,13 +581,17 @@ extension MathNode {
             return numerator + slash + denominator
         case .complexPhase(let magnitude, let phase, let notation):
             guard !style.isCode,
-                  let radius = magnitude.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols),
-                  let theta = phase.source(style) else { return nil }
+                  let radius = magnitude.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
             let factor = magnitude.needsProductParens ? "(\(radius))" : radius
+            if case .function("atan2", let arguments, nil) = phase {
+                guard let radians = MathNode.function("atan2rad", arguments, angle: nil).source(style) else { return nil }
+                return "\(factor)*exp(i*\(radians))"
+            }
             if notation == .exponential {
                 guard let exponent = Self.imaginaryPhase(phase).source(style) else { return nil }
                 return (magnitude == .number("1") ? "" : factor + "*") + "exp(" + exponent + ")"
             }
+            guard let theta = phase.source(style) else { return nil }
             let angle = phase.needsProductParens || phase.unsignedTerm?.needsProductParens == true
                 ? "(\(theta))" : theta
             let unit = notation == .degrees ? "deg" : "rad"

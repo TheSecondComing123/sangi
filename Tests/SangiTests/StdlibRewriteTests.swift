@@ -31,23 +31,26 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
             let exact = await resolver.evaluate(EvaluationInput("-1-i", request: FormRequest(form), math: authored))
             #expect(exact.view?.displayFidelity == .exact)
             let copy = try #require(exact.view?.copyText)
-            let approximate = await resolver.evaluate(EvaluationInput("3+4i", request: FormRequest(form), math: authored))
-            #expect(approximate.view?.displayFidelity == .rounded)
-            #expect(approximate.metadata.retainedFidelity == .exact)
-            let roundedCopy = try #require(approximate.view?.copyText)
-            // Rotation can move a component by at most radius × angular error.
-            let halfLastUnit = form == .polar && authoredDegrees ? 0.005 * Double.pi / 180 : 0.00005
             for replayDegrees in [false, true] {
                 var replay = MathOptions()
                 replay.degrees = replayDegrees
                 let restored = await resolver.evaluate(EvaluationInput(copy, math: replay))
                 #expect(restored.metadata.retainedFidelity == .exact)
                 #expect(restored.view?.text == "−1 − i")
-                for (function, expected) in [("re", 3.0), ("im", 4.0)] {
-                    let component = await engine.evaluate("\(function)(\(roundedCopy))", form: .decimal, math: replay)
-                    let actual = try #require(Double(component.text.replacingOccurrences(of: "−", with: "-")))
-                    #expect(abs(actual - expected) <= 5 * halfLastUnit)
-                }
+            }
+        }
+        let approximate = await resolver.evaluate(EvaluationInput("3+4i as exponential", math: authored))
+        #expect(approximate.view?.displayFidelity == .rounded)
+        #expect(approximate.metadata.retainedFidelity == .exact)
+        let roundedCopy = try #require(approximate.view?.copyText)
+        for replayDegrees in [false, true] {
+            var replay = MathOptions()
+            replay.degrees = replayDegrees
+            for (function, expected) in [("re", 3.0), ("im", 4.0)] {
+                let component = await engine.evaluate("\(function)(\(roundedCopy))", form: .decimal, math: replay)
+                let actual = try #require(Double(component.text.replacingOccurrences(of: "−", with: "-")))
+                // Radius times half the last shown radian digit bounds the error.
+                #expect(abs(actual - expected) <= 5 * 0.00005)
             }
         }
     }
@@ -75,13 +78,6 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
     degrees.degrees = true
     let degree = await resolver.evaluate(EvaluationInput("-1-i as polar", math: degrees))
     #expect(degree.view?.copyText == "sqrt(2)*(cos(-135*deg)+i*sin(-135*deg))")
-    for (copy, answer, notation) in [
-        ("5*(cos(53.13*deg)+i*sin(53.13*deg))", "≈ 5∠53.13°", degrees),
-        ("5*(cos(0.9273*rad)+i*sin(0.9273*rad))", "≈ 5∠0.9273", MathOptions()),
-    ] {
-        let result = await resolver.evaluate(EvaluationInput("3+4i as polar", math: notation))
-        #expect(result.view?.text == answer && result.view?.copyText == copy)
-    }
 }
 
 @Test func specialComplexPhasesUsePrincipalQuadrant() async {
@@ -100,7 +96,8 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
         #expect(result.view?.displayFidelity == .exact, Comment(rawValue: source))
     }
     let nearSpecial = await resolver.evaluate(EvaluationInput("1+(1+1/10^14)*i as polar", math: math))
-    #expect(nearSpecial.view?.displayFidelity == .rounded)
+    #expect(nearSpecial.view?.displayFidelity == .exact)
+    #expect(nearSpecial.view?.text.contains("atan2(") == true)
 }
 
 @Test func complexAliasesAndConditionCopy() async {
@@ -155,15 +152,14 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
     for degrees in [false, true] {
         var math = MathOptions()
         math.degrees = degrees
-        for source in ["-1-1e-10*i as polar", "-1+1e-10*i as polar"] {
+        for source in ["-1-1e-10*i as exponential", "-1+1e-10*i as exponential"] {
             let result = await resolver.evaluate(EvaluationInput(source, math: math))
             guard case .complexPhase(_, .number(let number), _) = result.view?.tree else {
                 Issue.record("Expected a numeric phase for \(source)")
                 continue
             }
             let phase = try #require(Double(number.replacingOccurrences(of: "−", with: "-")))
-            let bound = degrees ? 180 : Double.pi
-            #expect(phase > -bound && phase <= bound)
+            #expect(phase > -Double.pi && phase <= Double.pi)
             #expect((phase < 0) == source.hasPrefix("-1-"))
         }
     }
@@ -171,6 +167,41 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
     #expect(!infinite.rowForms.contains(.polar) && !infinite.rowForms.contains(.exponential))
     let rounded = await resolver.evaluate(EvaluationInput("ln(-2) as exact"))
     #expect(rounded.status.info?.code == "form-not-applicable")
+}
+
+@Test func exactPolarPhaseCopiesAcrossAngleSettings() async throws {
+    let resolver = Resolver()
+    for authoredDegrees in [false, true] {
+        var authored = MathOptions()
+        authored.degrees = authoredDegrees
+        for source in ["3+4i", "-3+4i", "-3-4i", "3-4i", "sqrt(3)+2i", "(sqrt(2)-sqrt(3))+i", "-1-1e-10*i"] {
+            let expected = await resolver.evaluate(EvaluationInput(source))
+            let polar = await resolver.view(FormRequest(.polar), of: await resolver.evaluate(EvaluationInput(source, math: authored)))
+            #expect(polar.rowForms == complexRow)
+            #expect(polar.selected == .polar && polar.metadata.retainedFidelity == .exact && polar.view?.displayFidelity == .exact)
+            if source == "3+4i" {
+                #expect(polar.view?.text == (authoredDegrees ? "5∠(180 · atan2(4, 3)/π)°" : "5∠atan2(4, 3)"))
+                #expect(polar.view?.copyText == "5*exp(i*atan2rad(4, 3))")
+            }
+            for style: ExactCopy in [.plain, .unicode] {
+                let copy = try #require(polar.copyText(style: style))
+                for replayDegrees in [false, true] {
+                    var replay = MathOptions()
+                    replay.degrees = replayDegrees
+                    let restored = await resolver.evaluate(EvaluationInput(copy, math: replay))
+                    #expect(restored.metadata.retainedFidelity == .exact, Comment(rawValue: copy))
+                    #expect(restored.view?.text == expected.view?.text, Comment(rawValue: copy))
+                }
+            }
+        }
+        let radians = await resolver.evaluate(EvaluationInput("atan2rad(1,-1) == 3*pi/4", math: authored))
+        #expect(radians.view?.text == "true")
+        let origin = await resolver.evaluate(EvaluationInput("exp(i*atan2rad(0,0))", math: authored))
+        #expect(origin.status.validity == .undefined)
+        let symbolic = await resolver.evaluate(EvaluationInput("exp(i*atan2rad(x,3))", math: authored))
+        #expect(symbolic.view?.copyText?.contains("atan2rad") == true)
+        #expect(symbolic.view?.copyText?.contains("sangiRadianDirection") == false)
+    }
 }
 
 

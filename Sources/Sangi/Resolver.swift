@@ -17,6 +17,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case powerReduced = "power-reduced"
     case expandedLogs = "expanded-logs"
     case condensed
+    case denested
 
     var label: String { Words.byID[self]!.label }
 
@@ -30,7 +31,9 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 
     var isPolynomialView: Bool { self == .vertex || self == .horner || self == .collected }
 
-    var isNamedRewrite: Bool { self == .expandedTrig || self == .powerReduced || self == .expandedLogs || self == .condensed }
+    var isNamedRewrite: Bool {
+        self == .expandedTrig || self == .powerReduced || self == .expandedLogs || self == .condensed || self == .denested
+    }
 
     var isAlgebra: Bool {
         switch self {
@@ -59,6 +62,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .powerReduced: QALC_FORM_POWER_REDUCED
         case .expandedLogs: QALC_FORM_EXPANDED_LOGS
         case .condensed: QALC_FORM_CONDENSED
+        case .denested: QALC_FORM_DENESTED
         case .coefficients: QALC_FORM_COEFFICIENTS
         case .vertex: QALC_FORM_VERTEX
         case .horner: QALC_FORM_HORNER
@@ -864,7 +868,7 @@ struct Resolver: Sendable {
             source.native?.offers.expandedLogsRequirement.map { "Expanded logs needs \($0)" } ?? "No supported rewrite found"
         case .condensed:
             source.native?.offers.condensedRequirement.map { "Condensed needs \($0)" } ?? "No supported rewrite found"
-        case .expanded where source.native?.offers.rewrites?.contains(.topTrig) == true, .expandedTrig, .powerReduced:
+        case .expanded where source.native?.offers.rewrites?.contains(.topTrig) == true, .expandedTrig, .powerReduced, .denested:
             "No supported rewrite found"
         case .expanded:
             "Expanded needs an algebraic expression"
@@ -961,6 +965,14 @@ struct Resolver: Sendable {
         }
         let authored = exact.authoredForm
         let automatic = defaultSelection(for: exact).form
+        let denestable = exact.native?.offers.rewrites?.contains(.denested) == true
+        if requested == .denested || authored == .denested,
+           denestable || exact.native?.offers.rewrites?.contains(.alreadyDenested) == true {
+            let row: [AnswerForm] = [.exact, .decimal, .latex]
+            if requested == nil || requested == .denested || row.contains(where: { $0.id == requested }) {
+                return FormOffers(row: row, named: [.denested], order: row)
+            }
+        }
         if let rewrites = exact.native?.offers.rewrites, rewrites.hasViews,
            authored?.isRewrite == true || requested.map({ $0.isNamedRewrite || $0 == .expanded }) == true {
             let trig: AnswerForm = rewrites.contains(.topTrig) && requested != .expandedTrig && authored != .expandedTrig
@@ -1043,6 +1055,7 @@ struct Resolver: Sendable {
             forms.insert(.mixed, at: index + 1)
         }
         var named: [AnswerForm] = []
+        if denestable { named.append(.denested) }
         if let requested, requested.isPhaseView, acceptsPrecision(exact), exact.isReal,
            !exact.isQuantity, exact.tree != .number("0"), let phase = AnswerForm(idOrLegacyAlias: requested.rawValue) {
             named.append(phase)
