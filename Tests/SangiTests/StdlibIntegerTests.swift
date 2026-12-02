@@ -18,7 +18,7 @@ import Testing
     }
     let none = await resolver.evaluate(EvaluationInput("prevprime(2)"))
     #expect(none.status.validity == .undefined && none.view == nil)
-    #expect(await resolver.evaluate(EvaluationInput("nthprime(100001)")).status.info?.code == "size-limit")
+    #expect(await resolver.evaluate(EvaluationInput("nthprime(100001)")).view?.text == "1299721")
 }
 
 @Test func factorKeepsSignAndProofStatus() async throws {

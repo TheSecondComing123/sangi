@@ -112,6 +112,9 @@ struct Answer: Sendable {
     }
     var isUndefinedComparison: Bool { intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED }
     var isUndecidable: Bool { nativeStatus == QALC_STATUS_UNDECIDABLE }
+    var isInconclusivePrimeSearch: Bool {
+        nativeStatus == QALC_STATUS_PRIME_SEARCH_BUDGET || nativeStatus == QALC_STATUS_PROBABLE_PRIME
+    }
 
     func normalEndpointNote(for shown: Answer, form: FormID) -> String? {
         guard let tail = native?.normalTail else { return nil }

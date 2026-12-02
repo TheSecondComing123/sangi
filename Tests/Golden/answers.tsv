@@ -482,3 +482,5 @@ interpolate([0,1;1,2;2,5], x)	exact	x² + 1
 # v1.2 rational inequalities and real domains
 solve(x^2 >= 4, x)	exact	(−∞, −2] ∪ [2, ∞)
 domain((x^2-1)/(x-1),x)	exact	ℝ ∖ {1}
+idivrem(-17, 5)	exact	[−3  −2]
+iroot(28, 3)	exact	3

@@ -1492,7 +1492,8 @@ final class BarModel {
                 progress.cancel()
                 return await say(.info(AttributedString(outcome.message)), exact.diagnostic)
             }
-            if (exact.isUndecidable || exact.isUndefinedMatrixOperation || exact.message?.hasPrefix("Diverges at ") == true ||
+            if (exact.isUndecidable || exact.isUndefinedMatrixOperation || exact.isInconclusivePrimeSearch ||
+                exact.message?.hasPrefix("Diverges at ") == true ||
                 (exact.native?.kind == .congruence && exact.native?.coverage == .provedEmpty)),
                let message = exact.message {
                 submitWhenEvaluated = false

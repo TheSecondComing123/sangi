@@ -180,7 +180,7 @@ enum Words {
         .init(.congruence, "residue and modulus", kinds: [.congruence]),
         .init(.pair, "residue and modulus as a pair", kinds: [.congruence]),
         .init(.bezout, "greatest divisor and coefficients", label: "Bézout", aliases: ["bézout"], kinds: [.bezout]),
-        .init(.tuple, "ordered values", kinds: [.bezout]),
+        .init(.tuple, "ordered values", kinds: [.bezout, .tuple]),
         .init(.list, "list of values", kinds: [.list]),
         .init(.latex, "latex source", label: "LaTeX", aliases: ["tex"]),
         .init(.code, "source code", aliases: ["python"]),

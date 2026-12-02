@@ -144,6 +144,8 @@ struct LibraryEntry: Sendable {
         .init("zeros f", "find the real zeros in the domain", "zeros(x^2-4)"),
         .init("fpart x", "fractional part", "fpart(-8/3)", aliases: ["frac"]),
         .init("isqrt n", "floor of the square root", "isqrt(27)"),
+        .init("idivrem a b", "truncated quotient and remainder", "idivrem(-17, 5)", previewForm: .tuple),
+        .init("iroot n k", "floor of the kth root", "iroot(28, 3)", note: "is a positive whole number"),
         .init("issquare n", "test for a perfect square", "issquare(36)"),
         .init("interpolate points x", "polynomial through points", "interpolate([0,1;1,2;2,5], x)", note: "defaults to x"),
         .init("domain f x", "real domain of a rational expression", "domain((x^2-1)/(x-1),x)", previewForm: .intervals),

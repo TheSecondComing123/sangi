@@ -229,6 +229,8 @@ enum Bench {
             ("factor-cofactor", "factor(3^646)"),
             ("prime-proof", "isprime(2^521-1)"),
             ("prime-size", "isprime(2^1023+1)"),
+            ("adjacent-prime-proof", "prevprime(2^256)"),
+            ("indexed-prime-cap", "nthprime(1000000)"),
             ("modular-binomial", "nCr(2000000,1000000) mod 1000000007"),
             ("matrix", "det(identity(32))"),
             ("matrix-elimination", "rank(\(denseMatrix))"),
@@ -249,6 +251,9 @@ enum Bench {
                 answer.message == "Answer is too large to display"
             let interpolationLimited = name == "poly-interpolation" && nativeTime > 0 &&
                 answer.message == "Interpolation exceeds the exact algebra size limit"
+            if (name == "adjacent-prime-proof" || name == "indexed-prime-cap"), nativeTime == 0 {
+                throw Failure(description: "\(name) did not run in the FLINT worker")
+            }
             guard displayLimited || interpolationLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {
                 throw Failure(description: "\(name) failed: \(answer.message ?? "no answer")")
             }

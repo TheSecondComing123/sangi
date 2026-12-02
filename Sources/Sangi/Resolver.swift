@@ -131,7 +131,7 @@ struct EvaluationInput: Sendable {
 
 enum ResultKind: String, Codable, Sendable {
     case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, other
-    case bezout, congruence, list
+    case bezout, congruence, list, tuple
     case exactReal = "exact-real"
     case rationalExpression = "rational-expression"
 }
@@ -438,7 +438,7 @@ struct Resolver: Sendable {
     }
 
     static func requestedForm(_ id: FormID, for answer: Answer) -> FormID {
-        if id == .exact, answer.integerForms.first == .boolean { return .boolean }
+        if id == .exact, let form = answer.integerForms.first, form == .boolean || form == .tuple { return form.id }
         if id == .exact, hasExactView(answer) { return exactChoice(for: answer).id }
         if id == .fraction, answer.isInteger, hasExactView(answer) { return .exact }
         return id
@@ -735,6 +735,12 @@ struct Resolver: Sendable {
             return ResultStatus(request: .busy, info: StatusInfo(code: "busy", message: "Busy with an earlier calculation"))
         case QALC_STATUS_SIZE_LIMIT:
             return ResultStatus(validity: .invalidInput, info: StatusInfo(code: "size-limit", message: message ?? "Size limit exceeded"))
+        case QALC_STATUS_PRIME_SEARCH_BUDGET:
+            return ResultStatus(validity: .unsupported,
+                                info: StatusInfo(code: "prime-search-budget", message: message ?? "Prime search reached its limit"))
+        case QALC_STATUS_PROBABLE_PRIME:
+            return ResultStatus(validity: .unsupported,
+                                info: StatusInfo(code: "probable-prime", message: message ?? "Closest candidate is a probable prime"))
         case QALC_STATUS_UNDEFINED:
             return ResultStatus(validity: .undefined, info: StatusInfo(code: "undefined", message: message ?? "Undefined"))
         case QALC_STATUS_DIVERGENT:

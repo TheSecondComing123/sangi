@@ -3,6 +3,7 @@
 #include "LinearAlgebra.hpp"
 #include <libqalculate/qalculate.h>
 #include <gmpxx.h>
+#include <flint/aprcl.h>
 #include <flint/arb.h>
 #include <flint/fmpz.h>
 #include <flint/fmpq.h>
@@ -116,7 +117,7 @@ static Calculator *shared() {
 struct FactorWork;
 struct PolynomialWork;
 struct RealSetWork;
-enum class IntegerForm { none, boolean, bezout, congruence, list };
+enum class IntegerForm { none, boolean, bezout, congruence, list, tuple };
 
 static const char *integerFormName(IntegerForm form) {
     switch (form) {
@@ -124,6 +125,7 @@ static const char *integerFormName(IntegerForm form) {
         case IntegerForm::bezout: return "bezout";
         case IntegerForm::congruence: return "congruence";
         case IntegerForm::list: return "list";
+        case IntegerForm::tuple: return "tuple";
         default: return nullptr;
     }
 }
@@ -1613,8 +1615,21 @@ static int noModularInverse(const mpz_class &a, const mpz_class &m) {
     return 0;
 }
 
-static int adjacentPrime(MathStructure &result, const Number &input, bool next) {
-    if (!input.isRational() || input.isApproximate()) return 0;
+static constexpr unsigned long smallPrimeIndex = 100'000;
+static constexpr unsigned long primeIndexLimit = 1'000'000;
+static constexpr size_t adjacentProofBits = 256;
+static constexpr unsigned primeCandidateLimit = 4096;
+
+static int primeSearchBudget() {
+    runtimeFailure = {"Prime search reached its limit", QALC_STATUS_PRIME_SEARCH_BUDGET};
+    return 0;
+}
+
+static int adjacentPrime(MathStructure &result, const Number &input, bool next, CalculatorSession *session = nullptr) {
+    if (!input.isRational() || input.isApproximate()) {
+        runtimeFailure = {"Prime search needs an exact real bound"};
+        return 0;
+    }
     const auto &q = input.internalRational();
     mpz_class candidate;
     if (next) mpz_fdiv_q(candidate.get_mpz_t(), mpq_numref(q), mpq_denref(q));
@@ -1627,25 +1642,104 @@ static int adjacentPrime(MathStructure &result, const Number &input, bool next) 
         runtimeFailure = {"No prime below this value", QALC_STATUS_UNDEFINED};
         return 0;
     }
-    if (mpz_sizeinbase(candidate.get_mpz_t(), 2) > 64) {
-        runtimeFailure = {"Prime search is limited to 64-bit bounds", QALC_STATUS_SIZE_LIMIT};
-        return 0;
-    }
+    if (mpz_sizeinbase(candidate.get_mpz_t(), 2) > integerOperandBits) return primeSearchBudget();
     candidate += next ? 1 : -1;
     if (candidate == 2) {
         result.set(2);
         return 1;
     }
     if (mpz_even_p(candidate.get_mpz_t())) candidate += next ? 1 : -1;
-    for (unsigned i = 0; i < 4096 && !shared()->aborted(); ++i) {
+    const int step = next ? 2 : -2;
+    unsigned checked = 0;
+    // The deterministic word-sized checks are cheap enough for a calculator callback.
+    for (; checked < primeCandidateLimit && mpz_fits_ulong_p(candidate.get_mpz_t()); ++checked) {
+        if (shared()->aborted()) return 0;
         if (flintPrime(candidate.get_mpz_t())) {
             result.set(number(candidate));
             return 1;
         }
-        candidate += next ? 2 : -2;
+        candidate += step;
     }
-    runtimeFailure = {"Prime search exceeds the candidate limit", QALC_STATUS_SIZE_LIMIT};
-    return 0;
+    if (checked == primeCandidateLimit || mpz_sizeinbase(candidate.get_mpz_t(), 2) > integerOperandBits)
+        return primeSearchBudget();
+    if (!session) {
+        runtimeFailure = {"Calculate the large prime search separately", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    }
+    enum class SearchStatus { proved, probable, budget };
+    struct SearchResult {
+        SearchStatus status;
+        mpz_class value = 0;
+    };
+    const auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    const auto job = FlintJob<SearchResult>::start([start = std::move(candidate), checked, step, cancelled]() -> SearchResult {
+        const auto deadline = Clock::now() + 1s;
+        mpz_class candidate = start;
+        for (auto i = checked; i < primeCandidateLimit; ++i, candidate += step) {
+            if (*cancelled || Clock::now() >= deadline || mpz_sizeinbase(candidate.get_mpz_t(), 2) > integerOperandBits)
+                break;
+            if (mpz_fits_ulong_p(candidate.get_mpz_t())) {
+                if (flintPrime(candidate.get_mpz_t())) return {SearchStatus::proved, candidate};
+                continue;
+            }
+            const FlintInteger value(candidate.get_mpz_t());
+            if (!fmpz_is_probabprime(value.raw)) continue;
+            if (mpz_sizeinbase(candidate.get_mpz_t(), 2) > adjacentProofBits) return {SearchStatus::probable};
+            // Use the APR-CL result that can report an inconclusive proof. Its
+            // boolean wrapper throws on that outcome.
+            aprcl_config config;
+            aprcl_config_jacobi_init(config, value.raw);
+            const auto proof = _aprcl_is_prime_jacobi(value.raw, config);
+            aprcl_config_jacobi_clear(config);
+            if (*cancelled || Clock::now() >= deadline) break;
+            if (proof == PRIME) return {SearchStatus::proved, candidate};
+            if (proof != COMPOSITE) return {SearchStatus::probable};
+        }
+        return {SearchStatus::budget};
+    }, session, true);
+    if (!job) {
+        runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+        return 0;
+    }
+    const auto search = job->wait(*session, session->owner().deadline, true);
+    *cancelled = true;
+    if (!search) return 0;
+    if (search->status == SearchStatus::budget) return primeSearchBudget();
+    if (search->status == SearchStatus::probable) {
+        runtimeFailure = {"Closest candidate is a probable prime", QALC_STATUS_PROBABLE_PRIME};
+        return 0;
+    }
+    result.set(number(search->value));
+    return 1;
+}
+
+static int indexedPrime(MathStructure &result, const Number &index, CalculatorSession *session = nullptr) {
+    if (!index.isInteger() || index.isApproximate() || !index.isPositive()) {
+        runtimeFailure = {"nthprime needs a positive whole number"};
+        return 0;
+    }
+    if (index.isGreaterThan(primeIndexLimit)) {
+        runtimeFailure = {"nthprime index is limited to 1,000,000", QALC_STATUS_PRIME_SEARCH_BUDGET};
+        return 0;
+    }
+    const auto n = index.uintValue();
+    if (n <= smallPrimeIndex) {
+        result.set(Number(static_cast<long>(n_nth_prime(n))));
+        return 1;
+    }
+    if (!session) {
+        runtimeFailure = {"Calculate the large prime search separately", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    }
+    const auto job = FlintJob<unsigned long>::start([n] { return n_nth_prime(n); }, session, true);
+    if (!job) {
+        runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+        return 0;
+    }
+    const auto prime = job->wait(*session, session->owner().deadline, true);
+    if (!prime) return 0;
+    result.set(Number(static_cast<long>(*prime)));
+    return 1;
 }
 
 // Bound both the number of factors and the largest factor before GMP allocates
@@ -2155,15 +2249,8 @@ public:
         }
         if constexpr (std::is_same_v<Builtin, NextPrimeFunction> || std::is_same_v<Builtin, PrevPrimeFunction>)
             return adjacentPrime(result, arguments[0].number(), std::is_same_v<Builtin, NextPrimeFunction>);
-        if constexpr (std::is_same_v<Builtin, NthPrimeFunction>) {
-            const auto &index = arguments[0].number();
-            if (index.isGreaterThan(100'000)) {
-                runtimeFailure = {"nthprime is limited to the first 100,000 primes", QALC_STATUS_SIZE_LIMIT};
-                return 0;
-            }
-            result.set(Number(static_cast<long>(n_nth_prime(index.uintValue()))));
-            return 1;
-        }
+        if constexpr (std::is_same_v<Builtin, NthPrimeFunction>)
+            return indexedPrime(result, arguments[0].number());
         if constexpr (std::is_same_v<Builtin, IsPrimeFunction>) {
             const auto n = integer(arguments[0].number());
             if (mpz_sizeinbase(n, 2) > 64) {
@@ -2720,7 +2807,7 @@ public:
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve, realDomain,
-                     matrixInvariant, interpolation };
+                     matrixInvariant, interpolation, integerDivision, integerRoot };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2738,6 +2825,8 @@ public:
         c->addFunction(new MathCommand("crt", crt, 1));
         c->addFunction(new MathCommand("isqrt", squareRoot, 1));
         c->addFunction(new MathCommand("issquare", squareTest, 1));
+        c->addFunction(new MathCommand("idivrem", integerDivision, 2));
+        c->addFunction(new MathCommand("iroot", integerRoot, 2));
         auto *perm = new MathCommand("perm", permutation, 2);
         if (auto *original = c->getActiveFunction("perm")) {
             perm->clearNames();
@@ -2841,6 +2930,56 @@ public:
         }
         if (operation == divisorSum || operation == divisorCount) {
             return divisorFunction(a, operation == divisorSum ? DivisorOperation::sum : DivisorOperation::count, result);
+        }
+        if (operation == integerDivision || operation == integerRoot) {
+            const bool root = operation == integerRoot;
+            const auto b = evaluated(args[1], eo);
+            if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            if (!exactInteger(a) || a.isApproximate() || !exactInteger(b) || b.isApproximate()) {
+                runtimeFailure = {root ? "iroot needs whole numbers" : "idivrem needs whole numbers"};
+                return 0;
+            }
+            if (oversizedExact(a, integerOperandBits) || oversizedExact(b, integerOperandBits)) {
+                runtimeFailure = {root ? "iroot operands are limited to 4,096 bits" : "idivrem operands are limited to 4,096 bits",
+                                  QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            const auto n = integer(a.number()), k = integer(b.number());
+            if (!root) {
+                if (mpz_sgn(k) == 0) {
+                    runtimeFailure = {"Division by zero", QALC_STATUS_UNDEFINED};
+                    return 0;
+                }
+                mpz_class quotient, remainder;
+                mpz_tdiv_qr(quotient.get_mpz_t(), remainder.get_mpz_t(), n, k);
+                result.clearVector();
+                result.addChild(MathStructure(number(quotient)));
+                result.addChild(MathStructure(number(remainder)));
+                return 1;
+            }
+            if (mpz_sgn(k) <= 0) {
+                runtimeFailure = {"Root index must be positive"};
+                return 0;
+            }
+            const bool negative = mpz_sgn(n) < 0;
+            if (negative && mpz_even_p(k)) {
+                runtimeFailure = {"An even root needs a nonnegative whole number"};
+                return 0;
+            }
+            if (mpz_cmpabs_ui(n, 1) <= 0 || mpz_cmp_ui(k, 1) == 0) {
+                result = a;
+                return 1;
+            }
+            if (mpz_cmp_ui(k, mpz_sizeinbase(n, 2)) >= 0) {
+                result.set(negative ? -2 : 1);
+                return 1;
+            }
+            mpz_class magnitude, floor;
+            mpz_abs(magnitude.get_mpz_t(), n);
+            const bool perfect = mpz_root(floor.get_mpz_t(), magnitude.get_mpz_t(), mpz_get_ui(k));
+            if (negative) floor = -floor - (perfect ? 0 : 1);
+            result.set(number(floor));
+            return 1;
         }
         if (operation == squareRoot || operation == squareTest) {
             if (!exactInteger(a) || a.isApproximate() || (operation == squareRoot && a.number().isNegative())) {
@@ -3507,23 +3646,52 @@ static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, con
     return true;
 }
 
-static bool resolveNestedPrimality(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo, bool top = true) {
+static bool resolvePrimeCalls(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo,
+                              bool top = true, bool allowSearch = true) {
     if (!session.running() || !runtimeFailure.message.empty()) return false;
     if (m.isFunction()) {
         switch (m.function()->id()) {
             case FUNCTION_ID_IF: case FUNCTION_ID_FOR: case FUNCTION_ID_FOREACH: case FUNCTION_ID_SUM:
             case FUNCTION_ID_PRODUCT: case FUNCTION_ID_GENERATE_VECTOR: return false;
+            // Replacement operates on the original tree, including literal bounds.
+            case FUNCTION_ID_REPLACE: allowSearch = false; break;
             default: break;
         }
     }
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
-        if (resolveNestedPrimality(m[i], session, eo, false)) {
+        if (resolvePrimeCalls(m[i], session, eo, false, allowSearch)) {
             m.childUpdated(i + 1);
             changed = true;
         }
     }
-    if (top || !isCall(m, FUNCTION_ID_IS_PRIME) || m.size() != 1 || !simpleConstant(m[0])) return changed;
+    if (!m.isFunction() || m.size() != 1 || !runtimeFailure.message.empty() || !session.running()) return changed;
+    const auto id = m.function()->id();
+    if (id == FUNCTION_ID_NEXT_PRIME || id == FUNCTION_ID_PREV_PRIME || id == FUNCTION_ID_NTH_PRIME) {
+        if (!allowSearch || (!top && !simpleConstant(m[0]))) return changed;
+        auto *fib = shared()->getActiveFunction("fibonacci");
+        if (top && m[0].containsFunction(fib)) {
+            bool oversized = false;
+            if (exactFibonacci(m[0], fib, eo, oversized)) {
+                m.childUpdated(1);
+                changed = true;
+            }
+            if (oversized) {
+                runtimeFailure = {"Fibonacci index too large for exact evaluation", QALC_STATUS_SIZE_LIMIT};
+                return changed;
+            }
+        }
+        const auto operand = evaluated(m[0], eo);
+        if (!operand.isNumber() || !runtimeFailure.message.empty() || !session.running()) return changed;
+        MathStructure result;
+        const bool found = id == FUNCTION_ID_NTH_PRIME
+            ? indexedPrime(result, operand.number(), &session)
+            : adjacentPrime(result, operand.number(), id == FUNCTION_ID_NEXT_PRIME, &session);
+        if (!found) return changed;
+        m = std::move(result);
+        return true;
+    }
+    if (top || id != FUNCTION_ID_IS_PRIME || !simpleConstant(m[0])) return changed;
     const auto operand = evaluated(m[0], eo);
     if (!exactInteger(operand) || operand.isApproximate()) return changed;
     const mpz_class n(integer(operand.number()));
@@ -6625,6 +6793,7 @@ public:
             value.integerForm = IntegerForm::boolean;
         } else if (kind == "congruence") value.integerForm = IntegerForm::congruence;
         else if (kind == "list") value.integerForm = IntegerForm::list;
+        else if (kind == "tuple") value.integerForm = IntegerForm::tuple;
         else if (kind == "bezout") {
             value.integerForm = IntegerForm::bezout;
             value.bezoutOperands.resize(2);
@@ -6692,11 +6861,12 @@ public:
         if ((value.matrixForm == MatrixForm::rref || value.matrixForm == MatrixForm::residues) && !exact.isMatrix()) return {};
         if (value.matrixForm == MatrixForm::rank && !exactInteger(exact)) return {};
         if (value.integerForm == IntegerForm::bezout || value.integerForm == IntegerForm::congruence ||
-            value.integerForm == IntegerForm::list) {
+            value.integerForm == IntegerForm::list || value.integerForm == IntegerForm::tuple) {
             if (!exact.isVector() || exact.size() == 0) return {};
             for (size_t i = 0; i < exact.size(); ++i)
                 if (!exactInteger(exact[i]) || oversizedExact(exact[i], integerOperandBits)) return {};
         }
+        if (value.integerForm == IntegerForm::tuple && exact.size() != 2) return {};
         if (value.integerForm == IntegerForm::congruence &&
             (exact.size() != 2 || !exact[0].number().isNonNegative() || !exact[1].number().isPositive() ||
              !exact[0].number().isLessThan(exact[1].number()))) return {};
@@ -9299,8 +9469,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (!request.formatted && !request.bindings.empty() &&
         prepared.containsFunction(c->getFunctionById(FUNCTION_ID_REPLACE)))
         changed |= prepareRetainedSubstitutions(prepared, c, request);
-    if (!undefined && prepared.containsFunction(c->getFunctionById(FUNCTION_ID_IS_PRIME)))
-        changed |= resolveNestedPrimality(prepared, session, eo);
+    if (!undefined && (prepared.containsFunction(c->getFunctionById(FUNCTION_ID_IS_PRIME)) ||
+                       prepared.containsFunction(c->getFunctionById(FUNCTION_ID_NEXT_PRIME)) ||
+                       prepared.containsFunction(c->getFunctionById(FUNCTION_ID_PREV_PRIME)) ||
+                       prepared.containsFunction(c->getFunctionById(FUNCTION_ID_NTH_PRIME))))
+        changed |= resolvePrimeCalls(prepared, session, eo);
     if (!session.running() || !runtimeFailure.message.empty()) {
         c->endTemporaryStopMessages(false);
         return nullptr;
@@ -9506,6 +9679,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (units.empty() && result.isVector()) {
             if (name == "egcd" && bezoutOperands.size() == 2) integerForm = IntegerForm::bezout;
             if (name == "crt") integerForm = IntegerForm::congruence;
+            if (name == "idivrem") integerForm = IntegerForm::tuple;
         }
         if (units.empty() && name == "issquare" && (result.isZero() || result.isOne())) {
             boolean = true;

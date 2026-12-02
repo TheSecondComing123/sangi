@@ -1,0 +1,252 @@
+[
+  {
+    "id": "idivrem",
+    "source": "idivrem(-17,5)",
+    "request": {},
+    "expected": {
+      "kind": "tuple",
+      "requestedForm": null,
+      "selectedForm": "tuple",
+      "rowForms": [
+        "tuple"
+      ],
+      "answer": "[−3, −2]",
+      "copy": "[-3, -2]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "divrem-constant-kept",
+    "source": "divrem(-17,5)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "[(−17 ∕ 5)  0]",
+      "copy": "[-17/5, 0]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "iroot",
+    "source": "iroot(28,3)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "3",
+      "copy": "3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "iroot-even-negative",
+    "source": "iroot(-8,2)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "An even root needs a nonnegative whole number"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "prime-large",
+    "source": "nextprime(2^64)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "scientific"
+      ],
+      "answer": "18446744073709551629",
+      "copy": "18446744073709551629",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "prime-large-previous",
+    "source": "prevprime(2^64+100)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored",
+        "scientific"
+      ],
+      "answer": "18446744073709551709",
+      "copy": "18446744073709551709",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "prime-large-index",
+    "source": "nthprime(1000000)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "15485863",
+      "copy": "15485863",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "prime-probable",
+    "source": "prevprime(2^521)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "probable-prime",
+        "message": "Closest candidate is a probable prime"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "prime-search-budget",
+    "source": "nextprime(2^4096-1)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "prime-search-budget",
+        "message": "Prime search reached its limit"
+      }
+    },
+    "cliExit": 1
+  }
+]

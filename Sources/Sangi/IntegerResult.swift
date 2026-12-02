@@ -41,6 +41,7 @@ extension Answer {
         case .bezout: [.bezout, .tuple]
         case .congruence: [.congruence, .pair]
         case .list: [.list]
+        case .tuple: [.tuple]
         default: []
         }
     }
