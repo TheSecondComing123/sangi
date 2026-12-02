@@ -208,6 +208,8 @@ enum Bench {
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
             ("poly-degree", "expand((x+1)^128)"),
+            ("poly-horner", "(x+1)^128 as horner form"),
+            ("poly-coefficients", "coefficients((x+1)^128,x)"),
             ("poly-terms", "expand(\(powers("x"))*\(powers("y")))"),
             ("poly-coefficient", "expand(\(String(repeating: "9", count: 1233))*x^2+1)"),
             ("poly-variables", "expand((w+x+y+z)^6)"),

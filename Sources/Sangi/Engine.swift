@@ -219,6 +219,7 @@ struct NativeResultMetadata: Decodable, Sendable {
         let equivalentAlgebra, deferredAlgebra: Int
         let roman, mixed, rectangular, phaseEligible: Bool
         let binaryFraction, octalFraction, hexFraction: Bool?
+        let vertex, horner, collected, sameVertex, sameHorner, sameCollected: Bool?
 
         func offersRadixFraction(_ form: FormID) -> Bool {
             switch form {
@@ -242,6 +243,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let matrixForm: String?
     let affineSystem: Bool?
     let characteristicPolynomial: Bool?
+    let collectVariable: String?
     let integerForm: FormID?
     let bezoutOperands: [String]?
 }
@@ -256,7 +258,7 @@ private struct LegacyFlags {
 
     static func decode(_ bits: Int32) -> Self {
         let forms = AnswerForm.allCases.filter {
-            $0.isPolynomial && bits & (1 << ($0.rawValue - AnswerForm.combined.rawValue + 10)) != 0
+            $0.isLegacyPolynomial && bits & (1 << ($0.rawValue - AnswerForm.combined.rawValue + 10)) != 0
         }
         return Self(approximate: bits & 1 != 0, integer: bits & 2 != 0, error: bits & 4 != 0,
                     stopped: bits & 8 != 0, units: bits & 16 != 0, real: bits & 32 != 0,
@@ -626,7 +628,7 @@ final class Engine: Sendable {
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
                         let matrixView = legacyDefaults && (reading.form == .coefficients ||
                             reading.form == .latex && boundSource.range(of: "charpoly", options: .caseInsensitive) != nil)
-                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy ||
+                        if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || nativeForm.id.isPolynomialView ||
                             reading.solving && formatting == nil || typedNumber || typedComplex || matrixView || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
@@ -811,8 +813,10 @@ final class Engine: Sendable {
                     }
                     let undefinedComparison = intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED
                     let answerText = undefinedComparison ? "undefined" : text.map { restoreSymbols(String(cString: $0)) } ?? ""
-                    let typed = if flagsDecoded.polynomial, metadata?.characteristicPolynomial != true,
-                                     reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
+                    let typed = if reading.form?.id.isPolynomialView == true {
+                        reading.form
+                    } else if flagsDecoded.polynomial, metadata?.characteristicPolynomial != true,
+                              reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
                         flagsDecoded.algebraForm
                     } else {
                         reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
@@ -889,6 +893,8 @@ final class Engine: Sendable {
             options.parameter.kind = QALC_PARAMETER_EXACT_DECIMAL
         } else if case .base(let base) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base), literal: nil)
+        } else if form.form == .collected, let variable = reading.collectVariable?.utf8.first {
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_POLYNOMIAL_VARIABLE, value: Int32(variable), literal: nil)
         }
         if reading.factor { options.mode |= QALC_MODE_FACTOR.rawValue }
         if reading.expand { options.mode |= QALC_MODE_EXPAND.rawValue }

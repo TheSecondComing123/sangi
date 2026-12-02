@@ -5,7 +5,12 @@
 
 namespace polynomial {
 enum class Form { automatic, combined = 9, factored, expanded, apart, division,
-                  gcd, lcm, quotient, remainder, divrem, zeros };
+                  gcd, lcm, quotient, remainder, divrem, zeros, vertex, horner, collected, coefficients };
+
+struct Views {
+    bool vertex = false, horner = false, collected = false;
+    bool sameVertex = false, sameHorner = false, sameCollected = false;
+};
 
 struct Expression {
     char operation;
@@ -22,8 +27,17 @@ struct Condition {
     bool vanished = true;
 };
 
+struct HornerStep {
+    std::string factor, offset;
+};
+
 struct Result {
     std::string display, value, note, error, rootVariable;
+    std::string collectVariable;
+    std::vector<std::string> coefficients;
+    std::string hornerStart;
+    std::vector<HornerStep> hornerSteps;
+    Views views;
     std::vector<Condition> conditions;
     unsigned forms = 0;
     unsigned equivalentForms = 0, deferredForms = 0;
@@ -32,5 +46,5 @@ struct Result {
 };
 
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
-                Form preferred = Form::automatic);
+                Form preferred = Form::automatic, const std::string &variable = {});
 }

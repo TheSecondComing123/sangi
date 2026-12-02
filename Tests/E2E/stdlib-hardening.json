@@ -24,7 +24,7 @@
 
   {"key":"cmd-a"},
   {"paste":"(x+1)^3 expanded"},
-  {"expect":{"input":"(x+1)^3 expanded","answer":"x³ + 3x² + 3x + 1","form":"Expanded","forms":["Expanded","Factored","LaTeX"],"canCopy":true}},
+  {"expect":{"input":"(x+1)^3 expanded","answer":"x³ + 3x² + 3x + 1","form":"Expanded","forms":["Expanded","Factored","LaTeX","More ▾"],"moreForms":["Horner form"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"x^3 + 3*x^2 + 3*x + 1"}},
 

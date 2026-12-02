@@ -78,6 +78,7 @@ enum Words {
         .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "rearrange"), .init(spelling: "simplify"), .init(spelling: "simplest"),
         .init(spelling: "together"),
         .init(spelling: "cancel"), .init(spelling: "apart"), .init(spelling: "partial fractions"),
+        .init(spelling: "complete the square", tier: .v12),
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
         .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
         .init(spelling: "condense", tier: .v12),
@@ -86,8 +87,9 @@ enum Words {
     private static let verbsBySpelling = Dictionary(uniqueKeysWithValues: verbs.map { ($0.spelling, $0) })
 
     static func leadingVerb(in source: String) -> Substring? {
-        guard let word = source.prefixMatch(of: /(?:partial\s+fractions\b|[A-Za-z]+)/.ignoresCase())?.0,
-              verbsBySpelling[spelling(word)]?.tier == .v11 else { return nil }
+        guard let word = source.prefixMatch(of: /(?:complete\s+the\s+square\b|partial\s+fractions\b|[A-Za-z]+)/.ignoresCase())?.0 else { return nil }
+        let key = spelling(word)
+        guard verbsBySpelling[key]?.tier == .v11 || key == "complete the square" else { return nil }
         return word
     }
 
@@ -147,6 +149,11 @@ enum Words {
               kinds: algebra.union([.integer])),
         .init(.expanded, "multiply out an expression", aliases: ["expand", "expansion", "standard form"], kinds: algebra),
         .init(.coefficients, "coefficients in descending powers", kinds: [.polynomial], tier: .v12),
+        .init(.vertex, "complete the square", label: "Vertex form", canonical: "vertex form",
+              aliases: ["vertex", "completed square"], kinds: [.polynomial], tier: .v12),
+        .init(.horner, "nested powers for evaluation", label: "Horner form", canonical: "horner form",
+              aliases: ["horner", "nested", "nested polynomial"], kinds: [.polynomial], tier: .v12),
+        .init(.collected, "group terms by powers of a variable", kinds: [.polynomial], tier: .v12),
         .init(.combined, "combine into one fraction", aliases: ["together", "reduced"], kinds: [.rationalExpression]),
         .init(.partialFractions, "sum of simpler rational terms", label: "Partial fractions",
               aliases: ["partial fraction", "partial fraction decomposition", "decomposed", "apart", "pfd"], kinds: [.rationalExpression]),

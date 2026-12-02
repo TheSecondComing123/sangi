@@ -6,6 +6,7 @@
 #include <flint/fmpz_mpoly_q.h>
 #include <flint/fmpz_poly.h>
 #include <algorithm>
+#include <array>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -167,6 +168,13 @@ class Algebra {
             case 'r': // Session value plus its original nonzero conditions.
                 for (size_t i = 1; i < e.children.size(); ++i) requireNonzero(read(e.children[i]));
                 return read(e.children[0]);
+            case 'c': {
+                auto operand = read(e.children[0]);
+                if (!constant(operand.den())) throw std::runtime_error("Collected needs a polynomial");
+                if (e.atom.empty() && !constant(operand.num()) && singleVariable(operand).empty())
+                    throw std::runtime_error("Choose a variable for collect");
+                return operand;
+            }
             case '^': {
                 auto base = read(e.children[0]);
                 const auto exponent = read(e.children[1]);
@@ -311,6 +319,158 @@ class Algebra {
         fmpq_poly_scalar_div_fmpz(q.value, q.value, scale);
         fmpz_clear(scale);
     }
+
+    static std::string powerOf(const std::string &name, slong exponent) {
+        return exponent == 1 ? name : name + "^" + std::to_string(exponent);
+    }
+
+    // Work on the canonical terms. A variable appearing only in an original
+    // denominator (or in terms that cancel) is not a polynomial indeterminate.
+    std::string singleVariable(const Rational &r) const {
+        std::string name;
+        for (size_t i = 0; i < variables.size(); ++i) {
+            if (fmpz_mpoly_degree_si(r.num(), i, context.value) <= 0) continue;
+            if (!name.empty()) return {};
+            name = variables[i];
+        }
+        return name;
+    }
+
+    size_t variableIndex(const std::string &name) const {
+        return std::find(variables.begin(), variables.end(), name) - variables.begin();
+    }
+
+    bool vertexMatchesFactors(const Rational &r, size_t index) const {
+        const fmpz zero = 0;
+        const fmpz *a = r.num()->coeffs, *b = &zero, *c = &zero;
+        for (slong i = 1; i < r.num()->length; ++i) {
+            const auto exponent = fmpz_mpoly_get_term_var_exp_si(r.num(), i, index, context.value);
+            if (exponent == 1) b = r.num()->coeffs + i;
+            else c = r.num()->coeffs + i;
+        }
+        fmpz_t discriminant, twiceA;
+        fmpz_init(discriminant);
+        fmpz_init(twiceA);
+        fmpz_mul(discriminant, a, c);
+        fmpz_mul_2exp(discriminant, discriminant, 2);
+        fmpz_submul(discriminant, b, b);
+        fmpz_mul_si(twiceA, a, 2);
+        const bool same = fmpz_is_zero(discriminant) && fmpz_divisible(b, twiceA);
+        fmpz_clear(twiceA);
+        fmpz_clear(discriminant);
+        return same;
+    }
+
+    Views viewOffers(const Rational &r, const std::string &single, const std::string &collected) const {
+        if (!constant(r.den())) return {};
+        const bool integral = fmpz_mpoly_is_one(r.den(), context.value);
+        Views views;
+        views.collected = !collected.empty();
+        const auto index = variableIndex(collected);
+        views.sameCollected = integral && (collected == single ||
+            (views.collected && (index == variables.size() || fmpz_mpoly_degree_si(r.num(), index, context.value) <= 0)));
+        if (!single.empty()) {
+            views.vertex = degree(r.num()) == 2;
+            views.horner = true;
+            views.sameHorner = integral && (r.num()->length == 1 ||
+                (r.num()->length == 2 &&
+                    fmpz_mpoly_get_term_var_exp_si(r.num(), 1, variableIndex(single), context.value) == 0));
+            views.sameVertex = views.vertex && integral &&
+                (views.sameHorner || vertexMatchesFactors(r, variableIndex(single)));
+        }
+        return views;
+    }
+
+    std::vector<Rational> group(const Rational &r, const std::string &variable) const {
+        const auto index = variableIndex(variable);
+        const slong highest = index == variables.size() ? 0
+            : std::max<slong>(0, fmpz_mpoly_degree_si(r.num(), index, context.value));
+        std::vector<Rational> groups;
+        groups.reserve(highest + 1);
+        for (slong i = 0; i <= highest; ++i) groups.emplace_back(context);
+        for (slong term = 0; term < r.num()->length; ++term) {
+            std::array<ulong, 4> powers{};
+            fmpz_mpoly_get_term_exp_ui(powers.data(), r.num(), term, context.value);
+            const auto exponent = index == variables.size() ? 0 : powers[index];
+            if (index < variables.size()) powers[index] = 0;
+            // Removing the same power from each term of a group preserves term order.
+            fmpz_mpoly_push_term_fmpz_ui(groups[exponent].num(), r.num()->coeffs + term, powers.data(), context.value);
+        }
+        for (auto &coefficient : groups) {
+            fmpz_mpoly_set(coefficient.den(), r.den(), context.value);
+            fmpz_mpoly_q_canonicalise(coefficient.value, context.value);
+        }
+        return groups;
+    }
+
+    std::string groupedTerm(const Rational &coefficient, const std::string &power) {
+        if (power.empty() && fmpz_mpoly_is_one(coefficient.den(), context.value)) return print(coefficient.num());
+        const bool negative = fmpz_sgn(fmpz_mpoly_leadcoeff(coefficient.num())) < 0;
+        Rational magnitude(context);
+        if (negative) fmpz_mpoly_q_neg(magnitude.value, coefficient.value, context.value);
+        const auto &positive = negative ? magnitude : coefficient;
+        std::string term = negative ? "-" : "";
+        if (power.empty()) return term + ratio(print(positive.num()), print(positive.den()));
+        if (fmpz_mpoly_q_is_one(positive.value, context.value)) return term + power;
+        if (positive.num()->length > 1 && fmpz_mpoly_is_one(positive.den(), context.value))
+            term += "(" + print(positive.num()) + ")";
+        else term += ratio(print(positive.num()), print(positive.den()));
+        return term + "*" + power;
+    }
+
+    std::string vertex(const Rational &r, const std::string &name) {
+        const auto groups = group(r, name);
+        auto number = [&](size_t i) {
+            return mpq_class(print(groups[i].num()) + "/" + print(groups[i].den()));
+        };
+        const mpq_class a = number(2), b = number(1), c = number(0);
+        const mpq_class shift = b / (2 * a), offset = c - a * shift * shift;
+        std::string base = name;
+        if (shift != 0) {
+            appendSum(base, shift.get_str());
+            base = "(" + base + ")";
+        }
+        const auto leading = a == 1 ? std::string() : a == -1 ? "-" :
+            (a.get_den() == 1 ? a.get_str() : "(" + a.get_str() + ")") + "*";
+        auto result = leading + base + "^2";
+        appendSum(result, offset.get_str());
+        return result;
+    }
+
+    void polynomialView(const Rational &r, Result &result, Form form, const std::string &name) {
+        if (form == Form::vertex) result.display = vertex(r, name);
+        else {
+            const auto groups = group(r, name);
+            size_t previous = groups.size() - 1;
+            bool sum = false;
+            for (size_t i = groups.size(); i-- > 0;) {
+                const auto &coefficient = groups[i];
+                const bool hasTerm = !zero(coefficient);
+                if (form == Form::coefficients)
+                    result.coefficients.push_back(ratio(print(coefficient.num()), print(coefficient.den())));
+                if (form == Form::horner && !result.display.empty() && (i == 0 || hasTerm)) {
+                    const auto power = powerOf(name, previous - i);
+                    if (!sum) result.display = groupedTerm(groups[previous], power);
+                    else {
+                        if (result.hornerSteps.empty()) result.hornerStart = result.display;
+                        result.hornerSteps.push_back({power, hasTerm ? groupedTerm(coefficient, "") : ""});
+                        result.display = "(" + result.display + ")*" + power;
+                    }
+                    previous = i;
+                    sum = true;
+                }
+                if (!hasTerm) continue;
+                const auto power = form != Form::horner && i > 0 ? powerOf(name, i) : "";
+                appendSum(result.display, groupedTerm(coefficient, power));
+            }
+        }
+        if (result.display.empty()) result.display = "0";
+        if (result.display.size() > 20000) tooLarge();
+        Rational check(context);
+        if (fmpz_mpoly_q_set_str_pretty(check.value, result.display.c_str(), names.data(), context.value) != 0 ||
+            !fmpz_mpoly_q_equal(check.value, r.value, context.value))
+            throw std::runtime_error("Couldn’t verify this polynomial view");
+    }
     std::string partial(const Rational &r, const Univariate &den, const Univariate &remainder, std::string out) const {
         Factors factors(r.den(), context);
         if (!factors.complete) throw std::runtime_error("Couldn’t decompose this fraction over Q");
@@ -444,7 +604,7 @@ public:
         if (names.empty()) names.push_back("x");
     }
 
-    Result run(const std::vector<Expression> &arguments, Form form, Form preferred) {
+    Result run(const std::vector<Expression> &arguments, Form form, Form preferred, const std::string &variable) {
         guardZeroPowers = form == Form::zeros;
         std::vector<Rational> args;
         for (const auto &e : arguments) args.push_back(read(e));
@@ -460,12 +620,36 @@ public:
         } else {
             result.value = ratio(print(r.num()), print(r.den()));
             const bool rational = hadVariableDenominator || fraction;
+            const auto single = constant(r.den()) ? singleVariable(r) : std::string();
+            const auto collected = !variable.empty() ? variable :
+                form == Form::collected && constant(r.num()) ? "x" : single;
+            result.views = viewOffers(r, single, collected);
+            if (!fraction && form != Form::coefficients && (form == Form::collected || !variable.empty()))
+                result.collectVariable = collected;
+            if (!fraction && constant(r.num()) && preferred == Form::horner) {
+                result.views.horner = true;
+                result.views.sameHorner = true;
+            }
+            if (form == Form::coefficients) {
+                if (fraction) throw std::runtime_error("Coefficients needs a polynomial");
+                if (collected.empty() && !constant(r.num()))
+                    throw std::runtime_error("Choose a variable for coefficients");
+                polynomialView(r, result, form, collected);
+                domain(nullptr, result);
+                return result;
+            }
+            if (form == Form::collected && !result.views.collected) {
+                if (fraction) throw std::runtime_error("Collected needs a polynomial");
+                if (!constant(r.num())) throw std::runtime_error("Choose a variable for collect");
+            }
             if (form == Form::automatic) {
-                if (!rational && degree(r.num()) < 2) return {};
+                if (!rational && degree(r.num()) < 2 && preferred != Form::horner && preferred != Form::collected &&
+                    variable.empty()) return {};
                 form = rational ? Form::combined : Form::expanded;
             }
             if (rational) result.forms |= offer(Form::combined);
-            if (rational || degree(r.num()) >= 2 || form == Form::factored || form == Form::expanded) {
+            if (rational || degree(r.num()) >= 2 || form == Form::factored || form == Form::expanded ||
+                form == Form::collected) {
                 result.forms |= offer(Form::factored) | offer(Form::expanded);
             }
             const bool improper = degree(r.num()) >= degree(r.den());
@@ -473,8 +657,12 @@ public:
                 result.forms |= offer(Form::apart);
                 if (improper) result.forms |= offer(Form::division);
             }
-            if (preferred != Form::automatic && (result.forms & offer(preferred))) form = preferred;
-            result.forms |= offer(form);
+            if (preferred >= Form::combined && preferred <= Form::division && (result.forms & offer(preferred)))
+                form = preferred;
+            if ((preferred == Form::vertex && result.views.vertex) ||
+                (preferred == Form::horner && result.views.horner) ||
+                (preferred == Form::collected && result.views.collected)) form = preferred;
+            if (form >= Form::combined && form <= Form::division) result.forms |= offer(form);
             result.form = form;
             const bool sameNumerator = unchangedByFactoring(r.num());
             const bool sameDenominator = unchangedByFactoring(r.den());
@@ -493,6 +681,8 @@ public:
                 result.display = ratio(form == Form::combined || sameNumerator ? numerator : factored(r.num()), shownDenominator);
             }
             if (form == Form::expanded) result.display = result.value;
+            if (form == Form::vertex || form == Form::horner || form == Form::collected)
+                polynomialView(r, result, form, form == Form::collected ? collected : single);
             if (form == Form::apart || form == Form::division) {
                 if (variables.size() > 1) throw std::runtime_error("This form needs one variable");
                 Univariate n, d, q, rem;
@@ -507,7 +697,7 @@ public:
                 }
             }
         }
-        domain(result.rootVariable.empty() && form < Form::gcd ? r.den() : nullptr, result);
+        domain(result.rootVariable.empty() && (form < Form::gcd || form >= Form::vertex) ? r.den() : nullptr, result);
         if (result.display.size() + result.value.size() > 24000 || result.note.size() > 12000) tooLarge();
         return result;
     }
@@ -515,9 +705,9 @@ public:
 }
 
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
-                Form preferred) {
+                Form preferred, const std::string &variable) {
     try {
-        return Algebra(variables).run(arguments, form, preferred);
+        return Algebra(variables).run(arguments, form, preferred, variable);
     } catch (const UnsupportedExponent &) {
         Result result;
         if (form != Form::automatic && form != Form::factored && form != Form::expanded)

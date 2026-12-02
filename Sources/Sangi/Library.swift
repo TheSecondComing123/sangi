@@ -136,6 +136,8 @@ struct LibraryEntry: Sendable {
         .init("together f", "combine a rational expression", "together(1/(x+1)+1/(x-1))"),
         .init("cancel f", "reduce a fraction and show exclusions", "cancel((x^2-1)/(x-1))"),
         .init("apart f", "split into partial fractions", "apart(1/(x^2-1))"),
+        .init("coefficients f x", "list coefficients in descending powers", "coefficients(3x^2-2, x)"),
+        .init("collect f x", "group terms by powers of a variable", "collect(x^2*y+x^2*z+x*y+1, x)", previewForm: .collected),
         .init("quotient f g", "polynomial division quotient", "quotient(x^2-1,x-1)"),
         .init("remainder f g", "polynomial division remainder", "remainder(x^2+1,x-1)"),
         .init("divrem f g", "returns [quotient, remainder]", "divrem(x^2+1,x-1)"),

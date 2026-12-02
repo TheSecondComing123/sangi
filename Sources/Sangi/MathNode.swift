@@ -33,6 +33,11 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case filler(String)
     case add([MathNode])
     case multiply([MathNode])
+    struct HornerStep: Codable, Equatable, Sendable {
+        let factor: MathNode
+        let offset: MathNode?
+    }
+    case horner(MathNode, [HornerStep])
     case divide(MathNode, MathNode)
     case mixed(MathNode, MathNode)
     enum PhaseNotation: String, Codable, Sendable {
@@ -78,6 +83,17 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("x", _): self = .text(string)
         case ("+", _): self = .add(children)
         case ("*", _): self = .multiply(children)
+        case ("horner", 1):
+            var steps: [HornerStep] = []
+            for item in rest.dropFirst() {
+                guard let entry = item as? [Any], (2...3).contains(entry.count),
+                      entry[0] as? String == "horner-step", let factor = MathNode(entry[1]) else { return nil }
+                let offset = entry.count == 3 ? MathNode(entry[2]) : nil
+                guard entry.count == 2 || offset != nil else { return nil }
+                steps.append(HornerStep(factor: factor, offset: offset))
+            }
+            guard !steps.isEmpty, steps.count <= 128 else { return nil }
+            self = .horner(children[0], steps)
         case ("/", 2): self = .divide(children[0], children[1])
         case ("mixed", 2): self = .mixed(children[0], children[1])
         case ("parens", 1): self = .parens(children[0])
@@ -209,6 +225,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case .add(let terms), .multiply(let terms), .function(_, let terms, _):
             terms.contains(where: \.hasFreeVariable)
         case .divide(let a, let b), .power(let a, let b): a.hasFreeVariable || b.hasFreeVariable
+        case .horner: true
         case .negate(let term), .parens(let term): term.hasFreeVariable
         default: false
         }

@@ -84,6 +84,17 @@ struct MathView: View {
                 }
                 return AnyView(row([binary("+", s), render(term, s)]))
             }))
+        case .horner(let start, let steps):
+            var parts = Array(repeating: glyph("(", s), count: steps.count)
+            parts.append(render(start, s))
+            for step in steps {
+                parts += [glyph(")", s), render(step.factor, s)]
+                if let offset = step.offset {
+                    let positive = offset.unsignedTerm
+                    parts += [binary(positive == nil ? "+" : "−", s), render(positive ?? offset, s)]
+                }
+            }
+            return AnyView(row(parts))
         case .multiply(let factors):
             if !inputLayout, case .divide(let coefficient, let denominator)? = factors.first,
                case .number = coefficient, case .number = denominator,

@@ -114,6 +114,8 @@ struct MoreFormsAnchor: NSViewRepresentable {
             let title = switch form {
             case .partialFractions: "Partial Fractions"
             case .division: "Long Division"
+            case .horner: "Horner Form"
+            case .vertex: "Vertex Form"
             default: model.title(for: form)
             }
             let item = NSMenuItem(title: title, action: #selector(ItemAction.run), keyEquivalent: "")

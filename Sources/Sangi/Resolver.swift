@@ -4,6 +4,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case exact, fraction, mixed, decimal, percent, scientific, engineering
     case hex, binary, octal, base, roman
     case factored, expanded, coefficients, combined, rectangular, polar, exponential
+    case vertex, horner, collected
     case partialFractions = "partial-fractions"
     case longDivision = "long-division"
     case radians, degrees, turns
@@ -21,10 +22,12 @@ enum FormID: String, Codable, CaseIterable, Sendable {
 
     var isAngleScale: Bool { self == .radians || self == .degrees || self == .turns }
 
+    var isPolynomialView: Bool { self == .vertex || self == .horner || self == .collected }
+
     var isAlgebra: Bool {
         switch self {
         case .factored, .expanded, .combined, .partialFractions, .longDivision: true
-        default: false
+        default: isPolynomialView
         }
     }
 
@@ -44,6 +47,9 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
         case .coefficients: QALC_FORM_COEFFICIENTS
+        case .vertex: QALC_FORM_VERTEX
+        case .horner: QALC_FORM_HORNER
+        case .collected: QALC_FORM_COLLECTED
         case .partialFractions: QALC_FORM_PARTIAL_FRACTIONS
         case .longDivision: QALC_FORM_LONG_DIVISION
         case .radians: QALC_FORM_RADIANS
@@ -789,6 +795,12 @@ struct Resolver: Sendable {
             "Expanded needs an algebraic expression"
         case .coefficients:
             "Coefficients needs a characteristic polynomial"
+        case .vertex:
+            "Vertex form needs a quadratic"
+        case .horner:
+            "Horner form needs a single-variable polynomial"
+        case .collected:
+            "Collected needs a polynomial and a variable"
         case .polar, .exponential:
             "\(form.label) needs a nonzero complex number"
         case .rectangular:
@@ -874,10 +886,10 @@ struct Resolver: Sendable {
             let rational = exact.polynomialForms.contains(.combined)
             let order: [AnswerForm] = exact.polynomialForms.isEmpty ? [.exact, .latex] : rational
                 ? [.combined, .factored, .partialFractions, .division, .expanded, .latex]
-                : [.expanded, .factored, .latex]
+                : [.expanded, .factored, .vertex, .latex]
             var offers = FormOffers(order: order)
-            for form in order where !form.isPolynomial || exact.polynomialForms.contains(form) {
-                let bit = form.isPolynomial ? 1 << (form.rawValue - AnswerForm.combined.rawValue) : 0
+            for form in order where !form.isLegacyPolynomial && form != .vertex || exact.polynomialForms.contains(form) {
+                let bit = form.isLegacyPolynomial ? 1 << (form.rawValue - AnswerForm.combined.rawValue) : 0
                 if exact.equivalentAlgebra & bit != 0 {
                     offers.equivalent.append(form)
                 } else if exact.deferredAlgebra & bit != 0 {
@@ -885,6 +897,26 @@ struct Resolver: Sendable {
                     offers.deferred.append(form)
                 } else {
                     offers.row.append(form)
+                }
+            }
+            if let views = exact.native?.offers {
+                let polynomialViews: [(AnswerForm, Bool?, Bool?)] = [
+                    (.vertex, views.vertex, views.sameVertex),
+                    (.horner, views.horner, views.sameHorner),
+                    (.collected, views.collected, views.sameCollected),
+                ]
+                for (form, applicable, equivalent) in polynomialViews
+                    where applicable == true || exact.polynomialForm == form {
+                    if equivalent == true && (form == .vertex && !rational ||
+                        exact.polynomialForm != form && requested != form.id) {
+                        offers.equivalent.append(form)
+                    } else if form == .vertex && !rational {
+                        let index = offers.row.firstIndex(of: .latex) ?? offers.row.endIndex
+                        offers.row.insert(form, at: index)
+                    } else {
+                        offers.named.append(form)
+                    }
+                    if !offers.order.contains(form) { offers.order.append(form) }
                 }
             }
             if code != nil, requested == .code || authored == .code || exact.conditions.contains(where: \.vanished) {

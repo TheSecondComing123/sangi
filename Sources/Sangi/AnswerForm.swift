@@ -9,7 +9,7 @@ enum AnswerForm: Int, CaseIterable {
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
-    case coefficients
+    case coefficients, vertex, horner, collected
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -18,7 +18,8 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
+         .vertex, .horner, .collected][rawValue]
     }
 
     var title: String { id.label }
@@ -37,7 +38,8 @@ enum AnswerForm: Int, CaseIterable {
     var isCode: Bool { self == .latex || self == .code }
     var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering }
     var isIntegerView: Bool { (Self.boolean.rawValue...Self.list.rawValue).contains(rawValue) }
-    var isPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
+    var isLegacyPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
+    var isPolynomial: Bool { isLegacyPolynomial || id.isPolynomialView }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
     var phrase: String { "as " + Words.byID[id]!.canonical }
@@ -76,6 +78,13 @@ extension MathNode {
         case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
         case .integerResult(let result): return Self.plain(result.text())
         case .add(let terms): return Self.signed(terms.map(\.latex))
+        case .horner(let start, let steps):
+            var output = String(repeating: #"\left("#, count: steps.count) + start.latex
+            for step in steps {
+                output += #"\right)"# + step.factor.latex
+                if let offset = step.offset { output += Self.signed(["", offset.latex]) }
+            }
+            return output
         case .multiply(let factors):
             if factors.last == .unit("°"), factors.count > 1 {
                 let magnitude = factors.count == 2 ? factors[0] : .multiply(Array(factors.dropLast()))
@@ -217,6 +226,15 @@ extension MathNode {
         case .parens(let x): return "open parenthesis, \(x.spoken), close parenthesis"
         case .multiply(let terms):
             return Self.spokenProduct(terms)
+        case .horner(let start, let steps):
+            var speech = String(repeating: "open parenthesis, ", count: steps.count) + start.spoken
+            for step in steps {
+                speech += ", close parenthesis times " + step.factor.spoken
+                if let offset = step.offset {
+                    speech += offset.unsignedTerm.map { " minus " + $0.spoken } ?? ", plus " + offset.spoken
+                }
+            }
+            return speech
         case .add(let terms):
             return terms.enumerated().map { i, term in
                 if i == 0 { return term.spoken }
@@ -443,6 +461,7 @@ extension MathNode {
             }
             if quoteAlgebraSymbols, v.count == 1, let letter = v.first,
                letter.isASCII && letter.isLetter, !["x", "y", "z"].contains(v) {
+                if style.isCode { return v == "e" || v == "i" ? nil : v }
                 return "'\(v)'"
             }
             switch style {
@@ -458,7 +477,9 @@ extension MathNode {
                 return v == "i" || v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
             }
         case .formalVariable(let name): return style.isCode ? nil : "'\(name)'"
-        case .coefficients(let items): return list(items).map { "[" + $0.joined(separator: ", ") + "]" }
+        case .coefficients(let items):
+            let values = items.compactMap { $0.source(style, quoteAlgebraSymbols: true) }
+            return values.count == items.count ? "[" + values.joined(separator: ", ") + "]" : nil
         case .unit(let value):
             if angleArgument {
                 return ["°": "deg", "gra": "gon", "grad": "gon", "tr": "turn"][value] ?? value
@@ -468,6 +489,19 @@ extension MathNode {
         case .text, .formWord, .filler, .integerResult, .plot: return nil
         case .add(let terms):
             return list(terms).map(Self.signed)
+        case .horner(let start, let steps):
+            guard let first = operand(start, wrap: false) else { return nil }
+            var output = String(repeating: "(", count: steps.count) + first
+            let multiply = style == .unicode ? " · " : "*"
+            for step in steps {
+                guard let factor = operand(step.factor, wrap: false) else { return nil }
+                output += ")" + multiply + factor
+                if let offset = step.offset {
+                    guard let term = operand(offset, wrap: false) else { return nil }
+                    output += Self.signed(["", term])
+                }
+            }
+            return output
         case .multiply(let factors):
             if style.isCode { return list(factors, wrap: \.needsProductParens)?.joined(separator: "*") }
             var result = ""

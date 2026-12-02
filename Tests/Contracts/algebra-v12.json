@@ -1,0 +1,180 @@
+[
+  {
+    "id": "coefficient-vector",
+    "source": "coefficients(3x^2-2, x)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[3, 0, −2]",
+      "copy": "[3, 0, -2]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "vertex",
+    "source": "2x^2+8x+7 as vertex form",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "vertex",
+      "selectedForm": "vertex",
+      "rowForms": [
+        "expanded",
+        "vertex",
+        "latex"
+      ],
+      "answer": "2(x + 2)² − 1",
+      "copy": "2*(x + 2)^2 - 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": [
+        "horner"
+      ]
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "horner",
+    "source": "2x^3-3x^2+4x-5 as horner form",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "horner",
+      "selectedForm": "horner",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "((2x − 3)x + 4)x − 5",
+      "copy": "((2*x - 3)*x + 4)*x - 5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": [
+        "horner"
+      ]
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "collect",
+    "source": "collect(x^2*y+x^2*z+x*y+1, x)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "collected",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "(y + z)x² + yx + 1",
+      "copy": "(y + z)*x^2 + y*x + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      },
+      "namedForms": [
+        "collected"
+      ]
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "vertex-nonquadratic",
+    "source": "x^3 as vertex form",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "vertex",
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "x³",
+      "copy": "x^3",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Vertex form needs a quadratic"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "collected-variable",
+    "source": "x^2*y+x^2*z+x*y+1 as collected in y",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "collected",
+      "selectedForm": "collected",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "answer": "(x² + x)y + x²z + 1",
+      "copy": "(x^2 + x)*y + x^2*z + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  }
+]

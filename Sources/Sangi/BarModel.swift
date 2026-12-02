@@ -1119,6 +1119,7 @@ final class BarModel {
 
     func formPhrase(_ form: AnswerForm, baseTitle: String? = nil) -> String {
         if form == .base, let title = baseTitle ?? exact?.baseTitle { return "as " + title.lowercased() }
+        if form == .collected, let variable = exact?.native?.collectVariable { return "as collected in " + variable }
         return form.phrase
     }
 

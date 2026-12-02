@@ -471,3 +471,9 @@ nsolve(cos(x)=x, x, 0, 1)	exact	x ≈ 0.7390851332
 charpoly([1,2;3,4], λ)	exact	λ² − 5λ − 2
 trace([1,2;3,4])	exact	5
 conjtranspose([1+i,2;3,i])	exact	[(1 − i)  3; 2  −i]
+
+# v1.2 polynomial views
+coefficients(3x^2-2, x)	exact	[3, 0, −2]
+2x^2+8x+7 as vertex form	exact	2(x + 2)² − 1
+2x^3-3x^2+4x-5 as horner form	exact	((2x − 3)x + 4)x − 5
+collect(x^2*y+x^2*z+x*y+1, x)	exact	(y + z)x² + yx + 1

@@ -1,6 +1,6 @@
 [
   {"paste":"convert (x+1)^2 to factored form"},
-  {"expect":{"filler":["convert","form"],"formWords":["factored"],"form":"Factored","forms":["Expanded","Factored","LaTeX"],"answer":"(x + 1)²"}},
+  {"expect":{"filler":["convert","form"],"formWords":["factored"],"form":"Factored","forms":["Expanded","Factored","LaTeX","More ▾"],"moreForms":["Horner form"],"answer":"(x + 1)²"}},
   {"snap":"filler-reading"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"(x + 1)^2"}},

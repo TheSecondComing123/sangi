@@ -76,6 +76,7 @@ struct Reading: Equatable {
 
     var wordSpans: [WordSpan] = []
     var contextualForm: String?
+    var collectVariable: String?
     var primeAlias = false
     var infoNote: String?
     var draftTarget = false
@@ -979,7 +980,12 @@ struct Reading: Equatable {
                 rewrite = command
             }
         }
+        var claimedCollectVariable = false
         for (i, cut) in cuts.enumerated() {
+            if claimedCollectVariable {
+                claimedCollectVariable = false
+                continue
+            }
             let tail = i + 1 < cuts.count ? cuts[i + 1].lowerBound : body.endIndex
             let word = Self.trimmed(typed[cut.upperBound..<tail])
             let before = Self.trimmed(typed[body.startIndex..<cut.lowerBound])
@@ -998,7 +1004,28 @@ struct Reading: Equatable {
                 wordSpans.append(span(word, .formWord))
             } else if let precisionTarget = Words.precision(word, defaultPlaces: math.decimalPlaces) {
                 applyPrecision(precisionTarget, phrase: word, clause: before.endIndex..<word.endIndex)
+            } else if Words.spelling(word).hasPrefix("group by powers of "),
+                      let group = word.wholeMatch(of: /group\s+by\s+powers\s+of\s+([A-Za-z])/.ignoresCase()) {
+                collectVariable = String(group.1)
+                wordSpans.append(span(word, .formWord))
+                record(.collected, clause: before.endIndex..<word.endIndex)
+                form = .collected
             } else if let target, !target.nativeUnit, !legacyUnitPercent {
+                if target.id == .collected, i + 1 < cuts.count, typed[cuts[i + 1]].lowercased() == "in" {
+                    let end = i + 2 < cuts.count ? cuts[i + 2].lowerBound : body.endIndex
+                    let variable = Self.trimmed(typed[cuts[i + 1].upperBound..<end])
+                    if variable.wholeMatch(of: /[A-Za-z]/) != nil {
+                        guard !Self.constants.contains(variable.lowercased()) else {
+                            diagnostic = .issue("Use a polynomial variable", in: typed, on: variable.indicesRange)
+                            return
+                        }
+                        collectVariable = String(variable)
+                        claimedCollectVariable = true
+                        apply(target, clause: before.endIndex..<variable.endIndex)
+                        wordSpans.append(span(typed[cuts[i + 1]], .formWord))
+                        continue
+                    }
+                }
                 apply(target, clause: before.endIndex..<word.endIndex)
             } else if Words.spelling(word) == "base" ||
                       !temperatureTarget && Words.isPartialForm(word) && !Self.constants.contains(word.lowercased()) &&
@@ -1148,6 +1175,8 @@ struct Reading: Equatable {
             s = "isqrt(\(command.1))"
         } else if let command = s.wholeMatch(of: Words.nthPrimePhrase) {
             s = "nthprime(\(command.1))"
+        } else if let phrase = s.wholeMatch(of: /collect\s+(.+)\s+by\s+([A-Za-z])/.ignoresCase()) {
+            s = "collect(\(phrase.1), \(phrase.2))"
         } else if s.prefixMatch(of: /^solve\s*\(\s*\[/.ignoresCase()) == nil,
                   let command = Words.leadingVerb(in: s), let rest = Self.verb(after: command.endIndex, in: s) {
             let name = Words.spelling(command)
@@ -1158,12 +1187,20 @@ struct Reading: Equatable {
                 let range = NSRange(location: authoredSource.startIndex.utf16Offset(in: typed), length: commandLength)
                 if let authored = Range(range, in: typed) {
                     let tail = typed[authored.upperBound...].drop(while: \.isWhitespace)
-                    let operand = tail.prefixMatch(of: /of\s+/.ignoresCase())?.range.upperBound ?? tail.startIndex
+                    let filler = name == "complete the square" ? /(?:of|on)\s+/.ignoresCase() : /of\s+/.ignoresCase()
+                    let operand = tail.prefixMatch(of: filler)?.range.upperBound ?? tail.startIndex
                     verbRange = authored.lowerBound..<operand
                 }
             }
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
+            else if name == "complete the square" {
+                if let on = s.prefixMatch(of: /on\s+/.ignoresCase()) {
+                    s = String(s[on.range.upperBound...])
+                }
+                form = form ?? .vertex
+                viewVerb = .vertex
+            }
             else if name == "solve" || name == "rearrange" { explicitSolve = true }
             else if let command = Words.Rewrite(spelling: name) { rewrite = command }
             else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
@@ -1237,6 +1274,7 @@ struct Reading: Equatable {
             expand = false
             rewrite = nil
             contextualForm = nil
+            collectVariable = nil
             precision = nil
             primeAlias = false
             let lastChoice = written.last
@@ -1438,6 +1476,11 @@ struct Reading: Equatable {
         authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
         scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget,
                                    simplify: rewrite == .simplify)
+        if unitTargets == 0, !expression.isEmpty, !formConflict,
+           collectVariable != nil || form?.id.isPolynomialView == true || externalForm?.isPolynomialView == true {
+            scopes.append(ScopeRegion(range: expression.startIndex..<expression.endIndex, binder: collectVariable,
+                                      kind: .freeParameter))
+        }
     }
 
     static func isCommonLog(_ tail: Substring) -> Bool {
@@ -1886,6 +1929,7 @@ struct Reading: Equatable {
         let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
             "solve": (1, .solveTarget), "nsolve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
             "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
+            "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
             "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
             "sum": (3, .sumIndex), "product": (3, .sumIndex),
@@ -1896,7 +1940,7 @@ struct Reading: Equatable {
         if simplify && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|det|simplify|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return scopes }
         struct Frame {
             let call: String
