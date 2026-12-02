@@ -129,6 +129,8 @@ final class BarModel {
             let count: Int
         }
 
+        var durationUnit: ElapsedDuration.Unit?
+
         var formSegments: [FormSegment] {
             forms.enumerated().map { index, choice in
                 FormSegment(form: choice, label: title(for: choice),
@@ -139,6 +141,7 @@ final class BarModel {
         func title(for form: AnswerForm) -> String {
             if form == .base { return baseTitle ?? form.title }
             if form == .binaryWidth { return machineWord?.title ?? form.title }
+            if form == .durationUnit { return durationUnit?.rawValue ?? form.title }
             return form.title
         }
 
@@ -177,7 +180,8 @@ final class BarModel {
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
                      spokenConditions: spokenSlotCondition, precisionSpeech: answerQualifications,
                      modulus: modulus, variables: variables,
-                     rewriteRequested: exact?.authoredForm?.isRewrite == true && exact?.isPolynomial == false)
+                     rewriteRequested: exact?.authoredForm?.isRewrite == true && exact?.isPolynomial == false,
+                     durationUnit: exact?.value?.temporal?.durationUnit)
     }
 
     enum Footer {
@@ -1131,11 +1135,13 @@ final class BarModel {
 
     func title(for form: AnswerForm) -> String {
         if form == .base { return exact?.baseTitle ?? form.title }
+        if form == .durationUnit { return exact?.value?.temporal?.durationUnit?.rawValue ?? form.title }
         if form == .binaryWidth { return exact?.machineWord?.title ?? form.title }
         return form.title
     }
 
     func formPhrase(_ form: AnswerForm, baseTitle: String? = nil) -> String {
+        if form == .durationUnit, let unit = exact?.value?.temporal?.durationUnit { return "to " + unit.rawValue }
         if form == .mixedUnits, let units = exact?.mixedUnits { return "as " + units.phrase }
         if form == .base, let title = baseTitle ?? exact?.baseTitle { return "as " + title.lowercased() }
         if form == .binaryWidth, let word = exact?.machineWord { return "as " + word.phrase }
@@ -1151,6 +1157,14 @@ final class BarModel {
     /// A plain number to wrap at its digit groups, or code to wrap anywhere; nil for typeset answers.
     var longText: String? {
         if shownForm.isCode { return answer }
+        if case .temporal(let text, _) = tree {
+            if shownForm == .utc || shownForm == .offset {
+                return text.replacing(/T|Z$|[+-][0-9]{2}:[0-9]{2}$/) {
+                    "\u{200B}" + $0.0
+                }
+            }
+            return text
+        }
         if shownForm == .binaryWidth, let digits = Radix.displayParts(answer)?.digits {
             // Give long words line breaks between bytes while keeping the last byte with its radix.
             let count = digits.count
@@ -1350,24 +1364,30 @@ final class BarModel {
         guard case .target(let source, let prefix) = query, !prefix.isEmpty,
               !answer.isError, !answer.stopped, !answer.isBusy else { return false }
         if answer.wordSpans.contains(where: { $0.kind == .formWord }) { return true }
+        if let temporal = answer.value?.temporal {
+            let isTimeUnit = temporal.kind == .duration && ElapsedDuration.Unit(word: prefix[...]) != nil
+            return isTimeUnit || Words.target(prefix[...]) != nil || !query.partialForm && !query.unitMatches.contains {
+                temporal.kind == .duration && ElapsedDuration.Unit(word: $0.symbol[...]) != nil
+            }
+        }
         let target = Reading.trimmed(prefix[...])
         if Reading.isTemperatureTarget(target, after: source[...]) { return true }
         if query.formAlias {
-            return !query.formMatches(kind: answer.native?.kind ?? .other)
+            return !query.formMatches(kind: answer.kind)
         }
         guard answer.isQuantity, let value = answer.value else {
             guard query.partialForm else { return true }
             guard UnitChoice.choices.contains(where: { $0.symbol == target }) else { return false }
             let offers = Resolver.offers(for: answer, code: Resolver.availableCode(for: answer, language: codeLanguage))
             return !query.formMatches((offers.row + offers.named + offers.equivalent).map(\.id),
-                                      kind: answer.native?.kind ?? .other)
+                                      kind: answer.kind)
         }
         switch await engine.targetWord(String(target)) {
         case .unknown: return false
         case .other:
             let offers = Resolver.offers(for: answer, code: Resolver.availableCode(for: answer, language: codeLanguage))
             return !query.formMatches((offers.row + offers.named + offers.equivalent).map(\.id),
-                                      kind: answer.native?.kind ?? .other)
+                                      kind: answer.kind)
         case .unit: break
         }
         let extensions = query.unitMatches.filter { $0.symbol != target }
@@ -1636,7 +1656,8 @@ final class BarModel {
                 exact.precision ?? (restoredFullLine || expression == presentedInput ? pasted?.payload.precision : nil)
             } else { nil }
             let setting = precision.flatMap { Resolver.acceptsPrecision(exact) ? $0 : nil }
-            if precision != nil, setting == nil, !exact.isUndefinedComparison {
+            if (precision != nil && setting == nil || exact.value?.temporal != nil && exact.precision != nil),
+               !exact.isUndefinedComparison {
                 selected = defaultSelection.form
                 next = .warning(AttributedString(Resolver.unavailablePrecision(for: exact)))
             }
@@ -1661,7 +1682,7 @@ final class BarModel {
                 FormRequest(.binaryWidth, parameter: .machineWord(word))
             } else { nil as FormRequest? }
             let mixedUnits = selected == .mixedUnits ? exact.mixedUnitsRequest ?? FormRequest(.mixedUnits) : nil
-            let usesRetainedView = selected.isNumberView || selected == .dms || selected.id.isAngleScale || selected.id.isPhaseView ||
+            let usesRetainedView = selected.id.isTemporal || selected.isNumberView || selected == .dms || selected.id.isAngleScale || selected.id.isPhaseView ||
                 (selected.isRewrite && !exact.isPolynomial) ||
                 selected == .augmentedRREF || selected == .coefficients || selected == .inequality ||
                 (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
@@ -1967,6 +1988,7 @@ final class BarModel {
     /// ⇥ and ⇧⇥ step through the forms, wrapping around.
     func cycleForm(by step: Int) -> Bool {
         guard !isUnfinished, input == presentedInput, !forms.isEmpty else { return false }
+        if exact?.value?.temporal != nil, forms.count == 1, moreForms.isEmpty { return false }
         let current = forms.contains(requestedForm) || moreForms.contains(requestedForm) ? requestedForm : shownForm
         if let index = forms.firstIndex(of: current) {
             select(forms[(index + step + forms.count) % forms.count], announce: true)
@@ -2085,7 +2107,7 @@ final class BarModel {
 
     private var retainedPayload: ResultClipboard.Payload? {
         guard let exact, let snapshot = exact.value?.snapshot else { return nil }
-        let source = exact.native?.measurement?.copy ?? exact.displayingIntegerForm(.number)?.text
+        let source = exact.value?.temporal?.source ?? exact.native?.measurement?.copy ?? exact.displayingIntegerForm(.number)?.text
             ?? exact.tree?.exactCopy(.plain, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact.isPolynomial)
         guard let source else { return nil }
         let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,

@@ -69,7 +69,7 @@ struct ScopeRegion: Equatable {
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
     struct WordSpan: Equatable, Sendable {
-        enum Kind: Sendable { case filler, formWord }
+        enum Kind: Sendable { case filler, formWord, temporal }
         var range: NSRange
         let kind: Kind
     }

@@ -907,7 +907,8 @@ struct BarView: View {
         let pendingMore = model.pendingForm.map(shown.moreForms.contains) ?? false
         let formFocus = model.keyboardFocus == .forms
         let onlyIntegerForm = shown.form == .list || shown.form == .tuple && count == 1
-        let singleFixedForm = onlyIntegerForm || model.measurementSource != nil
+        let temporal = if case .temporal = shown.tree { true } else { false }
+        let singleFixedForm = onlyIntegerForm || model.measurementSource != nil || count == 1 && temporal
         let hint = singleFixedForm ? "" : formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
         return FormsLayout(slotOnOwnLine: scale >= 1.5) {
             ForEach(0..<count, id: \.self) { line in

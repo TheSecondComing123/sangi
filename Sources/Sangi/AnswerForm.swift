@@ -11,6 +11,7 @@ enum AnswerForm: Int, CaseIterable {
     case rref, basis, residues, solutions, augmentedRREF
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
     case expandedTrig, powerReduced, expandedLogs, condensed, denested, series, dms, mixedUnits
+    case date, isoDate, weekday, duration, durationUnit, utc, offset, epoch
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -21,7 +22,8 @@ enum AnswerForm: Int, CaseIterable {
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
-         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits][rawValue]
+         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits,
+         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch][rawValue]
     }
 
     var title: String { id.label }
@@ -81,7 +83,7 @@ extension MathNode {
         case .unit("′"): return "^{\\prime}"
         case .unit("″"): return "^{\\prime\\prime}"
         case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
-        case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
+        case .temporal(let v, _), .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
         case .integerResult(let result): return Self.plain(result.text())
         case .add(let terms): return Self.signed(terms.map(\.latex))
         case .horner(let start, let steps):
@@ -242,6 +244,7 @@ extension MathNode {
         case .unit(let v): return Self.spokenUnit(v)
         case .formWord(let v), .filler(let v): return v
         case .integerResult(let result): return result.spoken
+        case .temporal(_, let speech): return speech
         case .text(let v):
             if let operation = Self.operators[v.trimmingCharacters(in: .whitespaces)] { return operation }
             if let speech = Radix.speech(v) { return speech }
@@ -541,7 +544,7 @@ extension MathNode {
             }
             return style.isCode ? nil : ["′": "arcmin", "″": "arcsec"][value] ?? (style == .unicode ? value : Self.plain(value))
         case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
-        case .text, .formWord, .filler, .integerResult, .plot: return nil
+        case .temporal, .text, .formWord, .filler, .integerResult, .plot: return nil
         case .unitParts(let parts, let negative):
             guard !style.isCode, let terms = list(parts) else { return nil }
             let sum = terms.joined(separator: " + ")

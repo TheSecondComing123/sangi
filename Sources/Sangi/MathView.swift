@@ -33,6 +33,7 @@ struct MathView: View {
         case .unit(let v): return inputLayout || v == "°" || v == "′" || v == "″" || v == "%" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .formWord(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink).fixedSize().e2eGlyph(v))
         case .filler(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink3).fixedSize().e2eGlyph(v))
+        case .temporal(let text, _): return glyph(text, s)
         case .text(let v):
             if v == "…" { return AnyView(glyph(v, s).foregroundStyle(Theme.ink3)) }
             if inputLayout, [" + ", " − ", " · ", " ⊕ "].contains(v) {

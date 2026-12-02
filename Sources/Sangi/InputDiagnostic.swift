@@ -35,6 +35,12 @@ struct InputDiagnostic: Equatable, Sendable {
         return nil
     }
 
+    static func dateOffset(in input: String, source: Substring) -> Self? {
+        guard let m = source.wholeMatch(of: /(?:today|tomorrow|yesterday|now)\s*[+−-]\s*(\d+(?:\.\d+)?)/.ignoresCase()) else { return nil }
+        return issue("Add a duration, not a number", in: input, on: m.1.indicesRange,
+                         replacing: m.1.indicesRange, with: "\(m.1) day")
+    }
+
     static func issue(_ message: String, in input: String, on range: Range<String.Index>? = nil,
                       replacing edit: Range<String.Index>? = nil, with replacement: String = "",
                       label: String = "Change to", example: String? = nil, error: Bool = true) -> Self {
@@ -198,10 +204,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,
                          label: "Remove", example: ".")
         }
-        if let m = source.wholeMatch(of: /(?:today|tomorrow|yesterday|now)\s*[+−-]\s*(\d+(?:\.\d+)?)/.ignoresCase()) {
-            return issue("Add a duration, not a number", in: input, on: m.1.indicesRange,
-                         replacing: m.1.indicesRange, with: "\(m.1) day")
-        }
+        if let dateOffset = dateOffset(in: input, source: source) { return dateOffset }
         if let m = source.wholeMatch(of: /([+−-]?\d+(?:\.\d+)?)\s*([A-Za-z]\w*)\s*([+−-]?\d+(?:\.\d+)?)/),
            !Reading.infixWords.contains(m.2.lowercased()), m.2.lowercased() != "x",
            (arity(String(m.2)) ?? 0) != 1,

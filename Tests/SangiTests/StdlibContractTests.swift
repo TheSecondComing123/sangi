@@ -11,6 +11,7 @@ private struct Contract {
     let expected: [String: Any]
     let cliExit: Int32
     let swiftOnly: Bool
+    let timezones: [String]
 
     init(_ row: [String: Any]) throws {
         id = try #require(row["id"] as? String)
@@ -30,6 +31,7 @@ private struct Contract {
         expected = try #require(row["expected"] as? [String: Any])
         cliExit = Int32(try #require(row["cliExit"] as? Int))
         swiftOnly = row["swiftOnly"] as? Bool ?? false
+        timezones = row["timezones"] as? [String] ?? []
         if math != MathOptions() || copy != .plain { #expect(swiftOnly, Comment(rawValue: id)) }
         if expected["answer"] is String, cliExit == 0 {
             for key in ["kind", "selectedForm", "rowForms", "answer", "copy", "retainedFidelity", "displayFidelity", "conditions", "status"] {
@@ -101,7 +103,7 @@ private struct CLIResult {
     }
 }
 
-private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResult {
+private func cli(_ arguments: [String], stdin: Data = Data(), timezone: String? = nil) throws -> CLIResult {
     let scratch = FileManager.default.temporaryDirectory.appending(path: "sangi-cli-\(UUID())")
     let files = FileManager.default
     try files.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -121,6 +123,7 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     let process = Process()
     process.executableURL = tests.deletingLastPathComponent().appending(path: ".build/debug/Sangi")
     process.arguments = ["--eval"] + arguments
+    if let timezone { process.environment = ProcessInfo.processInfo.environment.merging(["TZ": timezone]) { _, tz in tz } }
     process.standardInput = input
     process.standardOutput = output
     process.standardError = error
@@ -147,12 +150,15 @@ private func cli(_ arguments: [String], stdin: Data = Data()) throws -> CLIResul
     for row in try contracts() where !row.swiftOnly {
         let delimiter = row.input.source.hasPrefix("-") ? ["--"] : []
         let options = row.input.request.map { ["--form", $0.form.rawValue] } ?? []
-        let result = try cli(delimiter + [row.input.source, "--json"] + options)
-        #expect(result.exit == row.cliExit, Comment(rawValue: row.id))
-        #expect(result.error.isEmpty, Comment(rawValue: row.id))
-        var actual = try result.record()
-        actual["visibleConditions"] = (actual["conditions"] as? [[String: Any]] ?? []).filter { $0["vanished"] as? Bool == true }
-        try row.check(actual)
+        let timezones: [String?] = row.timezones.isEmpty ? [nil] : row.timezones.map(Optional.some)
+        for timezone in timezones {
+            let result = try cli(delimiter + [row.input.source, "--json"] + options, timezone: timezone)
+            #expect(result.exit == row.cliExit, Comment(rawValue: row.id))
+            #expect(result.error.isEmpty, Comment(rawValue: row.id))
+            var actual = try result.record()
+            actual["visibleConditions"] = (actual["conditions"] as? [[String: Any]] ?? []).filter { $0["vanished"] as? Bool == true }
+            try row.check(actual)
+        }
     }
 }
 

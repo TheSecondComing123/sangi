@@ -51,6 +51,9 @@ struct Answer: Sendable {
     var scalarNotation: Reading.ScalarNotation = .none
     var isDefiniteCalculus = false
 
+    var kind: ResultKind { value?.temporal?.kind ?? native?.kind ?? .other }
+    var coverage: Coverage? { value?.temporal != nil ? .complete : Coverage.from(native, answer: text) }
+
     var authoredForm: AnswerForm? {
         guard typed == .base else { return typed }
         if baseTitle == "Octal" { return .octal }
@@ -311,18 +314,29 @@ private struct LegacyFlags {
 final class EngineValue: @unchecked Sendable {
     private static let liveValues = DispatchGroup()
 
-    let handle: OpaquePointer
+    let handle: OpaquePointer?
+    let temporal: TemporalValue?
     let symbols: [String: String]
     let snapshot: String?
     let isMatrix: Bool
     init(_ handle: OpaquePointer, symbols: [String: String] = [:], snapshot: String? = nil, isMatrix: Bool = false) {
         self.handle = handle
+        self.temporal = nil
         self.symbols = symbols
         self.snapshot = snapshot
         self.isMatrix = isMatrix
         Self.liveValues.enter()
     }
+    init(_ temporal: TemporalValue) {
+        handle = nil
+        self.temporal = temporal
+        symbols = [:]
+        snapshot = TemporalValue.snapshotPrefix + temporal.source
+        isMatrix = false
+    }
+
     deinit {
+        guard let handle else { return }
         let address = UInt(bitPattern: handle)
         Engine.queue.async {
             qalc_calculator_enter(1)
@@ -351,8 +365,10 @@ final class Engine: Sendable {
     enum NativeOperation: Sendable { case evaluate, format }
 
     private let observeNative: (@Sendable (NativeOperation) -> Void)?
+    private let clock: @Sendable () -> Date
 
-    init(observeNative: (@Sendable (NativeOperation) -> Void)? = nil) {
+    init(clock: @escaping @Sendable () -> Date = { Date() }, observeNative: (@Sendable (NativeOperation) -> Void)? = nil) {
+        self.clock = clock
         self.observeNative = observeNative
     }
 
@@ -407,6 +423,12 @@ final class Engine: Sendable {
     func evaluateLegacyCLI(_ source: String) async -> Answer {
         let math = MathOptions()
         let answer = await run(source, math: math, legacyDefaults: true)
+        if let value = answer.value, let temporal = value.temporal {
+            let form = answer.formConflict ? nil : answer.authoredForm
+            let selected = form.map { Resolver.requestedForm($0.id, for: answer) }
+                .flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) } ?? temporal.forms[0]
+            return Self.temporalAnswer(value, form: selected)
+        }
         if let word = answer.machineWord, let value = answer.value {
             return await format(FormRequest(.binaryWidth, parameter: .machineWord(word)), value: value, math: math)
         }
@@ -439,6 +461,17 @@ final class Engine: Sendable {
 
     func restore(_ payload: ResultClipboard.Payload, preview: Bool = false) async -> EngineValue? {
         guard !Task.isCancelled else { return nil }
+        if payload.value.hasPrefix(TemporalValue.snapshotPrefix) {
+            let source = String(payload.value.dropFirst(TemporalValue.snapshotPrefix.count))
+            guard source.utf8.count <= 128, payload.fidelity == .exact, payload.conditions.isEmpty,
+                  let reading = Reading.timeReading(source, bindings: [:], explicit: nil),
+                  case .expression(let body, let dateContext, let durationContext) = reading.outcome else { return nil }
+            var parser = TimeExpression(body, clock: { Date(timeIntervalSince1970: 0) }, bindings: [:])
+            guard let parsed = try? parser.parse(dateContext: dateContext, durationContext: durationContext) else { return nil }
+            let temporal = parsed.withUnit(reading.unit)
+            guard temporal.source == source else { return nil }
+            return EngineValue(temporal)
+        }
         let request = Request()
         qalc_request_preview(request.handle, preview ? 1 : 0)
         return await withTaskCancellationHandler {
@@ -503,7 +536,25 @@ final class Engine: Sendable {
     }
 
     func previewUnit(_ target: String, of value: EngineValue, math: MathOptions) async -> Answer {
-        await run("0 to \(Reading.unitWords(target))", unitPreview: true, formatting: value, math: math)
+        if let temporal = value.temporal {
+            guard case .duration(let duration, _) = temporal, let unit = ElapsedDuration.Unit(word: target[...]),
+                  !Task.isCancelled else { return Answer(text: "", isError: true) }
+            return Self.temporalAnswer(EngineValue(.duration(duration, unit: unit)), form: .durationUnit)
+        }
+        return await run("0 to \(Reading.unitWords(target))", unitPreview: true, formatting: value, math: math)
+    }
+
+    func previewDuration(of value: EngineValue, math: MathOptions) async -> Answer? {
+        let seconds = await previewUnit("s", of: value, math: math)
+        guard let duration = Self.elapsed(from: seconds) else { return nil }
+        return Self.temporalAnswer(EngineValue(.duration(duration)), form: .duration)
+    }
+
+    private static func elapsed(from seconds: Answer) -> ElapsedDuration? {
+        guard seconds.isQuantity, !seconds.isError, seconds.retainedFidelity == .exact, seconds.conditions.isEmpty,
+              let copy = seconds.tree?.exactCopy(.plain), copy.hasSuffix(" s"),
+              let ticks = ElapsedDuration.exactSeconds(copy.dropLast(2)) else { return nil }
+        return ElapsedDuration(ticks: ticks)
     }
 
     enum TargetWord { case unit, other, unknown }
@@ -539,6 +590,18 @@ final class Engine: Sendable {
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         guard expression.utf8.count <= EvaluationInput.maxBytes else {
             return Answer(text: "", isError: true, message: "Input is too large", nativeStatus: QALC_STATUS_SIZE_LIMIT)
+        }
+        if let formatting, let temporal = formatting.temporal {
+            let choice = formatRequest.flatMap { AnswerForm(idOrLegacyAlias: $0.form.rawValue) } ?? form
+            return Self.temporalAnswer(formatting, form: choice == .exact ? temporal.forms[0] : choice)
+        }
+        if formatting == nil, !unitPreview,
+           let reading = Reading.timeReading(expression, bindings: bindings,
+                                             explicit: typed?.request?.form ?? (form.id.isTemporal ? form.id : nil)),
+           let time = await evaluateTime(reading, source: expression, form: form, bindings: bindings,
+                                         math: math, canonical: canonical, preview: preview, resuming: resuming,
+                                         allowPartialTargets: allowPartialTargets) {
+            return time
         }
         let request = Request()
         let isPreview = preview || unitPreview || formatRequest != nil
@@ -662,7 +725,7 @@ final class Engine: Sendable {
                         }
                     }
                     let nativeForm: AnswerForm = if form == .exact, let typed = reading.form, typed.isPolynomial { typed }
-                        else if form == .fraction { .exact }
+                        else if form == .fraction || form.id.isTemporal { .exact }
                         else { form }
                     let options = nativeForm.rawValue | (reading.factor ? 16 : 0) | (reading.expand ? 32 : 0)
                         | (unitPreview ? 64 : 0) | (canonical ? 128 : 0) | (reading.form == .factors ? 256 : 0)
@@ -961,6 +1024,186 @@ final class Engine: Sendable {
         return Task.isCancelled ? Answer(text: "", stopped: true) : answer
     }
 
+    private static func temporalAnswer(_ value: EngineValue, form: AnswerForm) -> Answer {
+        let temporal = value.temporal!
+        guard temporal.forms.contains(form) || form == .offset && temporal.forms.contains(.utc) else {
+            return Answer(text: "", message: "\(form.title) does not apply to this answer", nativeStatus: QALC_STATUS_UNSUPPORTED)
+        }
+        let view = temporal.render(form)
+        return Answer(text: view.text, tree: view.tree, value: value)
+    }
+
+    private func evaluateTime(_ reading: TimeReading, source: String, form: AnswerForm,
+                              bindings: [String: EngineValue], math: MathOptions, canonical: Bool, preview: Bool,
+                              resuming: EngineValue?, allowPartialTargets: Bool) async -> Answer? {
+        func invalid(_ message: String) -> Answer {
+            Answer(text: "", isError: true, message: message, diagnostic: reading.issue ?? .issue(message, in: source), intent: reading.intent)
+        }
+        let body: Substring
+        let dateContext: Bool
+        let durationContext: Bool
+        let draft: Bool
+        switch reading.outcome {
+        case .expression(let text, let date, let duration):
+            (body, dateContext, durationContext, draft) = (text, date, duration, false)
+        case .draft(let text, let date, let duration):
+            guard allowPartialTargets else { return invalid("Choose a unit or form after the connector") }
+            (body, dateContext, durationContext, draft) = (text, date, duration, true)
+        case .invalid(let message): return invalid(message)
+        case .sizeLimit:
+            return Answer(text: "", isError: true, message: "Date or time expression is too large", nativeStatus: QALC_STATUS_SIZE_LIMIT)
+        }
+
+        // Preserve the calculator's scalar date accessors and comparisons by
+        // projecting validated dates into integers before native evaluation.
+        if let projected = try? civilScalar(body, bindings: bindings) {
+            var expression = source
+            expression.replaceSubrange(body.indicesRange, with: projected.source)
+            var answer = await run(expression, form: form, bindings: bindings, captureValue: true,
+                                   previewAssignment: reading.intent.id == "assign", canonical: canonical, math: math, preview: preview)
+            answer.references.formUnion(projected.references)
+            answer.wordSpans = reading.spans
+            return answer
+        }
+
+        var parser = TimeExpression(body, clock: clock, bindings: bindings)
+        let parsed: TemporalValue
+        var references: Set<String>
+        do {
+            parsed = try parser.parse(dateContext: dateContext, durationContext: durationContext)
+            references = parser.references
+        } catch {
+            if let constructor = body.wholeMatch(of: /date\s*\((.+)\)/.ignoresCase()) {
+                let parts = Reading.split(constructor.1, on: ",").map(Reading.trimmed)
+                if parts.count == 3, parts.contains(where: { $0.wholeMatch(of: /[0-9]+/) == nil }),
+                   parts.allSatisfy({ $0.wholeMatch(of: #/[0-9+−*/(). -]{1,64}/#) != nil && !$0.contains("**") }) {
+                    var numbers: [Int] = []
+                    var dependencies: Set<String> = []
+                    for part in parts {
+                        let value = await run(String(part), bindings: bindings, canonical: true, math: math, preview: preview)
+                        if Task.isCancelled || value.stopped || value.isBusy { return value }
+                        guard value.isInteger, !value.isError, value.retainedFidelity == .exact, value.conditions.isEmpty,
+                              let integer = Int(value.text.replacingOccurrences(of: "−", with: "-")) else {
+                            return invalid("Date needs whole numbers for year, month and day")
+                        }
+                        numbers.append(integer)
+                        dependencies.formUnion(value.references)
+                    }
+                    guard let date = CivilDate(year: numbers[0], month: numbers[1], day: numbers[2]) else {
+                        return invalid("Invalid Gregorian date")
+                    }
+                    return presentTime(.date(date), reading: reading, source: source, form: form, canonical: canonical,
+                                       draft: draft, references: dependencies)
+                }
+            }
+            if TimeExpression.nativeNestedDates(body, bindings: bindings) { return nil }
+            guard durationContext, !reading.marked else {
+                return invalid((error as? TimeExpression.Failure)?.message ?? "Invalid date or time")
+            }
+            // Use the established exact unit path for e.g. (1/8) min or a
+            // stored quantity. A non-time operand keeps its original answer.
+            let seconds = await run("(\(body)) to s", bindings: bindings, canonical: true, resuming: resuming, math: math, preview: preview)
+            if Task.isCancelled || seconds.stopped || seconds.isBusy { return seconds }
+            guard seconds.isQuantity, !seconds.isError, seconds.retainedFidelity == .exact, seconds.conditions.isEmpty,
+                  let copy = seconds.tree?.exactCopy(.plain), copy.hasSuffix(" s") else {
+                if seconds.isQuantity && !seconds.isError {
+                    return invalid("Duration needs an unconditional, exact amount of elapsed time")
+                }
+                return nil
+            }
+            guard let duration = Self.elapsed(from: seconds) else {
+                return invalid("Duration needs an exact number of seconds with up to nine decimal places")
+            }
+            parsed = .duration(duration)
+            references = seconds.references
+        }
+        guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
+        return presentTime(parsed, reading: reading, source: source, form: form, canonical: canonical,
+                           draft: draft, references: references)
+    }
+
+    private func presentTime(_ parsed: TemporalValue, reading: TimeReading, source: String, form: AnswerForm,
+                             canonical: Bool, draft: Bool, references: Set<String>) -> Answer {
+        if reading.unit != nil, parsed.kind != .duration {
+            let message = "A time unit needs an elapsed duration"
+            return Answer(text: "", isError: true, message: message, diagnostic: .issue(message, in: source), intent: reading.intent)
+        }
+        let temporal = parsed.withUnit(reading.unit)
+        let value = EngineValue(temporal)
+        let authored = reading.conflict == nil ? reading.written.flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) }
+            ?? (reading.unit == nil ? nil : .durationUnit) : nil
+        let requested = form == .exact ? authored : form
+        let selected = !canonical ? requested.flatMap { temporal.forms.contains($0) ? $0 : nil } : nil
+        var answer = Self.temporalAnswer(value, form: selected ?? temporal.forms[0])
+        answer.typed = authored
+        answer.writtenForm = authored?.id
+        answer.wordSpans = reading.spans
+        answer.draftTarget = draft
+        answer.intent = reading.intent
+        answer.references = references
+        answer.formConflict = reading.conflict != nil
+        answer.precision = reading.precision
+        answer.diagnostic = reading.conflict ?? reading.issue
+        answer.message = answer.diagnostic?.message
+        if case .assign(let name, _) = reading.intent {
+            let message = if name == "ans" { "ans is reserved for the last result" }
+                else if Reading.constants.contains(name.lowercased()) { "\(name) is a math constant" }
+                else if LibraryEntry.byName[name.lowercased()]?.arguments.isEmpty == false {
+                    "\(name) is reserved"
+                } else { nil as String? }
+            if let message {
+                return Answer(text: "", isError: true, message: message, diagnostic: .issue(message, in: source), intent: reading.intent)
+            }
+            answer.note = "↩ sets " + name
+        }
+        return answer
+    }
+
+    private func civilScalar(_ body: Substring, bindings: [String: EngineValue]) throws
+        -> (source: String, references: Set<String>)? {
+        func date(_ text: Substring, clock: @escaping @Sendable () -> Date) throws -> (CivilDate, Set<String>)? {
+            var parser = TimeExpression(Reading.trimmed(text), clock: clock, bindings: bindings)
+            guard case .date(let date) = try parser.parse(dateContext: false, durationContext: false) else { return nil }
+            return (date, parser.references)
+        }
+        if body.firstMatch(of: /(?:year|month|day|weekday)\s*\(/.ignoresCase()) != nil {
+            var stack: [(name: Substring, open: Range<String.Index>, start: String.Index)] = []
+            var previous: Regex<Substring>.Match?
+            var edits: [(Range<String.Index>, String)] = []
+            var references: Set<String> = []
+            for token in body.matches(of: Reading.token) where !token.0.allSatisfy(\.isWhitespace) {
+                if token.0 == "(" {
+                    stack.append((previous?.0 ?? "", token.range, previous?.range.lowerBound ?? token.range.lowerBound))
+                } else if token.0 == ")", let call = stack.popLast(),
+                          let component = call.name.wholeMatch(of: /(?:year|month|day|weekday)/.ignoresCase()),
+                          let (date, names) = try? date(body[call.open.upperBound..<token.range.lowerBound], clock: clock) {
+                    let part = switch component.0.lowercased() {
+                    case "year": date.components.year
+                    case "month": date.components.month
+                    case "day": date.components.day
+                    default: date.weekdayNumber
+                    }
+                    edits.append((call.start..<token.range.upperBound, "(\(part))"))
+                    references.formUnion(names)
+                }
+                previous = token
+            }
+            if !edits.isEmpty {
+                var source = body
+                for (range, part) in edits.reversed() { source.replaceSubrange(range, with: part) }
+                return (String(source), references)
+            }
+        }
+        if let relation = body.wholeMatch(of: /(.+?)\s*(==|!=|<=|>=|≤|≥|<|>|=)\s*(.+)/) {
+            let now = clock()
+            if let (left, leftReferences) = try date(relation.1, clock: { now }),
+               let (right, rightReferences) = try date(relation.3, clock: { now }) {
+                return ("\(left.day) \(relation.2) \(right.day)", leftReferences.union(rightReferences))
+            }
+        }
+        return nil
+    }
+
     private static func addGuard(_ condition: Condition, to request: Request) {
         guard let divisor = condition.predicate.divisor else { return }
         qalc_request_add_guard(request.handle, divisor, condition.predicate.symbol ?? "", condition.predicate.value ?? "")
@@ -1040,12 +1283,12 @@ final class Engine: Sendable {
             let binders = scope.binders[name] ?? []
             if binders.isEmpty {
                 if collectReferences || values[name] != nil { bound.references.insert(name) }
-                if let value = values[name] {
+                if let value = values[name], let handle = value.handle {
                     if let alias = bound.aliases[name] { return alias }
                     let alias = prefix + String(bound.aliases.count)
                     bound.aliases[name] = alias
                     bound.symbols.merge(value.symbols) { current, _ in current }
-                    if let request { qalc_request_bind(request.handle, alias, value.handle) }
+                    if let request { qalc_request_bind(request.handle, alias, handle) }
                     return alias
                 }
             }

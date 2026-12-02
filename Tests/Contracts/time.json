@@ -1,0 +1,391 @@
+[
+  {
+    "id": "civil-leap",
+    "source": "date(2024,2,29) + 1 day",
+    "request": {},
+    "expected": {
+      "kind": "date",
+      "requestedForm": null,
+      "selectedForm": "date",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "date",
+        "iso-date",
+        "weekday"
+      ],
+      "namedForms": [],
+      "answer": "Fri, Mar 1, 2024",
+      "copy": "Fri, Mar 1, 2024",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "civil-invalid",
+    "source": "date(2023,2,29)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Invalid Gregorian date"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "days",
+    "source": "days(date(2024,2,28),date(2024,3,1))",
+    "request": {},
+    "expected": {
+      "kind": "calendar-days",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact"
+      ],
+      "namedForms": [],
+      "answer": "2 days",
+      "copy": "calendar days 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "iso-date",
+    "source": "2024-03-01",
+    "request": {
+      "form": "iso-date"
+    },
+    "expected": {
+      "kind": "date",
+      "requestedForm": "iso-date",
+      "selectedForm": "iso-date",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "date",
+        "iso-date",
+        "weekday"
+      ],
+      "namedForms": [],
+      "answer": "2024-03-01",
+      "copy": "2024-03-01",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "weekday",
+    "source": "date 2024-03-01 as day of week",
+    "request": {},
+    "expected": {
+      "kind": "date",
+      "requestedForm": "weekday",
+      "selectedForm": "weekday",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "date",
+        "iso-date",
+        "weekday"
+      ],
+      "namedForms": [],
+      "answer": "Friday",
+      "copy": "Friday",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "duration",
+    "source": "3661 s as duration",
+    "request": {},
+    "expected": {
+      "kind": "duration",
+      "requestedForm": "duration",
+      "selectedForm": "duration",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "duration"
+      ],
+      "namedForms": [],
+      "answer": "1:01:01",
+      "copy": "1:01:01 duration",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "duration-negative",
+    "source": "-3661.25 s as h:mm:ss",
+    "request": {},
+    "expected": {
+      "kind": "duration",
+      "requestedForm": "duration",
+      "selectedForm": "duration",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "duration"
+      ],
+      "namedForms": [],
+      "answer": "−1:01:01.25",
+      "copy": "-1:01:01.25 duration",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "duration-unit",
+    "source": "1:30:00 duration to min",
+    "request": {},
+    "expected": {
+      "kind": "duration",
+      "requestedForm": "duration-unit",
+      "selectedForm": "duration-unit",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "duration",
+        "duration-unit"
+      ],
+      "namedForms": [],
+      "answer": "90 min",
+      "copy": "90 min",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "epoch",
+    "source": "1970-01-01T00:00:00Z to unix",
+    "request": {},
+    "expected": {
+      "kind": "instant",
+      "requestedForm": "epoch",
+      "selectedForm": "epoch",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "utc",
+        "epoch"
+      ],
+      "namedForms": [],
+      "answer": "0",
+      "copy": "0",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "fixed-offset",
+    "source": "2024-03-10T01:30:00-05:00 to UTC",
+    "request": {},
+    "expected": {
+      "kind": "instant",
+      "requestedForm": "utc",
+      "selectedForm": "utc",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "utc",
+        "offset",
+        "epoch"
+      ],
+      "namedForms": [],
+      "answer": "2024-03-10T06:30:00Z",
+      "copy": "2024-03-10T06:30:00Z",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "timezones": [
+      "UTC",
+      "America/New_York"
+    ]
+  },
+  {
+    "id": "offset-view",
+    "source": "2024-03-10T01:30:00-05:00 as offset",
+    "request": {},
+    "expected": {
+      "kind": "instant",
+      "requestedForm": "offset",
+      "selectedForm": "offset",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "utc",
+        "offset",
+        "epoch"
+      ],
+      "namedForms": [],
+      "answer": "2024-03-10T01:30:00-05:00",
+      "copy": "2024-03-10T01:30:00-05:00",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "bare-iso",
+    "source": "2024-03-01",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "namedForms": [
+        "octal",
+        "roman"
+      ],
+      "answer": "2020",
+      "copy": "2020",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  }
+]

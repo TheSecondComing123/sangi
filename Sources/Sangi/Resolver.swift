@@ -18,6 +18,16 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case expandedLogs = "expanded-logs"
     case condensed
     case denested, series
+    case date, weekday, duration, utc, offset, epoch
+    case isoDate = "iso-date"
+    case durationUnit = "duration-unit"
+
+    var isTemporal: Bool {
+        switch self {
+        case .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch: true
+        default: false
+        }
+    }
 
     var label: String { Words.byID[self]!.label }
 
@@ -155,6 +165,8 @@ enum ResultKind: String, Codable, Sendable {
     case bezout, congruence, list, tuple
     case series
     case closedSum = "closed-sum"
+    case date, duration, instant
+    case calendarDays = "calendar-days"
     case exactReal = "exact-real"
     case rationalExpression = "rational-expression"
 }
@@ -353,7 +365,7 @@ struct Resolution: Sendable {
 
     var presentationOffers: FormOffers { availableForms }
     var completionMath: MathOptions { input.math }
-    var sourceHasUnits: Bool { sourceAnswer.isQuantity }
+    var sourceHasUnits: Bool { sourceAnswer.isQuantity || metadata.kind == .duration }
     var mixedUnitFamily: MixedUnits? { sourceAnswer.native?.offers.mixedFamily }
     var hasWrittenSuffix: Bool { sourceAnswer.wordSpans.contains { $0.kind == .formWord } }
 
@@ -364,6 +376,7 @@ struct Resolution: Sendable {
         }
         // Some explicitly requested views are absent from the default row.
         var additional: [FormID] = [.decimal, .scientific, .engineering, .percent, .latex, .code]
+        if mixedUnitFamily == .hoursMinutesSeconds { forms.append(.duration) }
         if sourceAnswer.native?.offers.rewrites?.hasViews == true {
             additional += [.expandedTrig, .powerReduced, .expandedLogs, .condensed]
         }
@@ -388,6 +401,7 @@ struct Resolution: Sendable {
 
     func copyText(style: ExactCopy) -> String? {
         guard let view else { return nil }
+        if let temporal = value?.temporal { return temporal.copy(view.form, style: style) }
         if view.form == .decimal, let measurement { return measurement.copy + AnswerForm.conditionSuffix(view.visibleConditions, form: .decimal) }
         let text = view.form == .decimal && view.text.hasPrefix("≈ ") ? String(view.text.dropFirst(2)) : view.text
         return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
@@ -441,6 +455,7 @@ struct Resolver: Sendable {
     }
 
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
+        if let form = answer.value?.temporal?.forms.first { return DefaultSelection(form: form) }
         if answer.native?.measurement != nil { return DefaultSelection(form: .decimal) }
         if answer.isRealSet { return DefaultSelection(form: .intervals) }
         if let form = answer.integerForms.first ?? answer.matrixForm { return DefaultSelection(form: form) }
@@ -474,6 +489,7 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
+        if let form = answer.value?.temporal?.forms.first { return form }
         if answer.native?.kind == .series { return .series }
         if answer.native?.kind == .closedSum { return .factored }
         if answer.isRealSet { return .intervals }
@@ -505,6 +521,7 @@ struct Resolver: Sendable {
     }
 
     static func requestedForm(_ id: FormID, for answer: Answer) -> FormID {
+        if id == .offset, case .instant(let value) = answer.value?.temporal, value.offset == 0 { return .utc }
         if id == .exact, let form = answer.integerForms.first, form == .boolean || form == .tuple { return form.id }
         if id == .exact, hasExactView(answer) { return exactChoice(for: answer).id }
         if id == .fraction, answer.isInteger, hasExactView(answer) { return .exact }
@@ -520,9 +537,9 @@ struct Resolver: Sendable {
             (input.request == FormRequest(.base) ? answer.radixRequest ?? input.request : input.request) ??
             answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
         let status = Self.status(for: answer)
-        let metadata = ResultMetadata(kind: answer.native?.kind ?? .other,
+        let metadata = ResultMetadata(kind: answer.kind,
                                       retainedFidelity: answer.native?.retainedFidelity ?? .exact,
-                                      conditions: answer.native?.conditions ?? [], coverage: Coverage.from(answer.native, answer: answer.text))
+                                      conditions: answer.native?.conditions ?? [], coverage: answer.coverage)
         let offersAnswer = status.validity == .valid && status.request == .completed && !answer.text.isEmpty
         let available = offersAnswer
             ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language),
@@ -593,6 +610,9 @@ struct Resolver: Sendable {
     func completionPreview(_ request: FormRequest, of resolution: Resolution) async -> Answer? {
         let form = request.form
         if resolution.selected != form, form.isAlgebra { return nil }
+        if form == .duration, resolution.mixedUnitFamily == .hoursMinutesSeconds, let value = resolution.value {
+            return await engine.previewDuration(of: value, math: resolution.completionMath)
+        }
         let result = resolution.selected == form && (request.parameter == nil || request == resolution.requested)
             ? resolution : await view(request, of: resolution)
         guard result.status.successful, result.selected == form, let view = result.view else { return nil }
@@ -607,9 +627,9 @@ struct Resolver: Sendable {
     /// Build the same presentation from the bar's already scheduled work.
     static func presentation(source: Answer, shown: Answer, form: AnswerForm, offers: FormOffers,
                              input: EvaluationInput, rule: SelectionRule = .canonical) -> Resolution {
-        let metadata = ResultMetadata(kind: source.native?.kind ?? .other,
+        let metadata = ResultMetadata(kind: source.kind,
                                       retainedFidelity: source.retainedFidelity,
-                                      conditions: source.conditions, coverage: Coverage.from(source.native, answer: source.text))
+                                      conditions: source.conditions, coverage: source.coverage)
         let view = source.isUndefinedComparison ? undefinedView
             : RenderedView(form: form.id, text: shown.text, tree: shown.tree,
                            displayFidelity: metadata.retainedFidelity == .estimate ? .estimate
@@ -775,7 +795,9 @@ struct Resolver: Sendable {
         return RenderedView(form: form, text: text,
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
-                            copyText: original.native?.measurement.map {
+                            copyText: original.value?.temporal.map {
+                                $0.copy(form, style: input.copyStyle)
+                            } ?? original.native?.measurement.map {
                                 $0.copy + AnswerForm.conditionSuffix(conditions, form: form)
                             } ?? copy(answer.text, tree: tree, form: form, style: input.copyStyle,
                                            caretIsXOR: input.math.caretIsXOR,
@@ -937,6 +959,12 @@ struct Resolver: Sendable {
             "\(form.label) needs an angle"
         case .mixedUnits:
             "Mixed units needs a compatible length, time or mass"
+        case .date, .isoDate, .weekday:
+            "\(form.label) needs a calendar date"
+        case .duration, .durationUnit:
+            "\(form.label) needs elapsed time"
+        case .utc, .offset, .epoch:
+            "\(form.label) needs a timestamp with an explicit offset"
         case .engineering, .percent:
             "\(form.label) needs a real number"
         default:
@@ -962,6 +990,9 @@ struct Resolver: Sendable {
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
+        if let row = exact.value?.temporal?.forms {
+            return FormOffers(row: row, order: row)
+        }
         if exact.native?.measurement != nil {
             return FormOffers(row: [.decimal], order: [.decimal])
         }

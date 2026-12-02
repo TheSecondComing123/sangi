@@ -109,6 +109,7 @@ struct RealSetNotation: Codable, Equatable, Sendable {
 
 /// An answer's display structure, decoded from the engine's JSON.
 indirect enum MathNode: Codable, Equatable, Sendable {
+    case temporal(String, String)
     case number(String)
     case variable(String)
     case unit(String)

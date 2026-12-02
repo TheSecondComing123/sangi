@@ -326,9 +326,13 @@ func unitsMismatch(_ input: String) async {
 
     @Test(arguments: ["today + 1 day", "now + 1 hour", "tomorrow"])
     func sanityDateDurations(_ input: String) async {
-        let answer = await Engine().evaluate(input)
+        let answer = await Engine(clock: { Date(timeIntervalSince1970: 1_709_166_600) }).evaluate(input)
         #expect(!answer.isError && answer.message == nil)
-        #expect(answer.text.wholeMatch(of: /"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2})?"/) != nil)
+        if input == "today + 1 day" {
+            #expect(answer.kind == .date && answer.text == "Fri, Mar 1, 2024")
+        } else {
+            #expect(answer.text.wholeMatch(of: /"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2})?"/) != nil)
+        }
     }
 
     @Test(arguments: [

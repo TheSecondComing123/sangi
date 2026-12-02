@@ -148,7 +148,7 @@ struct SpokenLabel: View {
 
     private static func isFormatted(_ node: MathNode) -> Bool {
         switch node {
-        case .function, .divide, .power, .vector, .formWord, .filler: true
+        case .function, .divide, .power, .vector, .formWord, .filler, .temporal: true
         case .number(let text): text.contains("¯") || text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
         case .variable(let name): MathView.mathItalic(name) != name
         case .text(let text): binary.values.contains(text)
@@ -231,7 +231,11 @@ struct SpokenLabel: View {
                 guard let range = Range(span.range, in: source), range.lowerBound >= start else { continue }
                 appendMath(source[start..<range.lowerBound])
                 let word = String(source[range])
-                annotations[words.count] = span.kind == .formWord ? .formWord(word) : .filler(word)
+                annotations[words.count] = switch span.kind {
+                case .formWord: .formWord(word)
+                case .filler: .filler(word)
+                case .temporal: .temporal(word, CivilDate(iso: word[...])?.spoken ?? FixedInstant.speech(word))
+                }
                 words.append(word)
                 start = range.upperBound
             }

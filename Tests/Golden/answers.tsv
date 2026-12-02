@@ -503,3 +503,7 @@ taylor(exp(x), x, 0, 3)	exact	1 + x + x²/2 + x³/6 + O(x⁴)
 sum(k^2, k, 1, n)	factored	n(n + 1)(2n + 1) ∕ 6
 5.25 ft as ft and in	mixed-units	5 ft 3 in
 12.5 deg as DMS	dms	12° 30′
+date(2024,2,29) + 1 day	exact	Fri, Mar 1, 2024
+days(date(2024,2,28),date(2024,3,1))	exact	2 days
+3661 s as duration	exact	1:01:01
+1970-01-01T00:00:00Z to unix	exact	0

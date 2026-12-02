@@ -161,6 +161,8 @@ struct LibraryEntry: Sendable {
         .init("domain f x", "real domain of a rational expression", "domain((x^2-1)/(x-1),x)", previewForm: .intervals),
         .init("condense f", "combine logs with the same valid base", "condense(ln(2)+ln(3))"),
         .init("rem a b", "remainder after truncating division", "rem(-17, 5)"),
+        .init("date year month day", "Gregorian calendar date", "date(2024,2,29) + 1 day", previewForm: .date),
+        .init("days start end", "whole days between dates", "days(date(2024,2,28),date(2024,3,1))"),
     ]
 
     private static let modularInverse = Self("inv a m", "modular or matrix inverse", "inv(3, 7)",
