@@ -1,0 +1,318 @@
+[
+  {
+    "id": "trig-expanded",
+    "source": "expand sin(2x)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": "expanded",
+      "selectedForm": "expanded",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "expanded",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "2 sin(x) cos(x)",
+      "copy": "2*sin(x)*cos(x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "trig-expanded-degrees",
+    "source": "expand sin(2x)",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "other",
+      "requestedForm": "expanded",
+      "selectedForm": "expanded",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "expanded",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "2 sin(x) cos(x)",
+      "copy": "2*sin(x*deg)*cos(x*deg)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "trig-mixed",
+    "source": "x+sin(2x) as expanded trig",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": "expanded-trig",
+      "selectedForm": "expanded-trig",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "expanded-trig",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "x + 2 sin(x) cos(x)",
+      "copy": "x + 2*sin(x)*cos(x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "power-reduced",
+    "source": "cos(x)^4-sin(x)^4 as power-reduced",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": "power-reduced",
+      "selectedForm": "power-reduced",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "power-reduced",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "cos(2x)",
+      "copy": "cos(2*x)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "log-guard-unknown",
+    "source": "ln(x)+ln(y) as one log",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": "condensed",
+      "selectedForm": "exact",
+      "selectedBy": "fallback",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "ln(x) + ln(y)",
+      "copy": "ln(x) + ln(y)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Condensed needs x > 0 and y > 0"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "log-condensed-proved",
+    "source": "condense(ln(2)+ln(3))",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "condensed",
+      "selectedForm": "condensed",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "condensed",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "ln(6)",
+      "copy": "ln(6)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "log-expanded",
+    "source": "ln(x*y) as expanded logs",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": "expanded-logs",
+      "selectedForm": "exact",
+      "selectedBy": "fallback",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "ln(xy)",
+      "copy": "ln(x*y)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Expanded logs needs x > 0 and y > 0"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "log-expanded-proved",
+    "source": "ln(2*pi) as expanded logs",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "expanded-logs",
+      "selectedForm": "expanded-logs",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "expanded-logs",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "ln(π) + ln(2)",
+      "copy": "ln(pi) + ln(2)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "log-expanded-verb",
+    "source": "expand ln(2*pi)",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "expanded",
+      "selectedForm": "expanded",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "expanded",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "ln(π) + ln(2)",
+      "copy": "ln(pi) + ln(2)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "log-branch",
+    "source": "ln(exp(4i))",
+    "request": {},
+    "expected": {
+      "kind": "complex",
+      "requestedForm": null,
+      "selectedForm": "rectangular",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "rectangular",
+        "polar",
+        "exponential",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [],
+      "answer": "(4 − 2π)i",
+      "copy": "(4 - 2*pi)*i",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null
+      }
+    },
+    "cliExit": 0
+  }
+]

@@ -119,6 +119,7 @@ final class BarModel {
         var precisionSpeech: String?
         var modulus: String?
         var variables: [SessionScope.Definition]
+        var rewriteRequested: Bool
 
         struct FormSegment {
             let form: AnswerForm
@@ -175,7 +176,8 @@ final class BarModel {
                      footer: footer, showsResult: message != nil || plot != nil || exact?.draftTarget == true || missingTargetShowsBase || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
                      spokenConditions: spokenSlotCondition, precisionSpeech: answerQualifications,
-                     modulus: modulus, variables: variables)
+                     modulus: modulus, variables: variables,
+                     rewriteRequested: exact?.authoredForm?.isRewrite == true && exact?.isPolynomial == false)
     }
 
     enum Footer {
@@ -1433,7 +1435,8 @@ final class BarModel {
         default: break
         }
         let alternate = !newExpression && exact != nil && requestedForm != shownForm &&
-            (requestedForm == .factors || requestedForm.isPolynomial || requestedForm.id.isPhaseView) ? requestedForm : nil
+            (requestedForm == .factors || requestedForm.isPolynomial ||
+             requestedForm.id.isPhaseView || requestedForm.id.isNamedRewrite) ? requestedForm : nil
         pendingForm = alternate
         if continuing {
             statusInput = typed
@@ -1574,6 +1577,10 @@ final class BarModel {
                     pendingDefinitions = updated
                 }
             } else { source = evaluationSource }
+            if restoredFullLine, let pasted, let form = AnswerForm(idOrLegacyAlias: pasted.payload.form.rawValue),
+               form.isRewrite, !exact.isPolynomial {
+                exact.typed = form
+            }
             let authored = exact.authoredForm
             let defaultSelection = Resolver.defaultSelection(for: exact)
             let exactChoice = Resolver.exactChoice(for: exact)
@@ -1640,6 +1647,7 @@ final class BarModel {
                 FormRequest(.binaryWidth, parameter: .machineWord(word))
             } else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
+                (selected.isRewrite && !exact.isPolynomial) ||
                 selected == .augmentedRREF || selected == .coefficients || selected == .inequality ||
                 (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))

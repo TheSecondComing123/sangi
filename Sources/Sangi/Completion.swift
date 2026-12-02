@@ -68,7 +68,8 @@ enum Completion: Equatable {
             var prefix = input[connector.upperBound...].drop(while: \.isWhitespace)
             if let article = prefix.prefixMatch(of: Words.article) { prefix = prefix[article.range.upperBound...] }
             if prefix.contains("-"), Words.target(Reading.trimmed(prefix))?.machineWord == nil,
-               Words.machineCompletions(Words.spelling(prefix)).isEmpty { return nil }
+               Words.target(Reading.trimmed(prefix))?.id?.isNamedRewrite != true,
+               !Words.isPartialForm(prefix) { return nil }
             return .target(source: String(head[...end]), prefix: String(prefix))
         }
         if input.wholeMatch(of: /.*\s(?:to|in|as|into)/.ignoresCase()) != nil { return nil }

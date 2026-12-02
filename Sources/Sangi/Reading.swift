@@ -344,10 +344,17 @@ struct Reading: Equatable {
             let previous = tokens[i - 1]
             let next = i + 1 < tokens.count ? tokens[i + 1] : nil
             guard Words.connectors.contains(word) else { continue }
+            if word == "to", previous.0.lowercased() == "product", "sum".hasPrefix(next?.0.lowercased() ?? ""),
+               ["", "a", "an", "the"].contains(Words.spelling(trimmed(body[start..<previous.range.lowerBound]))) { continue }
             if !Words.arrows.contains(word) {
                 guard input[input.index(before: match.range.lowerBound)].isWhitespace,
                       next == nil || input[match.range.upperBound].isWhitespace else { continue }
                 if word == "in" {
+                    if let next, input[next.range.lowerBound...].prefixMatch(of: /(?:(?:a|an|the)\s+)?product\s+to\s+sum\b/.ignoresCase()) != nil {
+                        cuts.append(match.range)
+                        start = next.range.lowerBound
+                        continue
+                    }
                     if next == nil, !cuts.isEmpty, ["ft", "yd", "mi"].contains(previous.0) { continue }
                     if next == nil, (previous.0.first?.isNumber == true || [")", "]"].contains(previous.0)) {
                         let head = trimmed(body[..<match.range.lowerBound]).suffix(64)
@@ -1206,6 +1213,10 @@ struct Reading: Equatable {
             }
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
             else if name == "expand" { expand = true; viewVerb = .expanded }
+            else if let id = Words.formID(name), id.isNamedRewrite {
+                form = form ?? AnswerForm(idOrLegacyAlias: id.rawValue)
+                viewVerb = id
+            }
             else if name == "complete the square" {
                 if let on = s.prefixMatch(of: /on\s+/.ignoresCase()) {
                     s = String(s[on.range.upperBound...])

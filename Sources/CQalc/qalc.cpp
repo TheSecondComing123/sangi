@@ -90,7 +90,8 @@ static Calculator *shared() {
             if (MathFunction *f = c->getActiveFunction(name)) { f->addName(alias); c->nameChanged(f); }
         }
         for (auto [name, formula] : {std::pair{"catalan", R"(binomial(2*\x,\x)/(\x+1))"}, {"sangiFourthRoot", R"(root(\x,4))"},
-                                     {"simplify", R"(\x)"}, {"rationalize", R"(\x)"}, {"rationalise", R"(\x)"}}) {
+                                     {"simplify", R"(\x)"}, {"rationalize", R"(\x)"}, {"rationalise", R"(\x)"},
+                                     {"condense", R"(\x)"}, {"expand", R"(\x)"}}) {
             c->addFunction(new UserFunction("", name, formula, false));
         }
         c->addVariable(new KnownVariable("", "SangiSpeedOfLight", c->parse("299792458 m/s")));
@@ -231,6 +232,9 @@ struct EvaluationEvidence {
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
     QalcFormID complexView = QALC_FORM_EXACT;
+    QalcFormID rewriteView = QALC_FORM_EXACT;
+    unsigned rewriteOffers = 0;
+    std::string condensedRequirement, expandedLogsRequirement;
     bool rectangular = false, phaseEligible = false;
     QalcFormParameter precision{};
     int significantFigures = 0;
@@ -6655,6 +6659,540 @@ static std::string domainExpression(const MathStructure &m) {
     return display.print(print);
 }
 
+namespace guarded_rewrite {
+constexpr unsigned nodeLimit = 512, termLimit = 256, depthLimit = 48;
+constexpr int maxPower = 8;
+enum Offer : unsigned { trig = 1, topTrig = 2, power = 4, logs = 8, condensed = 16, topLog = 32 };
+
+static bool fits(Calculator *c, const MathStructure &m, unsigned &nodes, unsigned &terms, unsigned depth = 0) {
+    if (c->aborted() || !nodes || depth > depthLimit) return false;
+    --nodes;
+    if (!m.size()) {
+        if (!terms) return false;
+        --terms;
+    }
+    if (m.isNumber() && m.number().isRational()) {
+        const auto &q = m.number().internalRational();
+        if (mpz_sizeinbase(mpq_numref(q), 2) > 4096 || mpz_sizeinbase(mpq_denref(q), 2) > 4096) return false;
+    }
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!fits(c, m[i], nodes, terms, depth + 1)) return false;
+    return true;
+}
+
+static bool fits(Calculator *c, const MathStructure &m) {
+    unsigned nodes = nodeLimit, terms = termLimit;
+    return fits(c, m, nodes, terms);
+}
+
+static bool arithmetic(const MathStructure &m) {
+    return m.isAddition() || m.isMultiplication() || m.isPower() ||
+        m.isNegate() || m.isDivision() || m.isInverse();
+}
+
+static MathStructure pair(StructureType type, const MathStructure &a, const MathStructure &b) {
+    auto result = a;
+    result.transform(type, b);
+    return result;
+}
+
+static MathStructure product(const MathStructure &a, const MathStructure &b) {
+    if (a.isOne()) return b;
+    if (b.isOne()) return a;
+    auto result = a;
+    if (b.isMultiplication()) {
+        for (size_t i = 0; i < b.size(); ++i) result.multiply(b[i], true);
+    } else {
+        result.multiply(b, true);
+    }
+    return result;
+}
+
+static MathStructure signedPart(const MathStructure &m, bool negative) {
+    return negative ? product(MathStructure(-1), m) : m;
+}
+
+static int smallInteger(const MathStructure &m) {
+    if (m.isNegate()) return -smallInteger(m[0]);
+    if (m.isMultiplication() && m.size() == 2 && m[0].isMinusOne()) return -smallInteger(m[1]);
+    return m.isInteger() && !m.isApproximate() && !m.number().isLessThan(-maxPower) &&
+        !m.number().isGreaterThan(maxPower) ? m.number().intValue() : 0;
+}
+
+static int binomial(int n, int k) {
+    int value = 1;
+    for (int i = 1; i <= k; ++i) value = value * (n - i + 1) / i;
+    return value;
+}
+
+static int functionID(const MathStructure &m) {
+    if (const auto *call = symbolicCall(m)) return call->nativeID;
+    return m.isFunction() ? m.function()->id() : 0;
+}
+
+struct Trig {
+    int id;
+    AngleNotation unit;
+    MathStructure argument;
+
+    MathStructure call(int function, const MathStructure &angle) const {
+        return MathStructure(symbolicTrig(function, unit), &angle, nullptr);
+    }
+};
+
+static std::optional<Trig> readTrig(Calculator *c, const MathStructure &m, bool degrees) {
+    const int id = functionID(m);
+    if ((id != FUNCTION_ID_SIN && id != FUNCTION_ID_COS) || m.size() != 1) return {};
+    auto argument = m[0];
+    const auto *saved = symbolicCall(m);
+    const auto unit = saved ? saved->angle : takeAngle(c, argument, degrees);
+    unsigned remaining = 128;
+    if (unit == AngleNotation::quantity || !rewriteAngle(argument, 0, remaining)) return {};
+    return Trig{id, unit, argument};
+}
+
+static MathStructure powerOf(const MathStructure &m, int n) {
+    if (n == 0) return MathStructure(1);
+    if (n == 1) return m;
+    return pair(STRUCT_POWER, m, MathStructure(n));
+}
+
+static bool takeMinus(MathStructure &m) {
+    if (m.isNegate()) {
+        m.setToChild(1);
+        return true;
+    }
+    if (!m.isMultiplication()) return false;
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (!m[i].isMinusOne()) continue;
+        m.delChild(i + 1);
+        if (m.size() == 1) m.setToChild(1);
+        return true;
+    }
+    return false;
+}
+
+// De Moivre for integer multiples, addition formulas for authored sums.
+static std::optional<MathStructure> expandTrig(const Trig &trig) {
+    const auto &angle = trig.argument;
+    if (angle.isAddition() && angle.size() >= 2) {
+        auto rest = angle;
+        rest.delChild(1);
+        if (rest.size() == 1) rest.setToChild(1);
+        auto first = angle[0];
+        bool subtract = takeMinus(rest);
+        if (!subtract && takeMinus(first)) {
+            std::swap(first, rest);
+            subtract = true;
+        }
+        const auto sa = trig.call(FUNCTION_ID_SIN, first), sb = trig.call(FUNCTION_ID_SIN, rest);
+        const auto ca = trig.call(FUNCTION_ID_COS, first), cb = trig.call(FUNCTION_ID_COS, rest);
+        if (trig.id == FUNCTION_ID_SIN)
+            return pair(STRUCT_ADDITION, product(sa, cb), signedPart(product(ca, sb), subtract));
+        return pair(STRUCT_ADDITION, product(ca, cb), signedPart(product(sa, sb), !subtract));
+    }
+    if (!angle.isMultiplication()) return {};
+    size_t index = 0;
+    int multiple = 0;
+    for (; index < angle.size(); ++index) {
+        multiple = smallInteger(angle[index]);
+        if (std::abs(multiple) >= 2) break;
+    }
+    if (index == angle.size()) return {};
+    auto base = angle;
+    base.delChild(index + 1);
+    if (base.size() == 1) base.setToChild(1);
+    const auto sin = trig.call(FUNCTION_ID_SIN, base), cos = trig.call(FUNCTION_ID_COS, base);
+    const int n = std::abs(multiple), parity = trig.id == FUNCTION_ID_SIN ? 1 : 0;
+    std::optional<MathStructure> sum;
+    for (int k = parity; k <= n; k += 2) {
+        int coefficient = binomial(n, k);
+        if ((k / 2 + (multiple < 0 ? parity : 0)) % 2) coefficient = -coefficient;
+        auto term = n == 2 && parity ? product(sin, cos) : product(powerOf(cos, n - k), powerOf(sin, k));
+        term = product(MathStructure(coefficient), term);
+        if (sum) sum->add(term, true);
+        else sum = std::move(term);
+    }
+    return sum;
+}
+
+// Keep a short list of exact coefficients so like harmonics cancel without
+// asking the calculator to simplify the resulting trig expression again.
+class Harmonics {
+    std::vector<std::pair<MathStructure, Number>> terms;
+    bool exhausted = false;
+
+public:
+    void add(const MathStructure &term, Number coefficient) {
+        if (exhausted) return;
+        for (auto &[existing, scale] : terms) {
+            if (!existing.equals(term)) continue;
+            scale += coefficient;
+            return;
+        }
+        if (terms.size() == termLimit) exhausted = true;
+        else terms.emplace_back(term, std::move(coefficient));
+    }
+
+    std::optional<MathStructure> expression() const {
+        if (exhausted) return {};
+        std::optional<MathStructure> sum;
+        for (const auto &[term, coefficient] : terms) {
+            if (coefficient.isZero()) continue;
+            auto scaled = product(MathStructure(coefficient), term);
+            if (sum) sum->add(scaled, true);
+            else sum = std::move(scaled);
+        }
+        return sum.value_or(MathStructure(0));
+    }
+};
+
+static bool reducePower(Calculator *c, const MathStructure &m, bool degrees, Number scale, Harmonics &out) {
+    if (m.isPower()) {
+        const int n = smallInteger(m[1]);
+        const auto trig = readTrig(c, m[0], degrees);
+        if (n < 2 || !trig) return false;
+        const bool sine = trig->id == FUNCTION_ID_SIN;
+        const int function = sine && n % 2 ? FUNCTION_ID_SIN : FUNCTION_ID_COS;
+        for (int k = n / 2; k >= 0; --k) {
+            const int frequency = n - 2 * k;
+            long weight = (frequency ? 2 : 1) * binomial(n, k);
+            if (sine && ((n / 2 + k) % 2)) weight = -weight;
+            auto coefficient = scale;
+            coefficient *= Number(weight, 1L << n);
+            auto term = frequency ? trig->call(function, product(MathStructure(frequency), trig->argument)) : MathStructure(1);
+            out.add(term, coefficient);
+        }
+        return true;
+    }
+    if (!m.isMultiplication() || m.size() != 2) return false;
+    auto a = readTrig(c, m[0], degrees), b = readTrig(c, m[1], degrees);
+    if (!a || !b || a->unit != b->unit) return false;
+    const bool mixed = a->id != b->id;
+    if (mixed && a->id == FUNCTION_ID_COS) std::swap(a, b);
+    const bool same = a->argument.equals(b->argument);
+    auto sum = same ? product(MathStructure(2), a->argument) : pair(STRUCT_ADDITION, a->argument, b->argument);
+    const int function = mixed ? FUNCTION_ID_SIN : FUNCTION_ID_COS;
+    scale /= Number(2);
+    auto sumScale = scale;
+    if (!mixed && a->id == FUNCTION_ID_SIN) sumScale.negate();
+    if (!same || !mixed) {
+        auto difference = same ? MathStructure(1) :
+            a->call(function, pair(STRUCT_ADDITION, a->argument, signedPart(b->argument, true)));
+        out.add(difference, scale);
+    }
+    out.add(a->call(function, sum), sumScale);
+    return true;
+}
+
+static bool reduceTerms(Calculator *c, const MathStructure &m, bool degrees, Number scale, Harmonics &out) {
+    if (c->aborted()) return false;
+    if (m.isNegate()) {
+        scale.negate();
+        return reduceTerms(c, m[0], degrees, scale, out);
+    }
+    if (m.isAddition()) {
+        bool changed = false;
+        for (size_t i = 0; i < m.size(); ++i) changed |= reduceTerms(c, m[i], degrees, scale, out);
+        return changed;
+    }
+    if (m.isMultiplication() && m.size() > 1 && m[0].isNumber() && m[0].number().isRational()) {
+        auto part = m;
+        part.delChild(1);
+        if (part.size() == 1) part.setToChild(1);
+        auto coefficient = scale;
+        coefficient *= m[0].number();
+        if (reducePower(c, part, degrees, coefficient, out)) return true;
+    }
+    if (reducePower(c, m, degrees, scale, out)) return true;
+    out.add(m, scale);
+    return false;
+}
+
+struct Log {
+    int id;
+    MathStructure argument;
+    std::optional<MathStructure> base;
+
+    MathStructure call(Calculator *c, const MathStructure &value) const {
+        auto result = MathStructure(c->getFunctionById(id), &value, nullptr);
+        if (base) result.addChild(*base);
+        return result;
+    }
+};
+
+static std::optional<Log> readLog(const MathStructure &m) {
+    const int id = functionID(m);
+    if (id == FUNCTION_ID_LOG && m.size() == 1) return Log{id, m[0], {}};
+    if (id == FUNCTION_ID_LOGN && m.size() == 2) return Log{id, m[0], m[1]};
+    if (m.isFunction() && m.size() == 1) {
+        const auto *saved = symbolicCall(m);
+        const auto &name = m.function()->referenceName();
+        const int base = saved ? saved->logBase : name == "log10" ? 10 : name == "log2" ? 2 : 0;
+        if (base) return Log{FUNCTION_ID_LOGN, m[0], MathStructure(base)};
+    }
+    return {};
+}
+
+static bool positive(const MathStructure &m) {
+    if (m.isNumber()) return !m.isApproximate() && !m.isInfinity() && m.number().isPositive();
+    if (m.isVariable() && m.variable()->isKnown()) {
+        const auto &name = m.variable()->referenceName();
+        return name == "pi" || name == "e";
+    }
+    if (m.isPower()) return positive(m[0]) && smallInteger(m[1]) != 0;
+    if ((!m.isMultiplication() && !m.isAddition() && !m.isDivision() && !m.isInverse()) || !m.size())
+        return false;
+    for (size_t i = 0; i < m.size(); ++i) if (!positive(m[i])) return false;
+    return true;
+}
+
+class LogGuards {
+    std::vector<std::string> requirements;
+    bool omitted = false;
+
+    bool require(const MathStructure &expression, const char *test, bool proved) {
+        if (proved) return true;
+        if (!omitted) {
+            auto text = domainExpression(expression) + test;
+            if (std::find(requirements.begin(), requirements.end(), text) == requirements.end()) {
+                if (text.size() > 32 || requirements.size() == 4) omitted = true;
+                else requirements.push_back(std::move(text));
+            }
+        }
+        return false;
+    }
+
+public:
+    bool argument(const MathStructure &m) { return require(m, " > 0", positive(m)); }
+
+    bool base(const Log &log) {
+        if (!log.base) return true;
+        const auto &m = *log.base;
+        const bool aboveZero = argument(m);
+        // Approximations and unresolved bases cannot prove b != 1.
+        const bool notOne = m.isNumber() && !m.isApproximate() && !m.isOne() ||
+            m.isVariable() && positive(m);
+        return require(m, " ≠ 1", notOne) && aboveZero;
+    }
+
+    std::string text() const {
+        if (omitted) return "positive arguments and a valid base";
+        std::string text;
+        auto ordered = requirements;
+        std::sort(ordered.begin(), ordered.end());
+        for (const auto &requirement : ordered) {
+            if (!text.empty()) text += " and ";
+            text += requirement;
+        }
+        return text;
+    }
+};
+
+// Only bypass normal evaluation when the entire retained expression has a
+// bounded, exact interpretation. In particular, a valid log term must not
+// hide an invalid sibling.
+static bool retainableSource(Calculator *c, const MathStructure &m, bool degrees) {
+    if (const auto log = readLog(m)) {
+        LogGuards guards;
+        return positive(log->argument) && guards.base(*log);
+    }
+    if (const auto trig = readTrig(c, m, degrees))
+        return retainableSource(c, trig->argument, degrees);
+    if (m.isNumber()) return !m.isApproximate() && !m.isInfinity();
+    if (m.isSymbolic() || m.isVariable() && (!m.variable()->isKnown() || positive(m))) return true;
+    if (m.isInverse() || m.isDivision()) {
+        if (!positive(m[m.size() - 1])) return false;
+    } else if (m.isPower()) {
+        if (smallInteger(m[1]) <= 0 && !positive(m[0])) return false;
+        if (!smallInteger(m[1])) return false;
+    } else if (!m.isAddition() && !m.isMultiplication() && !m.isNegate()) {
+        return false;
+    }
+    for (size_t i = 0; i < m.size(); ++i) {
+        if (!retainableSource(c, m[i], degrees)) return false;
+    }
+    return true;
+}
+
+static void preserveCalls(Calculator *c, MathStructure &m, bool degrees) {
+    if (c->aborted()) return;
+    if (const auto trig = readTrig(c, m, degrees)) {
+        m = trig->call(trig->id, trig->argument);
+    } else if (const auto log = readLog(m); log && log->base && m.size() == 1) {
+        // Snapshot logarithm aliases as an explicit base.
+        m = log->call(c, log->argument);
+    } else if (arithmetic(m)) {
+        for (size_t i = 0; i < m.size(); ++i) {
+            preserveCalls(c, m[i], degrees);
+            m.childUpdated(i + 1);
+        }
+    }
+}
+
+static void logFactors(const MathStructure &m, int sign, std::vector<std::pair<MathStructure, int>> &factors) {
+    if (m.isMultiplication()) {
+        for (size_t i = 0; i < m.size(); ++i) logFactors(m[i], sign, factors);
+    } else if (m.isDivision()) {
+        logFactors(m[0], sign, factors);
+        logFactors(m[1], -sign, factors);
+    } else if (m.isInverse()) {
+        logFactors(m[0], -sign, factors);
+    } else if (m.isPower() && smallInteger(m[1])) {
+        factors.emplace_back(m[0], sign * smallInteger(m[1]));
+    } else {
+        factors.emplace_back(m, sign);
+    }
+}
+
+static std::optional<MathStructure> expandLog(Calculator *c, const Log &log, LogGuards &guards) {
+    std::vector<std::pair<MathStructure, int>> factors;
+    logFactors(log.argument, 1, factors);
+    if (factors.size() == 1 && factors[0].second == 1) return {};
+    bool proved = guards.base(log);
+    for (const auto &[factor, _] : factors) proved &= guards.argument(factor);
+    if (!proved) return {};
+    Harmonics expanded;
+    for (const auto &[factor, exponent] : factors) expanded.add(log.call(c, factor), Number(exponent));
+    return expanded.expression();
+}
+
+static std::optional<Log> logTerm(MathStructure term, int &coefficient) {
+    if (term.isNegate()) {
+        coefficient = -1;
+        return readLog(term[0]);
+    }
+    if (term.isMultiplication() && term.size() == 2) {
+        for (size_t i = 0; i < 2; ++i) {
+            if (const int scale = smallInteger(term[i])) {
+                coefficient = scale;
+                return readLog(term[1 - i]);
+            }
+        }
+    }
+    coefficient = 1;
+    return readLog(term);
+}
+
+static std::optional<MathStructure> condenseLogs(Calculator *c, const MathStructure &m, LogGuards &guards) {
+    if (!m.isAddition() || m.size() < 2 || m.size() > 16) return {};
+    std::vector<std::pair<Log, int>> terms;
+    for (size_t i = 0; i < m.size(); ++i) {
+        int coefficient;
+        auto log = logTerm(m[i], coefficient);
+        if (!log) return {};
+        if (!terms.empty()) {
+            const auto &first = terms.front().first;
+            if (log->id != first.id || log->base.has_value() != first.base.has_value() ||
+                (log->base && !log->base->equals(*first.base))) return {};
+        }
+        terms.emplace_back(std::move(*log), coefficient);
+    }
+    bool proved = guards.base(terms.front().first);
+    for (const auto &[log, _] : terms) proved &= guards.argument(log.argument);
+    if (!proved) return {};
+    Number scalar(1);
+    MathStructure argument(1);
+    for (const auto &[log, coefficient] : terms) {
+        const auto &factor = log.argument;
+        if (factor.isNumber() && factor.number().isRational()) {
+            auto value = factor.number();
+            const auto &q = value.internalRational();
+            // Keep the intermediate rational product bounded as well as the AST.
+            const auto bits = std::max(mpz_sizeinbase(mpq_numref(q), 2), mpz_sizeinbase(mpq_denref(q), 2));
+            if (bits > 32) return {};
+            if (!value.raise(Number(coefficient))) return {};
+            scalar *= value;
+        } else {
+            argument = product(argument, powerOf(factor, coefficient));
+        }
+    }
+    return terms.front().first.call(c, product(MathStructure(scalar), argument));
+}
+
+static bool transform(Calculator *c, MathStructure &m, QalcFormID form, bool degrees, LogGuards &guards,
+                      unsigned &remaining, unsigned &nodes, unsigned &terms, bool &exhausted) {
+    if (c->aborted() || !remaining || exhausted) return false;
+    --remaining;
+    std::optional<MathStructure> replacement;
+    if (form == QALC_FORM_EXPANDED_TRIG) {
+        if (const auto trig = readTrig(c, m, degrees)) replacement = expandTrig(*trig);
+    } else if (form == QALC_FORM_POWER_REDUCED) {
+        Harmonics terms;
+        if (reduceTerms(c, m, degrees, Number(1), terms)) replacement = terms.expression();
+    } else if (form == QALC_FORM_EXPANDED_LOGS) {
+        if (const auto log = readLog(m)) replacement = expandLog(c, *log, guards);
+    } else if (form == QALC_FORM_CONDENSED) {
+        replacement = condenseLogs(c, m, guards);
+    }
+    if (replacement) {
+        if (!fits(c, *replacement, nodes, terms)) {
+            exhausted = true;
+            return false;
+        }
+        m = std::move(*replacement);
+        return true;
+    }
+    if (!arithmetic(m) || form == QALC_FORM_POWER_REDUCED) return false;
+    bool changed = false;
+    for (size_t i = 0; i < m.size() && remaining; ++i) {
+        if (transform(c, m[i], form, degrees, guards, remaining, nodes, terms, exhausted)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+static std::optional<MathStructure> view(Calculator *c, const MathStructure &source, QalcFormID form,
+                                        bool degrees, std::string *requirement = nullptr) {
+    if (form == QALC_FORM_EXPANDED) {
+        if (readLog(source)) form = QALC_FORM_EXPANDED_LOGS;
+        else if (readTrig(c, source, degrees)) form = QALC_FORM_EXPANDED_TRIG;
+        else return {};
+    }
+    LogGuards guards;
+    auto display = source;
+    unsigned remaining = nodeLimit, nodes = nodeLimit, terms = termLimit;
+    bool exhausted = false;
+    const bool changed = transform(c, display, form, degrees, guards, remaining, nodes, terms, exhausted);
+    const auto required = guards.text();
+    if (requirement) *requirement = required;
+    if (!changed || exhausted || !required.empty() || !fits(c, display) || display.equals(source)) return {};
+    return display;
+}
+
+static void inspect(Calculator *c, const MathStructure &source, bool degrees, EvaluationEvidence &evidence) {
+    if (source.isApproximate() || (!arithmetic(source) && !source.isFunction()) || !fits(c, source)) return;
+    const auto roots = [&](auto &&roots, const MathStructure &part) -> unsigned {
+        if (c->aborted()) return 0;
+        if (part.isFunction()) {
+            const int id = functionID(part);
+            if (id == FUNCTION_ID_SIN || id == FUNCTION_ID_COS) return trig | power;
+            return readLog(part) ? logs | condensed : 0;
+        }
+        unsigned found = 0;
+        if (arithmetic(part))
+            for (size_t i = 0; i < part.size(); ++i) found |= roots(roots, part[i]);
+        return found;
+    };
+    const auto candidates = roots(roots, source);
+    if (!candidates) return;
+    if (readTrig(c, source, degrees)) evidence.rewriteOffers |= topTrig;
+    if (readLog(source)) evidence.rewriteOffers |= topLog;
+    for (auto [form, offer] : {std::pair{QALC_FORM_EXPANDED_TRIG, trig}, {QALC_FORM_POWER_REDUCED, power},
+                               {QALC_FORM_EXPANDED_LOGS, logs}, {QALC_FORM_CONDENSED, condensed}}) {
+        if (!(candidates & offer)) continue;
+        auto *requirement = form == QALC_FORM_CONDENSED ? &evidence.condensedRequirement
+            : form == QALC_FORM_EXPANDED_LOGS ? &evidence.expandedLogsRequirement : nullptr;
+        std::string localRequirement;
+        if (view(c, source, form, degrees, requirement && requirement->empty() ? &localRequirement : nullptr))
+            evidence.rewriteOffers |= offer;
+        if (!localRequirement.empty()) *requirement = std::move(localRequirement);
+    }
+}
+} // namespace guarded_rewrite
+
 static bool domainPureFunction(int id) {
     return isForwardTrig(id) || id == FUNCTION_ID_SQRT || id == FUNCTION_ID_ROOT ||
         id == FUNCTION_ID_LOG || id == FUNCTION_ID_LOGN || id == FUNCTION_ID_EXP ||
@@ -8887,6 +9425,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
         c->parse(&parsed, from, syntax);
     }
+    if (expand && evidence && units.empty() &&
+        (guarded_rewrite::readLog(parsed) || guarded_rewrite::functionID(parsed) == FUNCTION_ID_SIN ||
+         guarded_rewrite::functionID(parsed) == FUNCTION_ID_COS)) expand = false;
     auto *matrixPowerMod = c->getActiveFunction("sangiMatrixPowerMod");
     const auto prepareMatrixPowers = [&](MathStructure &expression) {
         return expression.containsFunction(c->getFunctionById(FUNCTION_ID_MOD)) &&
@@ -9653,6 +10194,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     MathStructure result, prepared(parsed);
     RewriteProgress rewriteProgress;
     bool preserveSymbolic = false;
+    bool retainRewriteSource = false;
     bool boolean = false, changed = resolvedInterpolation || preparedMatrixPowers, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
@@ -9744,6 +10286,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         || (compare && hasUnit(parsed) && incompatibleUnitSum(parsed, eo));
     const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
     const bool trig = parsed.containsUnknowns() && containsForwardTrig(parsed);
+    if (evidence && evidence->rewriteView != QALC_FORM_EXACT && !undefined && !compare && units.empty() && !preview &&
+        guarded_rewrite::fits(c, parsed)) {
+        const auto form = evidence->rewriteView;
+        const bool topLog = guarded_rewrite::readLog(parsed).has_value();
+        if (form == QALC_FORM_EXPANDED && topLog) evidence->rewriteOffers |= guarded_rewrite::topLog;
+        auto *requirement = form == QALC_FORM_CONDENSED ? &evidence->condensedRequirement
+            : form == QALC_FORM_EXPANDED_LOGS || (form == QALC_FORM_EXPANDED && topLog)
+                ? &evidence->expandedLogsRequirement : nullptr;
+        if (requirement || (!parsed.containsUnknowns() && (form == QALC_FORM_EXPANDED ||
+                            form == QALC_FORM_EXPANDED_TRIG || form == QALC_FORM_POWER_REDUCED))) {
+            const auto rewrite = guarded_rewrite::view(c, parsed, form, degrees, requirement);
+            retainRewriteSource = rewrite.has_value() && !approximate_binding && !request.approximateInput &&
+                guarded_rewrite::retainableSource(c, parsed, degrees);
+        }
+    }
+    if (expand && evidence && trig) expand = false;
     const bool angleDerivative = trig && isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && parsed.size() >= 2
         && (degrees || hasAngleUnit(c, parsed[0]));
     auto angleSyntax = eo.parse_options;
@@ -9788,6 +10346,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         changed = true;
         eo.approximation = APPROXIMATION_EXACT;
         eo.parse_options.angle_unit = ANGLE_UNIT_NONE;
+    } else if (retainRewriteSource) {
+        guarded_rewrite::preserveCalls(c, prepared, degrees);
+        preserveSymbolic = true;
     } else if (!undefined && !factor && !expand && parsed.containsUnknowns()) {
         if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT)) {
             prepared = c->parse(from, angleSyntax);
@@ -10472,6 +11033,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     std::string sanity_warning;
     if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
+    if (evidence && !preview && units.empty() && !boolean && !compare && solve_variable.empty()) {
+        const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+        if (formatOnly && evidence->rewriteView != QALC_FORM_EXACT) {
+            std::string requirement;
+            const auto rewrite = !exact.isApproximate() && guarded_rewrite::fits(c, exact)
+                ? guarded_rewrite::view(c, exact, evidence->rewriteView, degrees, &requirement) : std::nullopt;
+            if (!rewrite) {
+                if (c->aborted()) return nullptr;
+                const auto *label = evidence->rewriteView == QALC_FORM_CONDENSED ? "Condensed" : "Expanded logs";
+                return fail(requirement.empty() ? "No supported rewrite found" :
+                            std::string(label) + " needs " + requirement, QALC_STATUS_UNSUPPORTED);
+            }
+            result = *rewrite;
+        }
+        guarded_rewrite::inspect(c, exact, degrees, *evidence);
+    }
     if (exact.isApproximate()) {
         spectrumEstimate |= usedSpectrumEstimate;
         for (const auto &[_, bound] : request.bindings) spectrumEstimate |= bound->spectrumEstimate;
@@ -10728,7 +11305,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (roundDecimal && !canonical && form == 0) po.number_fraction_format = FRACTION_DECIMAL_EXACT;
     if (parsed.isFunction() && parsed.function()->referenceName() == "eig") po.restrict_to_parent_precision = false;
     bool negative_scientific = false;
-    const bool exactSymbolicCalls = result.containsUnknowns() && containsPreservedCall(result);
+    const bool exactSymbolicCalls = (result.containsUnknowns() || form == 0) && containsPreservedCall(result);
     bool automaticRounded = false;
     std::string automaticNumber, numberTree;
     const QalcFormID numberForm = evidence ? evidence->numberForm : QALC_FORM_EXACT;
@@ -10957,6 +11534,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         (result.isVector() || (result.isNumber() && result.number().isComplex()));
     std::string answer = !complexText.empty() ? complexText : !automaticNumber.empty() ? automaticNumber : decimalComponents ? decimalVector(result, po, componentTree)
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
+    if (formatOnly && (evidence->rewriteView == QALC_FORM_EXPANDED_TRIG ||
+        (evidence->rewriteView == QALC_FORM_EXPANDED && (evidence->rewriteOffers & guarded_rewrite::topTrig)))) {
+        const std::string dot = " ⋅ ";
+        for (size_t at = 0; (at = answer.find(dot, at)) != std::string::npos; ++at)
+            answer.replace(at, dot.size(), " ");
+    }
     if (result.isMatrix() && result.rows() == 1 && !decimalComponents) answer = display[0].print(text_options);
     if (result.isVector() && result.size() == 1 && !result.isMatrix() && !decimalComponents &&
         (answer.empty() || answer.front() != '[')) answer = "[" + answer + "]";
@@ -10992,7 +11575,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         answer.replace(answer.size() - 2, 2, "turn");
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
-    if (canonical && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
+    if (canonical && !retainRewriteSource && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
         c->beginTemporaryStopMessages();
         PrintOptions decimal = po;
         decimal.is_approximate = nullptr;
@@ -11301,7 +11884,14 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_PERCENT:
         case QALC_FORM_ENGINEERING: evidence.numberForm = options.form_id; break;
         case QALC_FORM_COMBINED: evidence.preferred = PolynomialForm::combined; break;
-        case QALC_FORM_EXPANDED: evidence.preferred = PolynomialForm::expanded; break;
+        case QALC_FORM_EXPANDED:
+            evidence.preferred = PolynomialForm::expanded;
+            evidence.rewriteView = options.form_id;
+            break;
+        case QALC_FORM_EXPANDED_TRIG:
+        case QALC_FORM_POWER_REDUCED:
+        case QALC_FORM_EXPANDED_LOGS:
+        case QALC_FORM_CONDENSED: evidence.rewriteView = options.form_id; break;
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
         case QALC_FORM_LONG_DIVISION: evidence.preferred = PolynomialForm::division; break;
         case QALC_FORM_AUGMENTED_RREF: evidence.augmentedRREF = true; break;
@@ -11503,6 +12093,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     offer("sameVertex", views.sameVertex);
     offer("sameHorner", views.sameHorner);
     offer("sameCollected", views.sameCollected);
+    json += "\"rewrites\":" + std::to_string(evidence.rewriteOffers) + ',';
     if (std::strcmp(kind, "rational") == 0 && retained && retained->exact.isNumber()) {
         const auto &n = retained->exact.number().internalRational();
         if (mpz_popcount(mpq_denref(n)) == 1) {
@@ -11530,6 +12121,14 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     else json += "null";
     json += ",\"equivalentAlgebra\":" + std::to_string((flags >> 18) & 31);
     json += ",\"deferredAlgebra\":" + std::to_string((flags >> 23) & 31);
+    if (!evidence.condensedRequirement.empty()) {
+        json += ",\"condensedRequirement\":";
+        quote(json, evidence.condensedRequirement);
+    }
+    if (!evidence.expandedLogsRequirement.empty()) {
+        json += ",\"expandedLogsRequirement\":";
+        quote(json, evidence.expandedLogsRequirement);
+    }
     json += "},\"note\":";
     if (note) quote(json, note);
     else json += "null";
@@ -11552,7 +12151,7 @@ void qalc_evaluate(QalcRequest *request, const char *expression, const QalcEvalO
 }
 
 void qalc_format(QalcRequest *request, const QalcValue *value, const QalcFormatOptions *options, QalcEvalResult *result) {
-    const bool algebraForm = options->form_id == QALC_FORM_COMBINED || options->form_id == QALC_FORM_EXPANDED ||
+    const bool algebraForm = options->form_id == QALC_FORM_COMBINED ||
         options->form_id == QALC_FORM_PARTIAL_FRACTIONS || options->form_id == QALC_FORM_LONG_DIVISION ||
         options->form_id == QALC_FORM_VERTEX || options->form_id == QALC_FORM_HORNER || options->form_id == QALC_FORM_COLLECTED;
     const bool invalidBase = options->form_id == QALC_FORM_BASE &&

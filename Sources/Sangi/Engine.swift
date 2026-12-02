@@ -129,8 +129,8 @@ struct Answer: Sendable {
         return endpoint ? Resolver.displayExponents(tail) : nil
     }
     var visibleConditions: [Condition] { conditions.filter(\.vanished) }
-    var conditionText: String? {
-        let visible = visibleConditions
+    var conditionText: String? { Self.conditionText(visibleConditions) }
+    static func conditionText(_ visible: [Condition]) -> String? {
         guard !visible.isEmpty else { return nil }
         let text = visible.map(\.text).joined(separator: ", ")
         return text.utf8.count <= 180 ? text : "Original denominators must be nonzero"
@@ -208,6 +208,18 @@ final class FlintHold: @unchecked Sendable {
 }
 
 struct NativeResultMetadata: Decodable, Sendable {
+    struct RewriteOffers: OptionSet, Decodable, Sendable {
+        let rawValue: Int
+        static let trig = Self(rawValue: 1)
+        static let topTrig = Self(rawValue: 2)
+        static let power = Self(rawValue: 4)
+        static let logs = Self(rawValue: 8)
+        static let condensed = Self(rawValue: 16)
+        static let topLog = Self(rawValue: 32)
+
+        var hasViews: Bool { !intersection([.trig, .power, .logs, .condensed]).isEmpty }
+    }
+
     let kind: ResultKind
     let retainedFidelity: Fidelity
     let displayFidelity: Fidelity
@@ -231,6 +243,8 @@ struct NativeResultMetadata: Decodable, Sendable {
         let roman, mixed, rectangular, phaseEligible: Bool
         let binaryFraction, octalFraction, hexFraction: Bool?
         let vertex, horner, collected, sameVertex, sameHorner, sameCollected: Bool?
+        let rewrites: RewriteOffers?
+        var condensedRequirement, expandedLogsRequirement: String?
 
         func offersRadixFraction(_ form: FormID) -> Bool {
             switch form {
@@ -241,7 +255,7 @@ struct NativeResultMetadata: Decodable, Sendable {
             }
         }
     }
-    let offers: Offers
+    var offers: Offers
     let decimalDigits: Int
     let measurementDecimal: Bool
     let statistics: Bool?
@@ -351,7 +365,8 @@ final class Engine: Sendable {
             return shown
         }
         if !canonical, !unitPreview, let value = answer.value,
-           let requested = form.id.isComplexView ? form : answer.authoredForm, requested.id.isComplexView {
+           let requested = form.id.isComplexView || form.id.isNamedRewrite ? form : answer.authoredForm,
+           requested.id.isComplexView || requested.isRewrite && !answer.isPolynomial {
             let shown = await format(FormRequest(requested.id), value: value, math: math)
             if !shown.text.isEmpty || shown.stopped { return shown }
             var fallback = answer
@@ -388,7 +403,7 @@ final class Engine: Sendable {
         }
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap {
-                $0.isNumberView || $0.id.isComplexView || $0 == .augmentedRREF && answer.isAffineSystem ||
+                $0.isNumberView || $0.id.isComplexView || $0.isRewrite && !answer.isPolynomial || $0 == .augmentedRREF && answer.isAffineSystem ||
                     $0 == .coefficients && answer.isCharacteristicPolynomial ||
                     $0 == .inequality && answer.isRealSet ? FormRequest($0.id) : nil
             }
@@ -657,10 +672,11 @@ final class Engine: Sendable {
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
                         let matrixView = legacyDefaults && (reading.form == .coefficients ||
                             reading.form == .latex && boundSource.range(of: "charpoly", options: .caseInsensitive) != nil)
+                        let typedRewrite = nativeForm.id.isNamedRewrite || reading.writtenForm?.isNamedRewrite == true || reading.writtenForm == .expanded
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || nativeForm.id.isPolynomialView ||
-                            reading.solving && formatting == nil || typedNumber || typedComplex || matrixView || unitPreview && formatting != nil {
+                            reading.solving && formatting == nil || typedNumber || typedComplex || typedRewrite || matrixView || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
-                            let preferred = requested?.isAlgebra == true ? requested : nil
+                            let preferred = requested.flatMap { $0.isAlgebra || $0.isNamedRewrite ? $0 : nil }
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
                                 reading.baseTitle.flatMap { Int($0.dropFirst(5)) } == nil
                             let baseForm = preferred ?? (nativeForm.id.isComplexView ? .exact : nativeForm.id)
@@ -825,6 +841,11 @@ final class Engine: Sendable {
                         metadata?.conditions = conditions
                         let alternatives = metadata?.solveAlternatives?.map { restoreSymbols($0) }
                         metadata?.solveAlternatives = alternatives
+                        if var offers = metadata?.offers {
+                            offers.condensedRequirement = offers.condensedRequirement.map { restoreSymbols($0) }
+                            offers.expandedLogsRequirement = offers.expandedLogsRequirement.map { restoreSymbols($0) }
+                            metadata?.offers = offers
+                        }
                     }
                     var node = tree.flatMap {
                         let json = String(cString: $0)
@@ -842,7 +863,11 @@ final class Engine: Sendable {
                     }
                     let undefinedComparison = intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED
                     let answerText = undefinedComparison ? "undefined" : text.map { restoreSymbols(String(cString: $0)) } ?? ""
-                    let typed = if reading.form?.id.isPolynomialView == true {
+                    let rewrites = metadata?.offers.rewrites
+                    let typed = if effectiveForm == .expanded,
+                                   rewrites?.intersection([.topLog, .topTrig]).isEmpty == false {
+                        AnswerForm.expanded
+                    } else if reading.form?.id.isPolynomialView == true {
                         reading.form
                     } else if flagsDecoded.polynomial, metadata?.characteristicPolynomial != true,
                               reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {

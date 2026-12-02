@@ -83,14 +83,19 @@ enum Words {
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
         .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
         .init(spelling: "condense", tier: .v12),
+        .init(spelling: "combine logs", tier: .v12),
+        .init(spelling: "expand logs", tier: .v12),
+        .init(spelling: "split logs", tier: .v12),
+        .init(spelling: "reduce powers", tier: .v12),
+        .init(spelling: "product to sum", tier: .v12),
     ]
 
     private static let verbsBySpelling = Dictionary(uniqueKeysWithValues: verbs.map { ($0.spelling, $0) })
 
     static func leadingVerb(in source: String) -> Substring? {
-        guard let word = source.prefixMatch(of: /(?:complete\s+the\s+square\b|partial\s+fractions\b|[A-Za-z]+)/.ignoresCase())?.0 else { return nil }
+        guard let word = source.prefixMatch(of: /(?:(?:complete\s+the\s+square|partial\s+fractions|(?:combine|expand|split)\s+logs|reduce\s+powers|product\s+to\s+sum)\b|[A-Za-z]+)/.ignoresCase())?.0 else { return nil }
         let key = spelling(word)
-        guard verbsBySpelling[key]?.tier == .v11 || key == "complete the square" else { return nil }
+        guard let verb = verbsBySpelling[key], verb.tier != .later else { return nil }
         return word
     }
 
@@ -151,6 +156,14 @@ enum Words {
               "factorized", "factorised"] + primeFactorAliases.sorted(),
               kinds: algebra.union([.integer])),
         .init(.expanded, "multiply out an expression", aliases: ["expand", "expansion", "standard form"], kinds: algebra),
+        .init(.expandedTrig, "expand sums or multiples of angles", label: "Trig expanded", canonical: "expanded trig",
+              aliases: ["trig expanded"], kinds: [.other, .exactReal], tier: .v12),
+        .init(.powerReduced, "write trig powers and products as sums", label: "Power-reduced",
+              aliases: ["power-reduced", "reduce powers", "power reduction", "product to sum"], kinds: [.other, .exactReal], tier: .v12),
+        .init(.expandedLogs, "split logs with positive arguments", label: "Expanded logs",
+              aliases: ["expand logs", "split logs"], kinds: [.other, .exactReal], tier: .v12),
+        .init(.condensed, "combine logs with the same valid base", canonical: "one log",
+              aliases: ["condensed", "condense", "combine logs"], kinds: [.other, .exactReal], tier: .v12),
         .init(.coefficients, "coefficients in descending powers", kinds: [.polynomial], tier: .v12),
         .init(.vertex, "complete the square", label: "Vertex form", canonical: "vertex form",
               aliases: ["vertex", "completed square"], kinds: [.polynomial], tier: .v12),

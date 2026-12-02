@@ -13,6 +13,10 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
     case intervals, inequality
     case binaryWidth = "binary-width"
+    case expandedTrig = "expanded-trig"
+    case powerReduced = "power-reduced"
+    case expandedLogs = "expanded-logs"
+    case condensed
 
     var label: String { Words.byID[self]!.label }
 
@@ -25,6 +29,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     var isAngleScale: Bool { self == .radians || self == .degrees || self == .turns }
 
     var isPolynomialView: Bool { self == .vertex || self == .horner || self == .collected }
+
+    var isNamedRewrite: Bool { self == .expandedTrig || self == .powerReduced || self == .expandedLogs || self == .condensed }
 
     var isAlgebra: Bool {
         switch self {
@@ -49,6 +55,10 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .engineering: QALC_FORM_ENGINEERING
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
+        case .expandedTrig: QALC_FORM_EXPANDED_TRIG
+        case .powerReduced: QALC_FORM_POWER_REDUCED
+        case .expandedLogs: QALC_FORM_EXPANDED_LOGS
+        case .condensed: QALC_FORM_CONDENSED
         case .coefficients: QALC_FORM_COEFFICIENTS
         case .vertex: QALC_FORM_VERTEX
         case .horner: QALC_FORM_HORNER
@@ -290,6 +300,9 @@ struct Resolution: Sendable {
             return [condition, word.signedness].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let note = view?.normalTailNote ?? view?.estimateNote { return note }
+        if selected?.isNamedRewrite == true || selected == .expanded && !sourceAnswer.isPolynomial {
+            return view.flatMap { Answer.conditionText($0.visibleConditions) }
+        }
         let note = sourceAnswer.isAffineSystem && selected != .solutions ? nil : sourceAnswer.note
         return view == nil || note?.hasPrefix("estimated error < ") == true ? nil : note
     }
@@ -323,6 +336,9 @@ struct Resolution: Sendable {
         }
         // Some explicitly requested views are absent from the default row.
         var additional: [FormID] = [.decimal, .scientific, .engineering, .percent, .latex, .code]
+        if sourceAnswer.native?.offers.rewrites?.hasViews == true {
+            additional += [.expandedTrig, .powerReduced, .expandedLogs, .condensed]
+        }
         if sourceAnswer.native?.statistics == true {
             if sourceAnswer.isInteger {
                 additional += [.hex, .binary, .octal, .roman, .factored]
@@ -619,7 +635,7 @@ struct Resolver: Sendable {
                                     original: source, language: language)
             } else if let value = resolution.value, ![.latex, .code].contains(form),
                       form != .base || request.parameter != nil || source.radixRequest?.parameter != nil,
-                      source.isPolynomial || !form.isAlgebra || form == .factored {
+                      source.isPolynomial || !form.isAlgebra || form == .factored || form == .expanded {
                 let concrete = form == .base && request.parameter == nil ? source.radixRequest ?? request : request
                 let formatted = if explicit {
                     await engine.format(concrete, value: value, math: form == .decimal && concrete.parameter == nil
@@ -844,6 +860,12 @@ struct Resolver: Sendable {
             "Partial fractions needs a single-variable rational expression"
         case .longDivision, .combined:
             "\(form.label) needs a rational expression"
+        case .expanded where source.native?.offers.rewrites?.contains(.topLog) == true, .expandedLogs:
+            source.native?.offers.expandedLogsRequirement.map { "Expanded logs needs \($0)" } ?? "No supported rewrite found"
+        case .condensed:
+            source.native?.offers.condensedRequirement.map { "Condensed needs \($0)" } ?? "No supported rewrite found"
+        case .expanded where source.native?.offers.rewrites?.contains(.topTrig) == true, .expandedTrig, .powerReduced:
+            "No supported rewrite found"
         case .expanded:
             "Expanded needs an algebraic expression"
         case .coefficients:
@@ -939,6 +961,20 @@ struct Resolver: Sendable {
         }
         let authored = exact.authoredForm
         let automatic = defaultSelection(for: exact).form
+        if let rewrites = exact.native?.offers.rewrites, rewrites.hasViews,
+           authored?.isRewrite == true || requested.map({ $0.isNamedRewrite || $0 == .expanded }) == true {
+            let trig: AnswerForm = rewrites.contains(.topTrig) && requested != .expandedTrig && authored != .expandedTrig
+                ? .expanded : .expandedTrig
+            let logs: AnswerForm = rewrites.contains(.topLog) && requested != .expandedLogs && authored != .expandedLogs
+                ? .expanded : .expandedLogs
+            var row: [AnswerForm] = [.exact]
+            if rewrites.contains(.trig) { row.append(trig) }
+            if rewrites.contains(.power) { row.append(.powerReduced) }
+            if rewrites.contains(.logs) { row.append(logs) }
+            if rewrites.contains(.condensed) { row.append(.condensed) }
+            row.append(.latex)
+            return FormOffers(row: row, order: row)
+        }
         if let native = exact.native, native.offers.rectangular || native.offers.phaseEligible {
             var row = AnswerForm.complex
             if !native.offers.rectangular {
@@ -1121,7 +1157,7 @@ struct Resolver: Sendable {
         if case .solutions = tree, form == .decimal {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
+        if (form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isNamedRewrite || form.isAngleScale || form.isPhaseView ||
             form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF ||
             form == .intervals || form == .inequality),
             !text.hasPrefix("\"") {

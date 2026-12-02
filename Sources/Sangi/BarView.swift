@@ -186,7 +186,7 @@ struct BarView: View {
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
     private func answerNeedsSeparateRow(_ shown: BarModel.Shown) -> Bool {
-        guard shown.form == .binaryWidth || scale > 1 && shown.forms.contains(.residues),
+        guard shown.form == .binaryWidth || scale > 1 && (shown.forms.contains(.residues) || shown.rewriteRequested),
               shown.input.utf16.count <= Reading.previewLimit else {
             return false
         }

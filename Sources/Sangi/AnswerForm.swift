@@ -10,6 +10,7 @@ enum AnswerForm: Int, CaseIterable {
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
+    case expandedTrig, powerReduced, expandedLogs, condensed
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -19,7 +20,8 @@ enum AnswerForm: Int, CaseIterable {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
-         .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth][rawValue]
+         .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
+         .expandedTrig, .powerReduced, .expandedLogs, .condensed][rawValue]
     }
 
     var title: String { id.label }
@@ -40,6 +42,7 @@ enum AnswerForm: Int, CaseIterable {
     var isIntegerView: Bool { (Self.boolean.rawValue...Self.list.rawValue).contains(rawValue) }
     var isLegacyPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isPolynomial: Bool { isLegacyPolynomial || id.isPolynomialView }
+    var isRewrite: Bool { id.isNamedRewrite || self == .expanded }
     var isRadix: Bool { self == .octal || self == .roman || self == .base }
 
     var phrase: String { "as " + Words.byID[id]!.canonical }
