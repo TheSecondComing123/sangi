@@ -29,7 +29,7 @@ struct MathView: View {
             }
             if let m = v.wholeMatch(of: MathNode.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
-        case .variable(let v): return glyph(Self.mathItalic(v), s)
+        case .variable(let v), .formalVariable(let v): return glyph(Self.mathItalic(v), s)
         case .unit(let v): return inputLayout || v == "°" || v == "%" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .formWord(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink).fixedSize().e2eGlyph(v))
         case .filler(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink3).fixedSize().e2eGlyph(v))
@@ -134,6 +134,15 @@ struct MathView: View {
             return AnyView(row(views))
         case .vector(let items):
             return matrix(MathNode.rows(of: items), s)
+        case .coefficients(let items):
+            let entries = items.enumerated().flatMap { index, item in
+                index == 0 ? [render(item, s)] : [comma(s), render(item, s)]
+            }
+            return axisAligned(row(entries)
+                .padding(.horizontal, s * 0.3)
+                .padding(.vertical, s * 0.1)
+                .overlay { Brackets(weight: max(Theme.mathRule, s * 0.045)) }
+                .fixedSize(), size: s)
         case .echelon(let matrix):
             return render(matrix, s)
         case .augmentedRREF(let names, let rows):

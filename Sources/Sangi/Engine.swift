@@ -73,6 +73,7 @@ struct Answer: Sendable {
 
     var partialSolve: Bool { native?.kind == .solutions && native?.coverage == .partial }
     var isAffineSystem: Bool { native?.affineSystem == true }
+    var isCharacteristicPolynomial: Bool { native?.characteristicPolynomial == true }
     var isBracketedSolve: Bool { native?.bracketedSolve == true }
     var bracketScope: BracketScope? {
         guard isBracketedSolve, let lower = native?.searchLower, let upper = native?.searchUpper else { return nil }
@@ -240,6 +241,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let note: String?
     let matrixForm: String?
     let affineSystem: Bool?
+    let characteristicPolynomial: Bool?
     let integerForm: FormID?
     let bezoutOperands: [String]?
 }
@@ -353,14 +355,16 @@ final class Engine: Sendable {
         if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
             return await format(FormRequest(.factored), value: value, math: math)
         }
-        if answer.isAffineSystem, answer.authoredForm == .latex, let latex = answer.tree?.latex {
+        if (answer.isAffineSystem || answer.isCharacteristicPolynomial),
+           answer.authoredForm == .latex, let latex = answer.tree?.latex {
             var shown = answer
             shown.text = latex
             return shown
         }
         let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap {
-                $0.isNumberView || $0.id.isComplexView || $0 == .augmentedRREF && answer.isAffineSystem ? FormRequest($0.id) : nil
+                $0.isNumberView || $0.id.isComplexView || $0 == .augmentedRREF && answer.isAffineSystem ||
+                    $0 == .coefficients && answer.isCharacteristicPolynomial ? FormRequest($0.id) : nil
             }
         guard !answer.isError, !answer.stopped, let value = answer.value,
               let request = explicit ?? Resolver.defaultSelection(for: answer).formatRequest else { return answer }
@@ -618,10 +622,12 @@ final class Engine: Sendable {
                             !reading.factor && !reading.expand && reading.rewrite == nil
                         let typedComplex = nativeForm.id.isComplexView || reading.writtenForm?.isComplexView == true ||
                             reading.contextualForm == "exponential" || reading.contextualForm == "standard form"
-                        let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman ||
+                        let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman || nativeForm == .coefficients ||
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
+                        let matrixView = legacyDefaults && (reading.form == .coefficients ||
+                            reading.form == .latex && boundSource.range(of: "charpoly", options: .caseInsensitive) != nil)
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy ||
-                            reading.solving && formatting == nil || typedNumber || typedComplex || unitPreview && formatting != nil {
+                            reading.solving && formatting == nil || typedNumber || typedComplex || matrixView || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested?.isAlgebra == true ? requested : nil
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
@@ -805,7 +811,8 @@ final class Engine: Sendable {
                     }
                     let undefinedComparison = intent == .compare && nativeStatus == QALC_STATUS_UNDEFINED
                     let answerText = undefinedComparison ? "undefined" : text.map { restoreSymbols(String(cString: $0)) } ?? ""
-                    let typed = if flagsDecoded.polynomial, reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
+                    let typed = if flagsDecoded.polynomial, metadata?.characteristicPolynomial != true,
+                                     reading.factor || reading.expand || reading.rewrite == .simplify || reading.form?.isPolynomial == true {
                         flagsDecoded.algebraForm
                     } else {
                         reading.form ?? (canonical && reading.factor && flagsDecoded.integer ? .factors : nil)
@@ -844,7 +851,7 @@ final class Engine: Sendable {
                                                           isSolve: reading.solving || kind == .solutions, note: resultNote,
                                                           resumable: flagsDecoded.resumable, hasDecimal: flagsDecoded.distinctDecimal,
                                                           isPolynomial: flagsDecoded.polynomial, polynomialForms: flagsDecoded.algebraForms,
-                                                          polynomialForm: flagsDecoded.algebraForm,
+                                                          polynomialForm: metadata?.characteristicPolynomial == true ? .expanded : flagsDecoded.algebraForm,
                                                           retainedFidelity: fidelity,
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
                                                           wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm,

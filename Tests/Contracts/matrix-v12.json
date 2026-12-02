@@ -1,0 +1,231 @@
+[
+  {
+    "id": "charpoly-2x2",
+    "source": "charpoly([1,2;3,4], λ)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "coefficients",
+        "latex"
+      ],
+      "answer": "λ² − 5λ − 2",
+      "copy": "'λ'^2 - 5*'λ' - 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "charpoly-2x2-coefficients",
+    "source": "charpoly([1,2;3,4], λ)",
+    "request": {
+      "form": "coefficients"
+    },
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "coefficients",
+      "selectedForm": "coefficients",
+      "rowForms": [
+        "expanded",
+        "coefficients",
+        "latex"
+      ],
+      "answer": "[1, −5, −2]",
+      "copy": "[1, -5, -2]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "charpoly-zero-term",
+    "source": "charpoly([0,-1;1,0])",
+    "request": {
+      "form": "coefficients"
+    },
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "coefficients",
+      "selectedForm": "coefficients",
+      "rowForms": [
+        "expanded",
+        "coefficients",
+        "latex"
+      ],
+      "answer": "[1, 0, 1]",
+      "copy": "[1, 0, 1]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "trace",
+    "source": "trace([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "hex",
+        "binary",
+        "factored"
+      ],
+      "answer": "5",
+      "copy": "5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "trace-nonsquare",
+    "source": "trace([1,2])",
+    "request": {},
+    "expected": {
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Expected a square matrix"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "tr-is-turn",
+    "source": "1 tr to deg",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "latex"
+      ],
+      "answer": "360°",
+      "copy": "360°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "adjoint",
+    "source": "conjtranspose([1+i,2;3,i])",
+    "request": {},
+    "expected": {
+      "kind": "matrix",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex"
+      ],
+      "answer": "[(1 − i)  3; 2  −i]",
+      "copy": "[[1 - i, 3], [2, -i]]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "charpoly-v12",
+    "source": "charpoly([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "coefficients",
+        "latex"
+      ],
+      "answer": "λ² − 5λ − 2",
+      "copy": "'λ'^2 - 5*'λ' - 2",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  }
+]

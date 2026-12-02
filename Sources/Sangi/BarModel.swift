@@ -1601,7 +1601,7 @@ final class BarModel {
                 else if selected.id.isNumericRadix { FormRequest(selected.id) }
                 else { nil as FormRequest? }
             let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
-                selected == .augmentedRREF ||
+                selected == .augmentedRREF || selected == .coefficients ||
                 (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
             let retainedRequest = displayRequest ?? automatic ?? radix ?? (usesRetainedView ? FormRequest(selected.id) : nil)

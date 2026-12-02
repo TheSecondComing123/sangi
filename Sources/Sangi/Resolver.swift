@@ -3,7 +3,7 @@ import CQalc
 enum FormID: String, Codable, CaseIterable, Sendable {
     case exact, fraction, mixed, decimal, percent, scientific, engineering
     case hex, binary, octal, base, roman
-    case factored, expanded, combined, rectangular, polar, exponential
+    case factored, expanded, coefficients, combined, rectangular, polar, exponential
     case partialFractions = "partial-fractions"
     case longDivision = "long-division"
     case radians, degrees, turns
@@ -43,6 +43,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .engineering: QALC_FORM_ENGINEERING
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
+        case .coefficients: QALC_FORM_COEFFICIENTS
         case .partialFractions: QALC_FORM_PARTIAL_FRACTIONS
         case .longDivision: QALC_FORM_LONG_DIVISION
         case .radians: QALC_FORM_RADIANS
@@ -404,6 +405,7 @@ struct Resolver: Sendable {
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
         if answer.isAffineSystem { return .solutions }
+        if answer.isCharacteristicPolynomial { return .expanded }
         if let form = answer.matrixForm { return form }
         if answer.native?.offers.rectangular == true { return .rectangular }
         if answer.isDefiniteCalculus || answer.native?.statistics == true { return .exact }
@@ -759,6 +761,8 @@ struct Resolver: Sendable {
     static func unavailable(_ form: FormID, source: Answer, language: CodeLanguage) -> String {
         let plainNumber = !source.isQuantity && !source.isSolve && source.tree?.isVector != true
         return switch form {
+        case .factored where source.isCharacteristicPolynomial:
+            "This polynomial has no Factored view"
         case .hex where !plainNumber, .binary where !plainNumber:
             "\(form.label) needs a plain number"
         case .hex, .binary, .factored:
@@ -783,6 +787,8 @@ struct Resolver: Sendable {
             "\(form.label) needs a rational expression"
         case .expanded:
             "Expanded needs an algebraic expression"
+        case .coefficients:
+            "Coefficients needs a characteristic polynomial"
         case .polar, .exponential:
             "\(form.label) needs a nonzero complex number"
         case .rectangular:
@@ -809,6 +815,10 @@ struct Resolver: Sendable {
     }
 
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
+        if exact.isCharacteristicPolynomial {
+            let row: [AnswerForm] = [.expanded, .coefficients, .latex]
+            return FormOffers(row: row, order: row)
+        }
         if exact.isAffineSystem {
             let row: [AnswerForm] = [.solutions, .augmentedRREF, .latex]
             return FormOffers(row: row, order: row)
@@ -1009,7 +1019,7 @@ struct Resolver: Sendable {
         if case .solutions = tree, form == .decimal {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
+        if (form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isAngleScale || form.isPhaseView ||
             form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF),
             !text.hasPrefix("\"") {
             if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }

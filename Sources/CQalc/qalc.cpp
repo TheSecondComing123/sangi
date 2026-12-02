@@ -138,6 +138,11 @@ struct AffineSystem {
     bool complex = false;
 };
 
+struct CharacteristicPolynomial {
+    std::string variable;
+    std::vector<mpq_class> coefficients; // Ascending, as returned by FLINT.
+};
+
 enum class MatrixForm { none, rref, basis, residues, rank };
 
 static const char *matrixFormName(MatrixForm form) {
@@ -178,6 +183,7 @@ struct QalcValue {
     bool spectrumEstimate = false;
     std::shared_ptr<const AffineSystem> affine;
     std::optional<RootBracket> rootBracket;
+    std::shared_ptr<const CharacteristicPolynomial> characteristic;
 };
 
 struct EvaluationEvidence {
@@ -199,6 +205,7 @@ struct EvaluationEvidence {
     bool roundDecimal = false;
     bool roundedToZero = false;
     bool affineSystem = false, augmentedRREF = false;
+    bool coefficients = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
     QalcFormID complexView = QALC_FORM_EXACT;
@@ -498,7 +505,8 @@ static MathFunction *symbolicTrig(int id, AngleNotation angle) {
 }
 
 // The display structure as nested JSON arrays: [tag, children…] or [tag, "text"].
-static void write(std::string &out, const MathStructure &m, const PrintOptions &po, bool complexRadians = false) {
+static void write(std::string &out, const MathStructure &m, const PrintOptions &po, bool complexRadians = false,
+                  bool formalSymbols = false) {
     auto leaf = [&](const char *tag, const std::string &text) {
         out += "[\""; out += tag; out += "\","; quote(out, text); out += ']';
     };
@@ -506,13 +514,16 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         out += "[\""; out += tag; out += '"';
         if (name) { out += ','; quote(out, *name); }
         if (angle) { out += ','; quote(out, angle); }
-        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po, complexRadians); }
+        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po, complexRadians, formalSymbols); }
         out += ']';
     };
     switch (m.type()) {
         case STRUCT_NUMBER: leaf(po.base == BASE_DECIMAL ? "n" : "x", m.number().print(po)); break;
-        case STRUCT_VARIABLE: leaf("v", m.variable()->preferredDisplayName(true, true).name); break;
-        case STRUCT_SYMBOLIC: leaf("v", m.symbol()); break;
+        case STRUCT_VARIABLE:
+            leaf(formalSymbols && !m.variable()->isKnown() ? "formal-variable" : "v",
+                 m.variable()->preferredDisplayName(true, true).name);
+            break;
+        case STRUCT_SYMBOLIC: leaf(formalSymbols ? "formal-variable" : "v", m.symbol()); break;
         case STRUCT_UNIT: {
             const auto name = m.print(po);
             leaf("u", name == "tr" ? "turn" : name);
@@ -524,7 +535,7 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         case STRUCT_POWER: node("^"); break;
         case STRUCT_NEGATE: node("-"); break;
         case STRUCT_VECTOR: node("["); break;
-        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po, complexRadians); out += ']'; break;
+        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po, complexRadians, formalSymbols); out += ']'; break;
         case STRUCT_FUNCTION: {
             std::string name = m.function()->preferredDisplayName(true, true).name;
             const char *angle = nullptr;
@@ -1700,12 +1711,22 @@ static std::optional<linear::Operation> matrixOperation(const MathFunction *func
     if (name == "nullspace") return Op::nullspace;
     if (name == "modinv") return Op::modularInverse;
     if (name == "eig") return Op::characteristic;
+    if (name == "charpoly") return Op::characteristicPolynomial;
+    if (name == "trace") return Op::trace;
+    if (name == "conjtranspose") return Op::conjugateTranspose;
     return {};
+}
+
+static bool matrixArity(linear::Operation operation, size_t count) {
+    using Op = linear::Operation;
+    if (operation == Op::characteristicPolynomial) return count == 1 || count == 2;
+    return count == (operation == Op::modularInverse ? 2 : 1);
 }
 
 static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
                            const EvaluationOptions &eo, CalculatorSession *session = nullptr,
-                           size_t *basisDimension = nullptr, std::string *note = nullptr, bool *estimate = nullptr);
+                           size_t *basisDimension = nullptr, std::string *note = nullptr, bool *estimate = nullptr,
+                           std::shared_ptr<const CharacteristicPolynomial> *characteristic = nullptr);
 
 static bool vectorOperand(const MathStructure &value) {
     if (!value.isVector() || !value.size() || value.size() > 4096) return false;
@@ -2591,7 +2612,8 @@ public:
 
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
-                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve };
+                     squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve,
+                     matrixInvariant };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2629,6 +2651,11 @@ public:
         spectrum->addName("eigvals");
         spectrum->addName("eigenvalues");
         c->addFunction(spectrum);
+        auto *charpoly = new MathCommand("charpoly", matrixInvariant, 1, 2);
+        charpoly->setDefaultValue(2, "\"λ\"");
+        c->addFunction(charpoly);
+        c->addFunction(new MathCommand("trace", matrixInvariant, 1));
+        c->addFunction(new MathCommand("conjtranspose", matrixInvariant, 1));
         if (auto *original = c->getActiveFunction("cross")) original->setActive(false);
         c->addFunction(new MathCommand("cross", crossProduct, 2));
         c->addFunction(new MathCommand("modinv", modularInverse, 2));
@@ -2653,7 +2680,7 @@ public:
             runtimeFailure = {"Use nsolve as a whole-line command", QALC_STATUS_UNSUPPORTED};
             return 0;
         }
-        if (operation == nullspace || operation == eigenvalues)
+        if (operation == nullspace || operation == eigenvalues || operation == matrixInvariant)
             return calculateMatrix(*matrixOperation(this), result, args, eo);
         auto a = evaluated(args[0], eo);
         if (operation == crossProduct) {
@@ -2852,6 +2879,34 @@ static bool affineName(const std::string &name) {
         std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 128 || std::isalnum(c) || c == '_'; });
 }
 
+static MathStructure characteristicExpression(const CharacteristicPolynomial &polynomial) {
+    MathStructure expression;
+    expression.setType(STRUCT_ADDITION);
+    MathStructure variable(polynomial.variable, true);
+    // These three names have native unknowns. Session values use separate aliases.
+    if (polynomial.variable == "x" || polynomial.variable == "y" || polynomial.variable == "z")
+        variable.set(shared()->getActiveVariable(polynomial.variable));
+    for (size_t degree = polynomial.coefficients.size(); degree-- > 0;) {
+        const auto &coefficient = polynomial.coefficients[degree];
+        if (coefficient == 0) continue;
+        if (!degree) {
+            expression.addChild(MathStructure(rationalNumber(coefficient)));
+            continue;
+        }
+        auto term = variable;
+        if (degree > 1) term.raise(MathStructure(static_cast<int>(degree)));
+        if (coefficient == -1) term.negate();
+        else if (coefficient != 1) {
+            MathStructure product(rationalNumber(coefficient));
+            product.multiply(term);
+            term = std::move(product);
+        }
+        expression.addChild(term);
+    }
+    if (expression.size() == 1) return expression[0];
+    return expression;
+}
+
 static std::optional<linear::Matrix> exactMatrix(const MathStructure &m, size_t maxColumns) {
     if (!m.isMatrix() || !m.rows() || !m.columns() || m.rows() > 32 || m.columns() > maxColumns) return {};
     linear::Matrix matrix{m.rows(), m.columns(), {}};
@@ -2983,12 +3038,24 @@ static int calculateSpectrum(MathStructure &result, const MathStructure &matrix,
 
 static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
                            const EvaluationOptions &eo, CalculatorSession *session,
-                           size_t *basisDimension, std::string *note, bool *estimate) {
+                           size_t *basisDimension, std::string *note, bool *estimate,
+                           std::shared_ptr<const CharacteristicPolynomial> *characteristic) {
     using Op = linear::Operation;
     const bool eig = operation == Op::characteristic;
     const bool modular = operation == Op::modularInverse;
     const bool inverse = operation == Op::inverse;
     const bool determinant = operation == Op::determinant;
+    const bool charpoly = operation == Op::characteristicPolynomial;
+    const bool trace = operation == Op::trace;
+    const bool adjoint = operation == Op::conjugateTranspose;
+    std::string variable = "λ";
+    if (charpoly && arguments.size() == 2) {
+        if (!arguments[1].isSymbolic() || !affineName(arguments[1].symbol())) {
+            runtimeFailure = {"Characteristic polynomial needs a variable name"};
+            return 0;
+        }
+        variable = arguments[1].symbol();
+    }
     auto a = evaluated(arguments[0], eo);
     if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
     if (eig && (a.isNumber() || (vectorOperand(a) && a.size() == 1 && a[0].isNumber()))) {
@@ -3014,7 +3081,7 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
         return 0;
     }
     const auto rows = a.rows(), columns = a.columns();
-    if ((eig || modular || inverse || determinant) && rows != columns) {
+    if ((eig || modular || inverse || determinant || charpoly || trace) && rows != columns) {
         runtimeFailure = {"Expected a square matrix"};
         return 0;
     }
@@ -3045,11 +3112,18 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
                 runtimeFailure = {matrixEntryLimit, QALC_STATUS_SIZE_LIMIT};
                 return 0;
             }
-            if (entry.isVector() || entry.isUndefined() || entry.isInfinity()) {
+            if (entry.isVector() || entry.isUndefined() || entry.isInfinity() ||
+                ((charpoly || trace || adjoint) && (entry.containsType(STRUCT_UNDEFINED) || entry.containsInfinity() ||
+                    entry.containsType(STRUCT_DATETIME)))) {
                 runtimeFailure = {"Matrix entries must be finite scalars"};
                 return 0;
             }
-            const bool exact = entry.isNumber() && entry.number().isRational() && !entry.isApproximate();
+            if ((trace || adjoint) && incompatibleUnitSum(entry, eo)) {
+                runtimeFailure = {"Can't add quantities with different units"};
+                return 0;
+            }
+            if (trace || adjoint) continue;
+            const bool exact = isExactRational(entry);
             numeric &= entry.representsNumber() && !entry.containsUnknowns();
             approximate |= entry.isApproximate();
             rational &= exact;
@@ -3063,6 +3137,41 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
                 if (row < column) lower = false;
             }
         }
+    }
+    if (trace) {
+        result.setType(STRUCT_ADDITION);
+        for (size_t i = 0; i < rows; ++i) result.addChild(a[i][i]);
+        result.eval(eo);
+        return !result.isUndefined();
+    }
+    if (adjoint) {
+        result.clearVector();
+        auto *conjugate = shared()->getActiveFunction("conj");
+        for (size_t column = 0; column < columns; ++column) {
+            MathStructure row;
+            row.clearVector();
+            for (size_t i = 0; i < rows; ++i) {
+                auto entry = a[i][column];
+                if (entry.isNumber() && entry.number().hasImaginaryPart()) {
+                    auto number = entry.number();
+                    auto imaginary = number.imaginaryPart();
+                    imaginary.negate();
+                    number.setImaginaryPart(imaginary);
+                    entry.set(number);
+                } else if (!entry.representsReal()) {
+                    entry.set(conjugate, &a[i][column], nullptr);
+                    entry.eval(eo);
+                    if (CALCULATOR->aborted()) return 0;
+                    if (!entry.representsNumber() || entry.containsUnknowns() || entry.containsInfinity()) {
+                        runtimeFailure = {"Conjugate transpose needs finite real or complex entries", QALC_STATUS_UNSUPPORTED};
+                        return 0;
+                    }
+                }
+                row.addChild(entry);
+            }
+            result.addChild(row);
+        }
+        return 1;
     }
     if (eig && (upper || lower)) {
         if (numeric) {
@@ -3095,11 +3204,13 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
             return 1;
         }
         runtimeFailure = {determinant ? "Symbolic determinants are limited to 3×3"
+            : charpoly ? "Characteristic polynomial needs exact rational entries"
             : "This matrix operation needs exact rational entries", QALC_STATUS_UNSUPPORTED};
         return 0;
     }
-    const auto workBits = linear::liftedBits(input);
-    if (workBits > 32'800 || eig && workBits > 4096) {
+    constexpr size_t workLimit = 32'800;
+    const auto workBits = charpoly ? linear::characteristicBits(input, workLimit) : linear::liftedBits(input);
+    if (workBits > workLimit || eig && workBits > 4096) {
         runtimeFailure = {"Matrix coefficients grow beyond the calculation limit", QALC_STATUS_SIZE_LIMIT};
         return 0;
     }
@@ -3140,6 +3251,12 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
             return 0;
     }
     if (eig) return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
+    if (charpoly) {
+        CharacteristicPolynomial polynomial{std::move(variable), std::move(calculated->coefficients)};
+        result = characteristicExpression(polynomial);
+        if (characteristic) *characteristic = std::make_shared<CharacteristicPolynomial>(std::move(polynomial));
+        return 1;
+    }
     if (operation == Op::rank || determinant) result.set(rationalNumber(calculated->scalar));
     else result = nativeMatrix(calculated->matrix);
     if (basisDimension && operation == Op::nullspace) *basisDimension = columns;
@@ -3160,12 +3277,29 @@ static void registerMathFunctions(Calculator *c) {
     c->addFunction(new NormalProbability(true));
 }
 
+static std::string symbolName(const MathStructure &m);
+static const MathStructure *findAlgebraSymbol(const MathStructure &m, const std::string &name);
+
 // Resolve matrix work before entering libqalculate's calculation frames when
 // the parent eagerly consumes its arguments. Leave lazy/binding calls alone.
 static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, const EvaluationOptions &eo) {
     if (!session.running() || !runtimeFailure.message.empty()) return false;
     if (m.isFunction()) {
         const auto id = m.function()->id();
+        // Differentiate or substitute into the polynomial produced by the call.
+        // Leave declarations, replacement values and derivative orders alone.
+        if ((id == FUNCTION_ID_REPLACE || id == FUNCTION_ID_DIFFERENTIATE || id == FUNCTION_ID_SOLVE) && m.size() >= 2 &&
+            m[0].containsFunction(shared()->getActiveFunction("charpoly"))) {
+            if (!resolveMatrixCalls(m[0], session, eo)) return false;
+            m.childUpdated(1);
+            const auto name = symbolName(m[1]);
+            if (!name.empty())
+                if (const auto *symbol = findAlgebraSymbol(m[0], name)) {
+                    m[1].set(*symbol);
+                    m.childUpdated(2);
+                }
+            return true;
+        }
         if (!matrixOperation(m.function()) && id != FUNCTION_ID_VECTOR && id != FUNCTION_ID_TRANSPOSE &&
             id != FUNCTION_ID_MATRIX && id != FUNCTION_ID_IDENTITY && id != FUNCTION_ID_MOD &&
             id != FUNCTION_ID_REM && id != FUNCTION_ID_ABS && id != FUNCTION_ID_ELEMENT &&
@@ -3239,7 +3373,7 @@ static bool resolveMatrixCalls(MathStructure &m, CalculatorSession &session, con
         return changed;
     }
     const auto op = matrixOperation(m.function());
-    if (!op || m.size() != (*op == linear::Operation::modularInverse ? 2 : 1)) return changed;
+    if (!op || !matrixArity(*op, m.size())) return changed;
     if (*op == linear::Operation::modularInverse && !m[0].isVector()) return changed;
     MathStructure value;
     if (!calculateMatrix(*op, value, m, eo, &session)) return changed;
@@ -6197,6 +6331,13 @@ public:
     std::string write(const QalcValue &value) {
         if (value.polynomial) return {};
         std::ostringstream out;
+        if (value.characteristic) {
+            const auto &polynomial = *value.characteristic;
+            out << "characteristic " << polynomial.variable << ' ' << polynomial.coefficients.size() << ' ';
+            for (const auto &coefficient : polynomial.coefficients)
+                if (!writeNumber(out, rationalNumber(coefficient)) || out.tellp() > maxBytes) return {};
+            return out.str();
+        }
         if (value.affine) {
             out << "affine " << value.affine->complex << ' ' << value.affine->names.size() << ' ';
             for (const auto &name : value.affine->names) out << name << ' ';
@@ -6240,6 +6381,23 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "characteristic") {
+            CharacteristicPolynomial polynomial;
+            size_t count;
+            if (!(in >> polynomial.variable >> count) || !affineName(polynomial.variable) || count < 2 || count > 33)
+                return {};
+            for (size_t i = 0; i < count; ++i) {
+                Number coefficient;
+                if (!readNumber(in, coefficient, false) || !coefficient.isRational() || coefficient.isApproximate())
+                    return {};
+                polynomial.coefficients.emplace_back(coefficient.internalRational());
+            }
+            in >> std::ws;
+            if (!in.eof() || polynomial.coefficients.back() != 1) return {};
+            value.exact = characteristicExpression(polynomial);
+            value.characteristic = std::make_shared<CharacteristicPolynomial>(std::move(polynomial));
+            return value;
+        }
         if (kind == "affine") {
             AffineSystem system;
             size_t names;
@@ -7795,6 +7953,19 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
         c->parse(&parsed, from, syntax);
     }
+    auto *characteristicFunction = c->getActiveFunction("charpoly");
+    const QalcValue *retainedCharacteristic = formatOnly ? request.formatted : nullptr;
+    bool nestedCharacteristic = !formatOnly && parsed.containsFunction(characteristicFunction);
+    if (!formatOnly) {
+        for (const auto &[name, bound] : request.bindings) {
+            if (!bound->characteristic) continue;
+            auto *binding = c->getActiveVariable(name);
+            if (!binding || !parsed.contains(MathStructure(binding))) continue;
+            nestedCharacteristic = true;
+            if (to.empty() && !request.approximateInput && parsed.isVariable() && parsed.variable() == binding)
+                retainedCharacteristic = bound;
+        }
+    }
     const bool bracketCall = !formatOnly && parsed.isFunction() && parsed.function() == c->getActiveFunction("nsolve");
     if (bracketCall || (formatOnly && request.formatted->rootBracket)) {
         c->setPrecision(50);
@@ -8261,6 +8432,47 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return domain.violated ? fail("Undefined", QALC_STATUS_UNDEFINED)
             : domain.tooLarge ? fail("Too many conditions", QALC_STATUS_SIZE_LIMIT) : fail("Invalid condition");
     }
+    auto emitCharacteristic = [&](const CharacteristicPolynomial &polynomial, const MathStructure &exact) -> char * {
+        std::string answer, json;
+        auto options = po;
+        options.base = BASE_DECIMAL;
+        options.min_exp = EXP_NONE;
+        options.allow_non_usable = true;
+        if (evidence && evidence->coefficients) {
+            answer = "[";
+            json = "[\"coefficients\"";
+            for (auto entry = polynomial.coefficients.rbegin(); entry != polynomial.coefficients.rend(); ++entry) {
+                if (entry != polynomial.coefficients.rbegin()) answer += ", ";
+                MathStructure coefficient(rationalNumber(*entry));
+                answer += coefficient.print(options);
+                json += ',';
+                write(json, coefficient, options);
+            }
+            answer += ']';
+            json += ']';
+        } else {
+            auto display = exact;
+            display.format(options);
+            answer = display.print(options);
+            write(json, display, options, false, true);
+        }
+        if (!session.running()) return nullptr;
+        if (answer.size() > scalarDisplayLimit) return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        domain.visibility(exact, request.conditions);
+        if (!session.running()) return nullptr;
+        *flags = 512;
+        if (tree) *tree = strdup(json.c_str());
+        return strdup(answer.c_str());
+    };
+    if (retainedCharacteristic && retainedCharacteristic->characteristic) {
+        c->endTemporaryStopMessages(false);
+        auto *answer = emitCharacteristic(*retainedCharacteristic->characteristic, retainedCharacteristic->exact);
+        if (answer && value && !formatOnly) {
+            *value = new QalcValue(*retainedCharacteristic);
+            (*value)->conditions = request.conditions;
+        }
+        return answer;
+    }
     struct IntegralContext {
         Calculator *calculator;
         int precision;
@@ -8490,7 +8702,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     const std::string name = parsed.isFunction() ? parsed.function()->referenceName() : "";
     auto matrixOp = prepared.isFunction() && units.empty() ? matrixOperation(prepared.function()) : std::nullopt;
-    if (matrixOp && prepared.size() != (*matrixOp == linear::Operation::modularInverse ? 2 : 1)) matrixOp.reset();
+    if (matrixOp && !matrixArity(*matrixOp, prepared.size())) matrixOp.reset();
     if (!undefined && from.find_first_of("([") != std::string::npos && !preserveSymbolic) {
         if (matrixOp) {
             for (size_t i = 0; i < prepared.size(); ++i) {
@@ -8525,10 +8737,28 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (scalarModular) {
             result = c->calculate(prepared, eo);
         } else {
+            if (*matrixOp == Op::characteristicPolynomial && request.approximateInput)
+                return fail("Characteristic polynomial needs exact rational entries", QALC_STATUS_UNSUPPORTED);
+            std::shared_ptr<const CharacteristicPolynomial> characteristic;
             const auto evaluatedMatrix = calculateMatrix(*matrixOp, result, prepared, eo, &session,
-                                                          &basisDimension, &result_note, &spectrumEstimate);
+                                                          &basisDimension, &result_note, &spectrumEstimate, &characteristic);
             if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
             if (!evaluatedMatrix) return fail("Couldn't evaluate this matrix operation");
+            if (characteristic) {
+                auto *answer = emitCharacteristic(*characteristic, result);
+                if (answer && value) {
+                    *value = new QalcValue{result};
+                    (*value)->characteristic = std::move(characteristic);
+                    (*value)->conditions = request.conditions;
+                }
+                return answer;
+            }
+            if (*matrixOp == Op::conjugateTranspose || *matrixOp == Op::trace) {
+                // The fallback should evaluate cells or the sum, not run the
+                // callback again (which can collapse a singleton matrix).
+                prepared = result;
+                changed = true;
+            }
             if (*matrixOp == Op::rank) matrixForm = MatrixForm::rank;
             if (*matrixOp == Op::rref) matrixForm = MatrixForm::rref;
             if (*matrixOp == Op::nullspace) matrixForm = MatrixForm::basis;
@@ -8657,8 +8887,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         && parsed[0].comparisonType() == COMPARISON_EQUALS) {
         const auto &variable = parsed[1];
         solve_variable = variable.isSymbolic() ? variable.symbol() : variable.print(po);
-        const auto &original = authoredEquation.isComparison() ? authoredEquation : parsed[0];
-        const auto &originalVariable = authoredEquation.isComparison() ? authoredVariable : variable;
+        const bool resolvedCharacteristic = nestedCharacteristic && changed && isCall(prepared, FUNCTION_ID_SOLVE) &&
+            prepared.size() >= 2 && prepared[0].isComparison() && !prepared[0].containsFunction(characteristicFunction);
+        const auto &original = resolvedCharacteristic ? prepared[0] : authoredEquation.isComparison() ? authoredEquation : parsed[0];
+        const auto &originalVariable = resolvedCharacteristic ? prepared[1] : authoredEquation.isComparison() ? authoredVariable : variable;
         if (evidence) evidence->kind = "solutions";
         auto exactSolve = eo;
         exactSolve.approximation = APPROXIMATION_EXACT;
@@ -9166,7 +9398,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 if (symbolic(split)) unknown = word;
             }
             if (from.find("\"" + unknown->symbol() + "\"") == std::string::npos
-                && from.find("'" + unknown->symbol() + "'") == std::string::npos) {
+                && from.find("'" + unknown->symbol() + "'") == std::string::npos
+                && !(nestedCharacteristic && std::any_of(request.bindings.begin(), request.bindings.end(),
+                    [&](const auto &binding) {
+                        return binding.second->characteristic && binding.second->characteristic->variable == unknown->symbol();
+                    }))) {
                 unit_error = "Unknown name \"" + unknown->symbol() + "\"";
             }
         }
@@ -9502,6 +9738,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
+    if (nestedCharacteristic) text_options.allow_non_usable = true;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
     std::string componentTree, complexTree, complexText;
@@ -9683,7 +9920,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
             json += ']';
-        } else write(json, display, po);
+        } else write(json, display, po, false, nestedCharacteristic);
     }
     if (!json.empty() && matrixForm == MatrixForm::rref) json = "[\"rref\"," + json + ']';
     if (!json.empty() && matrixForm == MatrixForm::basis)
@@ -9883,6 +10120,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_PARTIAL_FRACTIONS: evidence.preferred = PolynomialForm::apart; break;
         case QALC_FORM_LONG_DIVISION: evidence.preferred = PolynomialForm::division; break;
         case QALC_FORM_AUGMENTED_RREF: evidence.augmentedRREF = true; break;
+        case QALC_FORM_COEFFICIENTS: evidence.coefficients = true; break;
     }
     if (options.mode & QALC_MODE_FACTOR) form |= 16;
     if (options.mode & QALC_MODE_EXPAND) form |= 32;
@@ -9966,12 +10204,15 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     const auto *integerForm = retained ? integerFormName(retained->integerForm) : nullptr;
     const auto matrixForm = retained ? retained->matrixForm : MatrixForm::none;
     const bool taggedMatrix = matrixForm == MatrixForm::rref || matrixForm == MatrixForm::basis || matrixForm == MatrixForm::residues;
-    const char *kind = evidence.kind ? evidence.kind : integerForm ? integerForm : taggedMatrix ? "matrix" : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
+    const bool characteristic = retained && retained->characteristic;
+    const char *kind = evidence.kind ? evidence.kind : characteristic ? "polynomial" : integerForm ? integerForm
+        : taggedMatrix ? "matrix" : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
     const char *fidelity = evidence.estimate ? "estimate"
         : retained && retained->exact.isApproximate() ? "rounded" : "exact";
     std::string json = "{\"kind\":";
     quote(json, kind);
     if (evidence.affineSystem) json += ",\"affineSystem\":true";
+    if (characteristic) json += ",\"characteristicPolynomial\":true";
     if (const auto *form = matrixFormName(matrixForm)) {
         json += ",\"matrixForm\":";
         quote(json, form);

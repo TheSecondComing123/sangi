@@ -79,7 +79,7 @@
   {"key":"esc"},
   {"expect":{"input":"","status":null}},
   {"type":"co"},
-  {"expect":{"suggestions":["cos(angle)","cosh(x)","conj(z)","cov(x, y)"],"status":null}},
+  {"expect":{"suggestions":["cos(angle)","cosh(x)","conj(z)","cov(x, y)","conjtranspose(matrix)"],"status":null}},
   {"key":"down"},
   {"key":"down"},
   {"key":"down"},

@@ -146,6 +146,7 @@ enum Words {
               "factorized", "factorised"] + primeFactorAliases.sorted(),
               kinds: algebra.union([.integer])),
         .init(.expanded, "multiply out an expression", aliases: ["expand", "expansion", "standard form"], kinds: algebra),
+        .init(.coefficients, "coefficients in descending powers", kinds: [.polynomial], tier: .v12),
         .init(.combined, "combine into one fraction", aliases: ["together", "reduced"], kinds: [.rationalExpression]),
         .init(.partialFractions, "sum of simpler rational terms", label: "Partial fractions",
               aliases: ["partial fraction", "partial fraction decomposition", "decomposed", "apart", "pfd"], kinds: [.rationalExpression]),

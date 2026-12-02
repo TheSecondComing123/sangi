@@ -1393,7 +1393,7 @@ struct Reading: Equatable {
         }
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
         s = Self.matrixPhrases(s, isMatrix: matrixBindings.contains)
-        let source = Self.rewriteSingletonBrackets(Self.rewriteCalls(s)).replacing(Self.token) {
+        let source = Self.rewriteNativeGroups(Self.rewriteCalls(s)).replacing(Self.token) {
             if $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) { return "∞" }
             if let start = $0.0.prefixMatch(of: /0[bBoO](?=\.)/) {
                 return String(start.0) + "0" + $0.0[start.range.upperBound...]
@@ -2059,7 +2059,7 @@ struct Reading: Equatable {
     }
 
     private static func matrixPhrases(_ source: String, isMatrix: (String) -> Bool) -> String {
-        if let phrase = source.wholeMatch(of: /(?i)(determinant of|inverse of|row reduce|reduced row echelon form|matrix rank|null space|nullspace|kernel|eigenvalues|transpose|length|magnitude)(\s+of)?\s+(.+)/) {
+        if let phrase = source.wholeMatch(of: /(?i)(determinant of|inverse of|row reduce|reduced row echelon form|matrix rank|null space|nullspace|kernel|eigenvalues|characteristic polynomial|matrix trace|trace of|conjugate transpose|hermitian transpose|transpose|length|magnitude)(\s+of)?\s+(.+)/) {
             let operand = String(phrase.3)
             let name = switch phrase.1.lowercased() {
             case "determinant of": "det"
@@ -2067,6 +2067,9 @@ struct Reading: Equatable {
             case "matrix rank": "rank"
             case "nullspace", "null space", "kernel": "nullspace"
             case "eigenvalues": "eig"
+            case "characteristic polynomial": "charpoly"
+            case "trace of", "matrix trace": "trace"
+            case "conjugate transpose", "hermitian transpose": "conjtranspose"
             case "transpose": "transpose"
             case "length", "magnitude": "norm"
             default: "rref"
@@ -2074,6 +2077,9 @@ struct Reading: Equatable {
             if name != "norm" || phrase.2 != nil || operand.hasPrefix("[") || isMatrix(operand) {
                 return "\(name)(\(operand))"
             }
+        }
+        if let power = source.wholeMatch(of: /(\[[^\n]+\]|[\p{L}_]\w*)\s*ᴴ/) {
+            return "conjtranspose(\(power.1))"
         }
         if let phrase = source.wholeMatch(of: /(?i)(dot|cross) product(?:\s+of)?\s+(.+?)\s+and\s+(.+)/) {
             return "\(phrase.1.lowercased())(\(phrase.2), \(phrase.3))"
@@ -2118,8 +2124,8 @@ struct Reading: Equatable {
 
     // libqalculate's bracket parser drops each singleton wrapper. vector()
     // preserves the distinction between [a], [[a]], and a before argument checks.
-    private static func rewriteSingletonBrackets(_ source: String) -> String {
-        guard source.contains("[") else { return source }
+    private static func rewriteNativeGroups(_ source: String) -> String {
+        guard source.contains("[") || source.range(of: "charpoly", options: .caseInsensitive) != nil else { return source }
         struct Group {
             let open: Range<String.Index>
             let bracket: Bool
@@ -2128,30 +2134,52 @@ struct Reading: Equatable {
             var multiple = false
             var otherSeparators = false
             var rewrite = false
+            var characteristicCall = false
+            var commas: [String.Index] = []
         }
         let statisticsLists = statisticsListOpenings(in: source)
         let spaces = matrixSpaces(in: source)
         var groups: [Group] = []
         var stack: [Int] = []
-        for token in source.matches(of: Self.token) {
+        var previous: Substring = ""
+        for token in source.matches(of: Self.token) where !token.0.allSatisfy(\.isWhitespace) || spaces.contains(token.range.lowerBound) {
             switch token.0 {
             case "[", "(", "{":
                 let parent = stack.last
                 stack.append(groups.count)
-                groups.append(Group(open: token.range, bracket: token.0 == "[", parent: parent))
+                groups.append(Group(open: token.range, bracket: token.0 == "[", parent: parent,
+                                    characteristicCall: token.0 == "(" && previous.lowercased() == "charpoly"))
             case "]", ")", "}":
-                if let index = stack.popLast(), token.0 == "]" { groups[index].close = token.range }
+                if let index = stack.popLast(), token.0 == "]" || token.0 == ")" && groups[index].characteristicCall {
+                    groups[index].close = token.range
+                }
             default:
-                if let index = stack.last, groups[index].bracket {
+                guard let index = stack.last else { break }
+                if groups[index].bracket {
                     let otherSeparator = token.0 == ";" || token.0 == ":" || spaces.contains(token.range.lowerBound)
                     groups[index].multiple = groups[index].multiple || token.0 == "," || otherSeparator
                     groups[index].otherSeparators = groups[index].otherSeparators || otherSeparator
                 }
+                if groups[index].characteristicCall, token.0 == ",", groups[index].commas.count < 2 {
+                    groups[index].commas.append(token.range.upperBound)
+                }
             }
+            previous = token.0
         }
         var edits: [(Range<String.Index>, String)] = []
         for index in groups.indices {
             let group = groups[index]
+            if group.characteristicCall, let close = group.close {
+                // The declaration is a formal variable. Matrix entries still use session bindings.
+                if let comma = group.commas.first, group.commas.count == 1 {
+                    let declaration = Self.trimmed(source[comma..<close.lowerBound])
+                    if let name = bareSymbol(declaration) {
+                        edits.append((declaration.indicesRange, "\"\(name)\""))
+                    }
+                } else if group.commas.isEmpty, !Self.trimmed(source[group.open.upperBound..<close.lowerBound]).isEmpty {
+                    edits.append((close.lowerBound..<close.lowerBound, ", \"λ\""))
+                }
+            }
             let preservesStatisticsList = statisticsLists.contains(group.open.lowerBound) && !group.otherSeparators
             guard group.bracket, let close = group.close, !group.multiple || preservesStatisticsList,
                   !source[group.open.upperBound..<close.lowerBound].allSatisfy(\.isWhitespace)

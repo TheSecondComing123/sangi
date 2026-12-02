@@ -46,6 +46,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     }
     case function(String, [MathNode], angle: Angle? = nil)
     case vector([MathNode])
+    case coefficients([MathNode])
+    case formalVariable(String)
     case echelon(MathNode)
     case augmentedRREF(names: [String], rows: [[MathNode]])
     case affineSolution(names: [String], parameters: [String], complex: Bool,
@@ -87,6 +89,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("f", _):
             self = .function(string, children, angle: (rest.dropFirst().first as? String).flatMap(Angle.init(rawValue:)))
         case ("[", _): self = .vector(children)
+        case ("coefficients", _): self = .coefficients(children)
+        case ("formal-variable", _): self = .formalVariable(string)
         case ("rref", 1): self = .echelon(children[0])
         case ("augmented-rref", _):
             guard let names = rest.first as? [String] else { return nil }
@@ -189,7 +193,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     var isAtom: Bool {
         switch self {
         case .number(let v): !v.hasPrefix("−") && !v.hasPrefix("-") && !v.contains("/") && !v.contains("∕")
-        case .variable, .unit, .text, .function, .vector, .parens: true
+        case .variable, .formalVariable, .unit, .text, .function, .vector, .coefficients, .parens: true
         default: false
         }
     }

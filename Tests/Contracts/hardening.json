@@ -560,22 +560,5 @@
         "code": "invalid-input"
       }
     }
-  },
-  {
-    "id": "charpoly-v12",
-    "source": "charpoly([1,2;3,4])",
-    "request": {},
-    "cliExit": 1,
-    "expected": {
-      "selectedForm": null,
-      "rowForms": [],
-      "answer": null,
-      "copy": null,
-      "status": {
-        "validity": "invalidInput",
-        "request": "completed",
-        "code": "invalid-input"
-      }
-    }
   }
 ]

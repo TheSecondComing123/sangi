@@ -98,6 +98,20 @@ std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs) 
     return total;
 }
 
+std::size_t characteristicBits(const Matrix &matrix, std::size_t limit) {
+    // FLINT clears the denominators across the entire matrix before computing its characteristic polynomial.
+    mpz_class denominator = 1;
+    std::size_t numeratorBits = 0, bits = 0;
+    for (const auto &entry : matrix.entries) {
+        const auto q = entry.get_mpq_t();
+        mpz_lcm(denominator.get_mpz_t(), denominator.get_mpz_t(), mpq_denref(q));
+        numeratorBits = std::max(numeratorBits, mpz_sizeinbase(mpq_numref(q), 2));
+        bits = matrix.rows * (numeratorBits + mpz_sizeinbase(denominator.get_mpz_t(), 2));
+        if (bits > limit) break;
+    }
+    return bits;
+}
+
 Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus) {
     const slong rows = matrix.rows, columns = matrix.columns;
     RationalMatrix input(rows, columns);
@@ -115,20 +129,35 @@ Result compute(Operation operation, const Matrix &matrix, const mpz_class &modul
         fmpq_clear(determinant);
         break;
     }
-    case Operation::characteristic: {
+    case Operation::characteristic:
+    case Operation::characteristicPolynomial: {
         fmpq_poly_t polynomial;
         fmpq_t coefficient;
         fmpq_poly_init(polynomial);
         fmpq_init(coefficient);
         fmpq_mat_charpoly(polynomial, input.value);
+        std::size_t bytes = 0;
         for (slong i = 0; i <= rows; ++i) {
             fmpq_poly_get_coeff_fmpq(coefficient, polynomial, i);
             result.coefficients.push_back(rational(coefficient));
+            if (operation == Operation::characteristicPolynomial) {
+                const auto q = result.coefficients.back().get_mpq_t();
+                bytes += mpz_sizeinbase(mpq_numref(q), 10) + mpz_sizeinbase(mpq_denref(q), 10) + 16;
+                if (bytes > 20'000) {
+                    result.status = Result::Status::tooLarge;
+                    break;
+                }
+            }
         }
         fmpq_clear(coefficient);
         fmpq_poly_clear(polynomial);
         break;
     }
+    case Operation::trace:
+    case Operation::conjugateTranspose:
+        // These scalar-entry operations are handled by the calculator bridge.
+        result.status = Result::Status::verificationFailed;
+        break;
     case Operation::inverse:
     case Operation::modularInverse: {
         const bool modular = operation == Operation::modularInverse;

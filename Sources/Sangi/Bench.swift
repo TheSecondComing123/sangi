@@ -197,6 +197,13 @@ enum Bench {
                 return "\(value)/(2^500+\(11 + 2 * row + parity))"
             }.joined(separator: ",")
         }.joined(separator: ";") + "]"
+        let characteristicMatrix = "[" + (0..<32).map { row in
+            (0..<32).map { column in
+                let offset = (row * row * 149 + row * column * column * 71 + column * 1051) % 4093
+                let denominatorOffset = 19 + 2 * ((row + column) % 2)
+                return "(2^511+\(offset))/(2^255+\(denominatorOffset))"
+            }.joined(separator: ",")
+        }.joined(separator: ";") + "]"
         let probes = [
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
@@ -211,6 +218,7 @@ enum Bench {
             ("modular-binomial", "nCr(2000000,1000000) mod 1000000007"),
             ("matrix", "det(identity(32))"),
             ("matrix-elimination", "rank(\(denseMatrix))"),
+            ("characteristic-polynomial", "charpoly(\(characteristicMatrix))"),
             ("linear-solve-elimination", "linsolve(\(denseMatrix),[" + Array(repeating: "0", count: 32).joined(separator: ",") + "])"),
             ("dataset", "total([" + Array(repeating: "1", count: 4096).joined(separator: ",") + "])"),
             ("finite-sum", "sum(x,1,10000,x)"),
@@ -222,10 +230,13 @@ enum Bench {
             qalc_flint_reset_max_nanoseconds()
             let start = now()
             let answer = await engine.evaluate(source)
-            guard !answer.isError, !answer.stopped, !answer.isBusy, !answer.text.isEmpty else {
+            let nativeTime = qalc_flint_max_nanoseconds()
+            let displayLimited = name == "characteristic-polynomial" && nativeTime > 0 &&
+                answer.message == "Answer is too large to display"
+            guard displayLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {
                 throw Failure(description: "\(name) failed: \(answer.message ?? "no answer")")
             }
-            scores.append(Sample(name, [now() - start], flintMilliseconds: Double(qalc_flint_max_nanoseconds()) / 1_000_000))
+            scores.append(Sample(name, [now() - start], flintMilliseconds: Double(nativeTime) / 1_000_000))
         }
         return scores
     }

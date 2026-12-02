@@ -6,7 +6,10 @@
 
 namespace linear {
 
-enum class Operation { determinant, inverse, modularInverse, rref, rank, nullspace, characteristic };
+enum class Operation {
+    determinant, inverse, modularInverse, rref, rank, nullspace, characteristic,
+    characteristicPolynomial, trace, conjugateTranspose
+};
 
 struct Matrix {
     std::size_t rows = 0, columns = 0;
@@ -35,6 +38,7 @@ AffineSolution affineFromEchelon(Matrix echelon);
 
 // Upper bound for the sum of the bit sizes of the rows after clearing their denominators.
 std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs = nullptr);
+std::size_t characteristicBits(const Matrix &matrix, std::size_t limit);
 Result compute(Operation operation, const Matrix &matrix, const mpz_class &modulus);
 
 } // namespace linear

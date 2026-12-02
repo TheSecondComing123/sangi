@@ -9,6 +9,7 @@ enum AnswerForm: Int, CaseIterable {
     case boolean, number, bezout, tuple, congruence, pair, list
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
+    case coefficients
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -17,7 +18,7 @@ enum AnswerForm: Int, CaseIterable {
     var id: FormID {
         [.exact, .decimal, .hex, .binary, .factored, .scientific, .latex, .code, .base,
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
-         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF][rawValue]
+         .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients][rawValue]
     }
 
     var title: String { id.label }
@@ -67,6 +68,10 @@ extension MathNode {
             let sign = v.hasPrefix("-") ? "-" : ""
             return sign + "\\frac{\(Self.texNumber(String(v[v.index(v.startIndex, offsetBy: sign.count)..<slash])))}{\(Self.texNumber(String(v[v.index(after: slash)...])))}"
         case .variable(let v): return ["π": "\\pi", "∞": "\\infty"][v] ?? v
+        case .formalVariable(let name):
+            return ["λ": "\\lambda", "π": "\\pi"][name] ?? Self.affineLatexName(name)
+        case .coefficients(let items):
+            return "\\left[" + items.map(\.latex).joined(separator: ", ") + "\\right]"
         case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
         case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
         case .integerResult(let result): return Self.plain(result.text())
@@ -183,6 +188,9 @@ extension MathNode {
             if v.hasSuffix("°") { return "\(v.dropLast()) " + Self.spokenUnit("°", plural: v != "1°") }
             return v
         case .variable(let v): return ["π": "pi", "∞": "infinity", "%": "percent"][v] ?? v
+        case .formalVariable(let name): return name == "λ" ? "lambda" : name
+        case .coefficients(let items):
+            return "Coefficients in descending powers: " + MathNode.vector(items).spoken
         case .unit(let v): return Self.spokenUnit(v)
         case .formWord(let v), .filler(let v): return v
         case .integerResult(let result): return result.spoken
@@ -449,6 +457,8 @@ extension MathNode {
                 if let constant = constants[v] { return constant }
                 return v == "i" || v.wholeMatch(of: /[A-Za-z_][A-Za-z_0-9]*/) == nil ? nil : v
             }
+        case .formalVariable(let name): return style.isCode ? nil : "'\(name)'"
+        case .coefficients(let items): return list(items).map { "[" + $0.joined(separator: ", ") + "]" }
         case .unit(let value):
             if angleArgument {
                 return ["°": "deg", "gra": "gon", "grad": "gon", "tr": "turn"][value] ?? value

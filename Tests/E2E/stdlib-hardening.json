@@ -303,7 +303,9 @@
   {"expect":{"statusKind":"error","answer":"","canCopy":false}},
   {"key":"cmd-a"},
   {"paste":"charpoly([1,2;3,4])"},
-  {"expect":{"statusKind":"error","answer":"","canCopy":false}},
+  {"expect":{"statusKind":"none","answer":"λ² − 5λ − 2","forms":["Expanded","Coefficients","LaTeX"],"canCopy":true}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"'λ'^2 - 5*'λ' - 2"}},
 
   {"setting":{"degrees":false}},
   {"key":"cmd-a"},
