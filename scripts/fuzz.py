@@ -22,12 +22,12 @@ except ModuleNotFoundError as error:
     raise SystemExit(0)
 
 
-x = s.Symbol("x", real=True)
+x, y = s.symbols("x y", real=True)
 SUPERSCRIPTS = str.maketrans("⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹", "-+0123456789")
 
 
 def read_math(source):
-    """Read scalar arithmetic, x, square roots, and tuples/lists of those values."""
+    """Read scalar arithmetic, x/y, square roots, and tuples/lists of those values."""
     if len(source) > 4096:
         raise ValueError("answer exceeds oracle grammar limit")
     source = re.sub(r"\s*×\s*10([⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+)",
@@ -47,6 +47,8 @@ def read_math(source):
                     return s.Rational(str(literal))
             case ast.Name(id="x"):
                 return x
+            case ast.Name(id="y"):
+                return y
             case ast.UnaryOp(op=ast.USub(), operand=arg):
                 return -read(arg, inside_power)
             case ast.UnaryOp(op=ast.UAdd(), operand=arg):
@@ -158,6 +160,210 @@ def cases(count, rng):
                 yield Case("nullspace", f"nullspace({matrix_input(matrix)})", matrix)
 
 
+def v12_cases(count, rng):
+    relations = {">": s.Gt, ">=": s.Ge, "<": s.Lt, "<=": s.Le}
+    for i in range(count):
+        a, b, c, d = rng.sample(range(-6, 7), 4)
+        match i % 6:
+            case 0:
+                n = rng.randint(2, 4)
+                rank = rng.randrange(n + 1)
+                # Vary nullspace dimension, row count and free column positions.
+                coefficients = [s.Rational(rng.randint(-4, 4), rng.randint(1, 3)) for _ in range(n * rank)]
+                rows = s.Matrix(rank, n, coefficients)
+                matrix = rows.col_join(s.zeros(1, n))
+                if rank:
+                    matrix[-1, :] = s.ones(1, rank) * rows
+                rhs = matrix * s.Matrix([s.Rational(rng.randint(-5, 5), 2) for _ in range(n)])
+                if i % 5 == 0:
+                    rhs[-1] += 1
+                vector = "[" + ",".join(map(str, rhs)) + "]"
+                yield Case("linear-solve", f"linsolve({matrix_input(matrix)},{vector})", (matrix, rhs))
+            case 1:
+                operator = rng.choice(list(relations))
+                p, q = rng.randint(0, 3), rng.randint(0, 3)
+                n, m = rng.randint(0, 2), rng.randint(0, 2)
+                scale = a or 1
+                # Keep uncancelled poles and holes from common factors in the oracle.
+                numerator = scale * (x - b)**p * (x - c)**q * (x - d)**n
+                denominator = (x - d)**m
+                cuts = {cut for cut, degree in ((b, p), (c, q), (d, max(n, m))) if degree}
+                if (i // 6) % 5 == 0:
+                    numerator *= (x - b)**2 - 2
+                    cuts.update([b - s.sqrt(2), b + s.sqrt(2)])
+                left, right = (str(value).replace("**", "^") for value in (numerator, denominator))
+                yield Case("inequality", f"solve(({left})/({right}){operator}0,x)",
+                           (numerator, denominator, relations[operator], cuts))
+            case 2:
+                lead = s.Rational(a or 1, rng.randint(1, 4))
+                form = rng.choice(["vertex form", "horner form", "collected in x", "collected in y"])
+                polynomial = lead * x**2 + b * x + c
+                if form == "horner form":
+                    polynomial = lead * x**5 + b * x**3 + c * x + d
+                if form.startswith("collected"):
+                    polynomial = lead * x**2 * (y + 1) + b * x * y**2 + c * x * y + d * y
+                source = str(s.expand(polynomial)).replace("**", "^")
+                yield Case("polynomial-views", f"{source} as {form}", (polynomial, form.split()[0]))
+            case 3:
+                points = [(s.Rational(k, rng.randint(1, 3)), s.Rational(rng.randint(-12, 12), 3))
+                          for k in rng.sample(range(1, 15), rng.randint(2, 6))]
+                # Ensure distinct abscissas even after denominators are reduced.
+                points = list(dict(points).items())
+                if len(points) < 2:
+                    points.append((0, a))
+                rng.shuffle(points)
+                source = matrix_input(s.Matrix(points))
+                yield Case("interpolation", f"interpolate({source},x)", points)
+            case 4:
+                order = rng.randint(0, 7)
+                center = rng.choice([s.Integer(0), s.Rational(1, 2), s.Integer(a)])
+                shift = x - center
+                literal = f"(x-({center}))"
+                kind = rng.choice(["exp", "sin", "cos", "ln", "reciprocal"])
+                if kind == "ln":
+                    source, expression = f"ln(1+{literal})", s.log(1 + shift)
+                elif kind == "reciprocal":
+                    source, expression = f"1/(1-{literal})", 1 / (1 - shift)
+                else:
+                    source, expression = f"{kind}({literal})", getattr(s, kind)(shift)
+                yield Case("series", f"taylor({source},x,{center},{order})", (expression, center, order))
+            case 5:
+                modulus = rng.randint(2, 10)
+                exponent = rng.randint(-5, 12)
+                matrix = s.Matrix([[a, b], [c, d]])
+                if i % 4 == 1:
+                    matrix = s.Matrix([[1 + a * b, a], [b, 1]])
+                yield Case("modular-power", f"{matrix_input(matrix)}^{exponent} mod {modulus}",
+                           (matrix, exponent, modulus))
+
+
+def verify_linear(copy, status, matrix, rhs):
+    rank = matrix.rank()
+    if matrix.row_join(rhs).rank() != rank:
+        return copy is None and (status["coverage"], status["code"]) == ("proved-empty", "proved-empty")
+    if status["coverage"] != "complete" or status["code"] is not None or not isinstance(copy, str):
+        return False
+    family, _, condition = copy.partition("  (")
+    particular, *directions = family.split(" + ")
+    vectors, parameters = [], []
+    for term in directions:
+        match = re.fullmatch(r"(t[0-9]*)(\[[^\[\]]+\])", term)
+        if not match:
+            return False
+        parameters.append(match[1])
+        vectors.append(read_math(match[2]))
+    expected_condition = ", ".join(parameters) + " ∈ ℝ)" if parameters else ""
+    if condition != expected_condition or len(set(parameters)) != len(parameters):
+        return False
+    point = s.Matrix(read_math(particular))
+    basis = s.Matrix(matrix.cols, 0, []) if not vectors else s.Matrix(vectors).T
+    return (point.shape == (matrix.cols, 1)
+            and all(value.is_Rational for value in [*point, *basis])
+            and matrix * point == rhs
+            and basis.shape == (matrix.cols, matrix.cols - rank)
+            and basis.rank() == basis.cols and matrix * basis == s.zeros(matrix.rows, basis.cols))
+
+
+def verify_inequality(copy, status, conditions, numerator, denominator, relation, cuts):
+    poles = s.Poly(denominator, x).sqf_part().monic()
+    for condition in conditions:
+        predicate = condition["predicate"]
+        if condition["vanished"]:
+            return False
+        if predicate["kind"] == "notEqual" and predicate["symbol"] == "x":
+            guard = x - read_math(predicate["value"])
+        elif predicate["kind"] == "nonzero":
+            guard = read_math(predicate["expression"])
+        else:
+            return False
+        if poles.degree() == 0 or s.Poly(guard, x).sqf_part().monic() != poles:
+            return False
+    if copy is None and (status["coverage"], status["code"]) == ("proved-empty", "proved-empty"):
+        intervals = []
+    elif copy == "R" and status["coverage"] == "proved-all" and status["code"] is None:
+        intervals = [(-s.oo, s.oo, False, False)]
+    elif isinstance(copy, str) and status["coverage"] == "complete" and status["code"] is None:
+        intervals = []
+        for part in copy.split(" union "):
+            if part.startswith("{") and part.endswith("}"):
+                point = read_math(part[1:-1])
+                intervals.append((point, point, True, True))
+                continue
+            match = re.fullmatch(r"([\[(])([^,]+), ([^,]+)([\])])", part)
+            if not match:
+                return False
+            lo = -s.oo if match[2] == "-inf" else read_math(match[2])
+            hi = s.oo if match[3] == "inf" else read_math(match[3])
+            if lo >= hi or lo == -s.oo and match[1] == "[" or hi == s.oo and match[4] == "]":
+                return False
+            intervals.append((lo, hi, match[1] == "[", match[4] == "]"))
+    else:
+        return False
+    bounds = sorted({*cuts, *(end for lo, hi, _, _ in intervals for end in (lo, hi) if end.is_finite)})
+    samples = [*bounds, *((a + b) / 2 for a, b in zip(bounds, bounds[1:]))]
+    samples.extend([bounds[0] - 1, bounds[-1] + 1] if bounds else [0])
+    for point in samples:
+        den = denominator.subs(x, point)
+        expected = den != 0 and bool(relation(s.cancel(numerator.subs(x, point) / den), 0))
+        actual = any((lo < point or lo == point and lc) and (point < hi or point == hi and rc)
+                     for lo, hi, lc, rc in intervals)
+        if actual != expected:
+            return False
+    return True
+
+
+def verify_v12(case, row):
+    status, copy = row["status"], row["copy"]
+    if status["request"] != "completed":
+        return False
+    if case.family == "modular-power":
+        matrix, exponent, modulus = case.expected
+        if exponent < 0 and math.gcd(int(matrix.det()), modulus) != 1:
+            return status["validity"] == "undefined" and status["code"] == "undefined" and copy is None
+    if status["validity"] != "valid":
+        return False
+    expected_fidelity = "exact" if copy is not None else None
+    if row["displayFidelity"] != expected_fidelity or row["retainedFidelity"] != "exact":
+        return False
+    if case.family == "inequality":
+        return row["selectedForm"] == ("intervals" if copy is not None else None) and verify_inequality(
+            copy, status, row["conditions"], *case.expected)
+    if row["conditions"]:
+        return False
+    if case.family == "linear-solve":
+        return row["selectedForm"] == ("solutions" if copy is not None else None) and verify_linear(
+            copy, status, *case.expected)
+    if status["coverage"] != "complete" or status["code"] is not None or not isinstance(copy, str):
+        return False
+
+    match case.family:
+        case "polynomial-views":
+            polynomial, form = case.expected
+            return row["selectedForm"] == form and s.cancel(read_math(copy) - polynomial) == 0
+        case "interpolation":
+            actual = s.Poly(read_math(copy), x)
+            return (actual.degree() < len(case.expected)
+                    and all(actual.eval(at) == value for at, value in case.expected))
+        case "series":
+            expression, center, order = case.expected
+            body, _, tail = copy.rpartition("O(")
+            if not tail.endswith(")") or row["selectedForm"] != "series":
+                return False
+            polynomial = body.rstrip().removesuffix("+").strip()
+            actual = read_math(polynomial) if polynomial else 0
+            expected = s.series(expression, x, center, order + 1).removeO()
+            return (s.cancel(actual - expected) == 0
+                    and s.cancel(read_math(tail[:-1]) - (x - center)**(order + 1)) == 0)
+        case "modular-power":
+            if exponent < 0:
+                matrix = matrix.inv_mod(modulus)
+            expected = s.eye(matrix.rows)
+            for _ in range(abs(exponent)):
+                expected = (expected * matrix).applyfunc(lambda value: value % modulus)
+            return row["selectedForm"] == "residues" and s.Matrix(read_math(copy)) == expected
+    return False
+
+
 def verify(case, row):
     status = row["status"]
     if status["validity"] != "valid" or status["request"] != "completed":
@@ -238,11 +444,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=3000)
     parser.add_argument("--seed", type=int, default=7026)
+    parser.add_argument("--v12", action="store_true", help="run the six v1.2 property families")
     parser.add_argument("--sangi", type=Path, default=Path(__file__).resolve().parents[1] / ".build/debug/Sangi")
     args = parser.parse_args()
     if args.count < 1:
         parser.error("--count must be positive")
-    inputs = list(cases(args.count, random.Random(args.seed)))
+    generate, check = (v12_cases, verify_v12) if args.v12 else (cases, verify)
+    inputs = list(generate(args.count, random.Random(args.seed)))
     run = subprocess.run([args.sangi, "--eval", "--json", "-"],
                          input="".join(case.source + "\n" for case in inputs),
                          text=True, encoding="utf-8", capture_output=True, timeout=180)
@@ -258,7 +466,7 @@ def main():
         if row.get("schemaVersion") != 1 or row.get("input") != case.source:
             sys.exit(f"fuzz: unexpected response for {case.source}: {line}")
         try:
-            matches = verify(case, row)
+            matches = check(case, row)
         except (ArithmeticError, KeyError, SyntaxError, TypeError, ValueError) as error:
             print(f"{case.source}: oracle rejected answer: {error}")
             matches = False

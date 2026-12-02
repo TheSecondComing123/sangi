@@ -152,5 +152,37 @@
         "action": null
       }
     }
+  },
+  {
+    "id": "integral-regular-fixed",
+    "source": "integral(sin(x^3),0,1) to 10 dp",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "decimal",
+      "selectedForm": "decimal",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "decimal",
+        "latex"
+      ],
+      "answer": "≈ 0.2338452456",
+      "copy": "≈ 0.2338452456",
+      "slot": "estimated error < 10⁻¹⁰",
+      "estimatedError": "1.962e-13",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
   }
 ]

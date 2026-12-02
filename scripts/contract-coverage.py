@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit v1.1 spec entries against resolver/CLI contracts and offscreen copy checks."""
+"""Audit stdlib spec entries against resolver/CLI contracts and offscreen copy checks."""
 import argparse
 from collections import defaultdict
 from dataclasses import dataclass
@@ -12,17 +12,32 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "Tests"
 SPEC = ROOT / "docs/stdlib/spec.md"
-MIXED_TIER_ENTRIES = {
-    "2.5 isqrt / issquare (A15)",
-    "2.9 matrix power (ordinary)",
-    "2.10 cov / pcov (A17)",
+ADDITIONAL_ENTRIES = {
+    "v1.1": {"2.5 isqrt / issquare (A15)", "2.9 matrix power (ordinary)", "2.10 cov / pcov (A17)"},
+    "v1.2": {"2.7 domain (A14)", "2.8 checked quadrature and exact erf (A14)",
+             "2.9 certified eigenvalues (A14)", "A4 terminable worker"},
 }
 UI_CHECKS = {
     "2.12 Grammar": [("stdlib-connectors", "filler")],
     "2.12 Completion": [("stdlib-connectors", "suggestionDetails"), ("stdlib-matrix", "suggestions")],
     "2.12 Help (⌘?)": [("stdlib-help", "helpForms"), ("stdlib-help", "helpKeys")],
 }
-FORM_LABELS = {"latex": "LaTeX", "rref": "RREF", "bezout": "Bézout", "boolean": "true/false"}
+V12_UI_CHECKS = {
+    "2.12 Help (⌘?)": [("stdlib-help-v12", "helpPage", "library"),
+                       ("stdlib-help-v12", "helpRows", ["charpoly(matrix, variable)"]),
+                       ("stdlib-help-v12", "helpRows", []),
+                       ("stdlib-help-v12", "helpLibraryAnswer", "λ² − 5λ − 2"),
+                       ("stdlib-help-v12", "focusedSurface", "input")],
+    "A4 terminable worker": [("stdlib-worker", "pendingForm", "Factored"),
+                            ("stdlib-worker", "workerChildren", 1),
+                            ("stdlib-worker", "workerChildren", 0),
+                            ("stdlib-worker", "workerReaped", True),
+                            ("stdlib-worker", "status", "Stopped")],
+}
+FORM_LABELS = {"latex": "LaTeX", "rref": "RREF", "bezout": "Bézout", "boolean": "true/false",
+               "dms": "DMS", "iso-date": "ISO date", "utc": "UTC", "duration": "h:mm:ss",
+               "augmented-rref": "Augmented RREF", "expanded-trig": "Trig expanded",
+               "vertex": "Vertex form", "horner": "Horner form", "power-reduced": "Power-reduced"}
 RESULT_FIELDS = {"kind", "selectedForm", "rowForms", "answer", "copy", "retainedFidelity",
                  "displayFidelity", "conditions", "status"}
 STATUS_FIELDS = {"validity", "request", "coverage", "code"}
@@ -42,9 +57,9 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def spec_entries(path):
+def spec_entries(path, tier):
     """Section 2.12 has a column per release. Earlier tables put the tier last."""
-    entries = set(MIXED_TIER_ENTRIES)
+    entries = set(ADDITIONAL_ENTRIES[tier])
     section = None
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("### 2."):
@@ -53,8 +68,11 @@ def spec_entries(path):
             break
         elif line.startswith("|") and section is not None:
             cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
-            if (section == "2.12" and len(cells) == 3 and cells[0] not in {"item", "---"}
-                    or cells[-1].startswith("v1.1")):
+            if section == "2.12":
+                column = 1 if tier == "v1.1" else 2
+                if len(cells) == 3 and cells[0] not in {"item", "---"} and cells[column]:
+                    entries.add(f"{section} {cells[0]}")
+            elif tier in cells[-1] and (tier != "v1.1" or cells[-1].startswith(tier)):
                 entries.add(f"{section} {cells[0]}")
     return entries
 
@@ -87,15 +105,16 @@ def e2e_checks():
                 view_step = form = copy_step = None
             elif operation == "setting":
                 degrees = value.get("degrees", degrees)
-                row_step = view_step = form = copy_step = None
+                if set(value) != {"textSize"}:
+                    row_step = view_step = form = copy_step = None
             elif operation not in {"expect", "snap", "wait", "key"} or operation == "key" and value not in {"cmd-?"}:
                 source = row_step = view_step = form = copy_step = None
 
             expect = value if operation == "expect" else {}
             if operation == "snap" and isinstance(value, dict):
                 expect = value.get("expect", {})
-            for key in expect:
-                ui[path.stem, key].append(index)
+            for key, expected in expect.items():
+                ui[path.stem, key].append((index, expected))
             if "input" in expect and expect["input"] != source:
                 source = expect["input"]
                 row_step = view_step = form = copy_step = None
@@ -120,11 +139,14 @@ def e2e_checks():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--missing", action="store_true", help="print gaps only")
+    parser.add_argument("--v12", action="store_true", help="audit v1.2 additions")
     args = parser.parse_args()
-    manifest = read_json(TESTS / "stdlib-coverage.json")
+    tier = "v1.2" if args.v12 else "v1.1"
+    manifest = read_json(TESTS / ("stdlib-coverage-v12.json" if args.v12 else "stdlib-coverage.json"))
+    ui_checks = V12_UI_CHECKS if args.v12 else UI_CHECKS
     failures = []
     if SPEC.exists():
-        entries = spec_entries(SPEC)
+        entries = spec_entries(SPEC, tier)
         failures.extend(f"spec entry missing from audit: {name}" for name in sorted(entries - manifest.keys()))
         failures.extend(f"audit entry missing from spec: {name}" for name in sorted(manifest.keys() - entries))
 
@@ -139,7 +161,7 @@ def main():
     copies, ui = e2e_checks()
     count = 0
     for entry, ids in manifest.items():
-        if not ids:
+        if not ids and not (args.v12 and entry in ui_checks):
             failures.append(f"{entry}: no contract IDs")
         if not args.missing:
             print(entry)
@@ -162,6 +184,8 @@ def main():
                 # Older checks without a selected chip still assert answer, row and copy.
                 matches = [hit for hit in matches if hit.form == label
                            or selected == "base" and (hit.form or "").startswith("Base ")
+                           or selected == "binary-width" and re.fullmatch(r"Binary \([0-9]+-bit\)", hit.form or "")
+                           or selected == "duration-unit" and hit.form == expected["answer"].rsplit(" ", 1)[-1]
                            or hit.form is None and not request.get("form")]
             if not matches:
                 failures.append(f"{entry}: no row and copy assertion for {contract_id} ({row['source']})")
@@ -170,15 +194,17 @@ def main():
                                   for hit in matches)
                 print(f"  {contract_id}: {steps}")
             count += 1
-        for name, key in UI_CHECKS.get(entry, []):
-            if not ui[name, key]:
-                failures.append(f"{entry}: {name} is missing its {key} assertion")
+        for name, key, *value in ui_checks.get(entry, []):
+            steps = [index for index, actual in ui[name, key] if not value or [actual] == value]
+            if not steps:
+                evidence = f"={value[0]!r}" if value else ""
+                failures.append(f"{entry}: {name} is missing its {key}{evidence} assertion")
             elif not args.missing:
-                print(f"  {name} {key}: steps {', '.join(map(str, ui[name, key]))}")
+                print(f"  {name} {key}: steps {', '.join(map(str, steps))}")
     for failure in failures:
         print(failure, file=sys.stderr)
     if not failures:
-        print(f"{len(manifest)} v1.1 spec entries covered by {count} contract links and offscreen checks")
+        print(f"{len(manifest)} {tier} entries covered by {count} contract links and offscreen checks")
     return bool(failures)
 
 

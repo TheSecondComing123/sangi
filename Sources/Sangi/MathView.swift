@@ -169,20 +169,8 @@ struct MathView: View {
                     return index == 0 ? [assignment] : [comma(s), assignment]
                 }))
             }
-            var views: [AnyView] = []
-            if !names.isEmpty {
-                views.append(glyph("(", s))
-                for (index, name) in names.enumerated() {
-                    if index > 0 { views.append(comma(s)) }
-                    views.append(AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)))
-                }
-                views += [glyph(")", s), relation("=", s)]
-            }
-            views.append(matrix([particular], s))
-            for (parameter, vector) in zip(parameters, directions) {
-                views += [binary("+", s), glyph(Self.mathItalic("t") + parameter.dropFirst(), s), matrix([vector], s)]
-            }
-            return AnyView(row(views))
+            return AnyView(row(affineTerms(names: names, parameters: parameters, particular: particular,
+                                           directions: directions, size: s)))
         case .basis(let matrix, _):
             return matrix == .vector([]) ? glyph("{0}", s) : render(matrix, s)
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
@@ -404,16 +392,37 @@ struct MathView: View {
         }
     }
 
-    func wrappedSeries(width: CGFloat) -> some View {
-        let terms = if case .add(let terms) = node { terms } else { [node] }
-        let views = sumTerms(terms, size)
-        return SeriesLines(width: width) {
+    private func affineTerms(names: [String], parameters: [String], particular: [MathNode],
+                             directions: [[MathNode]], size s: CGFloat) -> [AnyView] {
+        var first: [AnyView] = []
+        if !names.isEmpty {
+            first.append(glyph("(", s))
+            for (index, name) in names.enumerated() {
+                if index > 0 { first.append(comma(s)) }
+                first.append(AnyView(render(.variable(name), s).foregroundStyle(Theme.ink3)))
+            }
+            first += [glyph(")", s), relation("=", s)]
+        }
+        first.append(matrix([particular], s))
+        return [AnyView(row(first))] + zip(parameters, directions).map { parameter, vector in
+            AnyView(row([binary("+", s), glyph(Self.mathItalic("t") + parameter.dropFirst(), s), matrix([vector], s)]))
+        }
+    }
+
+    func wrappedTerms(width: CGFloat) -> some View {
+        let views = switch node {
+        case .affineSolution(let names, let parameters, _, let particular, let directions):
+            affineTerms(names: names, parameters: parameters, particular: particular, directions: directions, size: size)
+        case .add(let terms): sumTerms(terms, size)
+        default: [render(node, size)]
+        }
+        return TermLines(width: width) {
             ForEach(views.indices, id: \.self) { views[$0] }
         }
     }
 
-    // Wrap between complete signed terms, keeping fractions upright and Big O intact.
-    private struct SeriesLines: Layout {
+    // Wrap between complete signed terms, keeping fractions, vectors and Big O intact.
+    private struct TermLines: Layout {
         let width: CGFloat
 
         private func frames(_ subviews: Subviews) -> [CGRect] {

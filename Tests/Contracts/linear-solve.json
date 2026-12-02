@@ -250,5 +250,37 @@
       }
     },
     "cliExit": 0
+  },
+  {
+    "id": "linear-two-parameters",
+    "source": "linsolve([1,2,3;2,4,6],[4,8])",
+    "request": {},
+    "expected": {
+      "kind": "solutions",
+      "selectedForm": "solutions",
+      "rowForms": [
+        "solutions",
+        "augmented-rref",
+        "latex"
+      ],
+      "requestedForm": null,
+      "selectedBy": "canonical",
+      "answer": "[4, 0, 0] + t1[−2, 1, 0] + t2[−3, 0, 1]",
+      "copy": "[4, 0, 0] + t1[-2, 1, 0] + t2[-3, 0, 1]  (t1, t2 ∈ ℝ)",
+      "slot": "Parameters are real",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
   }
 ]

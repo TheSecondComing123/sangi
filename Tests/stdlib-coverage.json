@@ -9,7 +9,7 @@
   "2.2 simplify": ["rewrites/simplify", "rewrites/guarded-trig"],
   "2.2 Rationalized (default rule)": ["rewrites/rationalize", "rewrites/radical-sin", "rewrites/radical-cos"],
   "2.2 Rectangular": ["complex/rectangular"],
-  "2.2 Polar": ["complex/polar-special-rad", "complex/polar-approx", "complex/polar-approx-rad"],
+  "2.2 Polar": ["complex/polar-special-rad", "complex/polar-special-deg", "complex/exact-phase", "complex/exact-phase-deg"],
   "2.2 Exponential": ["complex/exponential", "hardening/exponential-in-degrees"],
   "2.2 exact log nodes (default rule)": ["rewrites/exact-log"],
   "2.3 Fraction": ["numbers/fraction-request"],

@@ -387,5 +387,42 @@
       }
     },
     "cliExit": 0
+  },
+  {
+    "id": "marked-iso-date",
+    "source": "date 2024-03-01 as ISO date",
+    "request": {},
+    "expected": {
+      "kind": "date",
+      "requestedForm": "iso-date",
+      "selectedForm": "iso-date",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "date",
+        "iso-date",
+        "weekday"
+      ],
+      "namedForms": [],
+      "answer": "2024-03-01",
+      "copy": "2024-03-01",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "timezones": [
+      "America/New_York",
+      "Pacific/Auckland"
+    ]
   }
 ]

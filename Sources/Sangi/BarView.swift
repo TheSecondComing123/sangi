@@ -249,7 +249,12 @@ struct BarView: View {
 
     /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
     private func longRow(_ shown: BarModel.Shown) -> some View {
-        HStack(alignment: .top, spacing: Theme.rowGap) {
+        let copyWidth = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
+        let width = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap - copyWidth
+        let wrapAffineTerms = if case .affineSolution(_, let parameters, _, _, _) = shown.tree {
+            !parameters.isEmpty && answerSize.width > width
+        } else { false }
+        return HStack(alignment: .top, spacing: Theme.rowGap) {
             Text(answerOwnsRelation(shown) ? "" : shown.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
                 .foregroundStyle(shown.stale ? Theme.ink3 : Theme.fnc)
@@ -283,12 +288,10 @@ struct BarView: View {
                     .scrollIndicators(.never)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
-                } else if shown.form == .series, let tree = shown.tree {
-                    let copyWidth = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
-                    let width = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap - copyWidth
+                } else if (shown.form == .series || wrapAffineTerms), let tree = shown.tree {
                     ScrollView([.horizontal, .vertical]) {
                         MathView(node: tree, size: Theme.answerSize * scale, muted: shown.stale)
-                            .wrappedSeries(width: width).e2eGlyphs("answer")
+                            .wrappedTerms(width: width).e2eGlyphs("answer")
                     }
                     .scrollIndicators(.never)
                     .defaultScrollAnchor(.topLeading)
