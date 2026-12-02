@@ -2169,7 +2169,9 @@ struct Reading: Equatable {
     // libqalculate's bracket parser drops each singleton wrapper. vector()
     // preserves the distinction between [a], [[a]], and a before argument checks.
     private static func rewriteNativeGroups(_ source: String) -> String {
-        guard source.contains("[") || source.range(of: "charpoly", options: .caseInsensitive) != nil else { return source }
+        guard source.contains("[") || Words.polynomialProducerVariables.keys.contains(where: {
+            source.range(of: $0, options: .caseInsensitive) != nil
+        }) else { return source }
         struct Group {
             let open: Range<String.Index>
             let bracket: Bool
@@ -2178,7 +2180,7 @@ struct Reading: Equatable {
             var multiple = false
             var otherSeparators = false
             var rewrite = false
-            var characteristicCall = false
+            var formalVariableDefault: String?
             var commas: [String.Index] = []
         }
         let statisticsLists = statisticsListOpenings(in: source)
@@ -2192,9 +2194,9 @@ struct Reading: Equatable {
                 let parent = stack.last
                 stack.append(groups.count)
                 groups.append(Group(open: token.range, bracket: token.0 == "[", parent: parent,
-                                    characteristicCall: token.0 == "(" && previous.lowercased() == "charpoly"))
+                                    formalVariableDefault: token.0 == "(" ? Words.polynomialProducerVariables[previous.lowercased()] : nil))
             case "]", ")", "}":
-                if let index = stack.popLast(), token.0 == "]" || token.0 == ")" && groups[index].characteristicCall {
+                if let index = stack.popLast(), token.0 == "]" || token.0 == ")" && groups[index].formalVariableDefault != nil {
                     groups[index].close = token.range
                 }
             default:
@@ -2204,7 +2206,7 @@ struct Reading: Equatable {
                     groups[index].multiple = groups[index].multiple || token.0 == "," || otherSeparator
                     groups[index].otherSeparators = groups[index].otherSeparators || otherSeparator
                 }
-                if groups[index].characteristicCall, token.0 == ",", groups[index].commas.count < 2 {
+                if groups[index].formalVariableDefault != nil, token.0 == ",", groups[index].commas.count < 2 {
                     groups[index].commas.append(token.range.upperBound)
                 }
             }
@@ -2213,15 +2215,16 @@ struct Reading: Equatable {
         var edits: [(Range<String.Index>, String)] = []
         for index in groups.indices {
             let group = groups[index]
-            if group.characteristicCall, let close = group.close {
-                // The declaration is a formal variable. Matrix entries still use session bindings.
+            if let variable = group.formalVariableDefault,
+               let end = group.close?.lowerBound ?? (stack.last == index ? source.endIndex : nil) {
+                // Only the declaration is formal. Data entries still use session bindings.
                 if let comma = group.commas.first, group.commas.count == 1 {
-                    let declaration = Self.trimmed(source[comma..<close.lowerBound])
+                    let declaration = Self.trimmed(source[comma..<end])
                     if let name = bareSymbol(declaration) {
                         edits.append((declaration.indicesRange, "\"\(name)\""))
                     }
-                } else if group.commas.isEmpty, !Self.trimmed(source[group.open.upperBound..<close.lowerBound]).isEmpty {
-                    edits.append((close.lowerBound..<close.lowerBound, ", \"λ\""))
+                } else if group.commas.isEmpty, !Self.trimmed(source[group.open.upperBound..<end]).isEmpty {
+                    edits.append((end..<end, ", \"\(variable)\""))
                 }
             }
             let preservesStatisticsList = statisticsLists.contains(group.open.lowerBound) && !group.otherSeparators

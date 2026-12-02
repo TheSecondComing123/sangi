@@ -1364,6 +1364,7 @@ public:
 static bool unknownPolynomialWord(const MathStructure &m) {
     if (m.isSymbolic() && m.symbol().size() > 1)
         return m.symbol().find_first_not_of("xyz") != std::string::npos;
+    if (m.isFunction() && m.function()->referenceName() == "interpolate") return false;
     const size_t count = m.isFunction() && m.function()->referenceName() == "collect" && m.size()
         ? 1 : m.size();
     for (size_t i = 0; i < count; ++i)
@@ -1561,6 +1562,19 @@ struct RuntimeFailure {
 };
 static thread_local RuntimeFailure runtimeFailure;
 static thread_local bool usedSpectrumEstimate;
+
+struct InterpolationDataScope {
+    static thread_local bool active;
+    InterpolationDataScope() { active = true; }
+    ~InterpolationDataScope() { active = false; }
+};
+thread_local bool InterpolationDataScope::active = false;
+
+static bool blockedInterpolationCallback(const CalculatorSession *session) {
+    if (session || !InterpolationDataScope::active) return false;
+    runtimeFailure = {"Calculate the point data separately, then use it in interpolate", QALC_STATUS_UNSUPPORTED};
+    return true;
+}
 
 enum class DivisorOperation { count, sum, totient, list };
 static bool divisorFunction(const MathStructure &, DivisorOperation, MathStructure &, CalculatorSession * = nullptr);
@@ -2523,6 +2537,7 @@ static bool divisorFunction(const MathStructure &input, DivisorOperation operati
     if (bits <= 32) {
         values = calculate();
     } else {
+        if (blockedInterpolationCallback(session)) return false;
         const auto job = FlintJob<std::vector<mpz_class>>::start(calculate, session, false, session != nullptr);
         if (!job && session) session->owner().status = QALC_STATUS_BUSY;
         if (!job && !session) runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
@@ -2676,7 +2691,7 @@ public:
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve,
-                     matrixInvariant };
+                     matrixInvariant, interpolation };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2726,6 +2741,9 @@ public:
         c->addFunction(new MathCommand("linsolve", affineSystem, 2));
         c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
         c->addFunction(new MathCommand("nsolve", numericalSolve, 4));
+        auto *interpolate = new MathCommand("interpolate", interpolation, 1, 2);
+        interpolate->setDefaultValue(2, "\"x\"");
+        c->addFunction(interpolate);
         for (const char *name : {"together", "cancel", "apart", "zeros"})
             c->addFunction(new MathCommand(name, algebra, 1));
         for (const char *name : {"quotient", "remainder", "divrem"})
@@ -2746,6 +2764,10 @@ public:
         }
         if (operation == numericalSolve) {
             runtimeFailure = {"Use nsolve as a whole-line command", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
+        if (operation == interpolation) {
+            runtimeFailure = {"Use interpolate in a polynomial expression", QALC_STATUS_UNSUPPORTED};
             return 0;
         }
         if (operation == nullspace || operation == eigenvalues || operation == matrixInvariant)
@@ -2947,15 +2969,15 @@ static bool affineName(const std::string &name) {
         std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 128 || std::isalnum(c) || c == '_'; });
 }
 
-static MathStructure characteristicExpression(const CharacteristicPolynomial &polynomial) {
+static MathStructure polynomialExpression(const std::string &name, const std::vector<mpq_class> &coefficients) {
     MathStructure expression;
     expression.setType(STRUCT_ADDITION);
-    MathStructure variable(polynomial.variable, true);
+    MathStructure variable(name, true);
     // These three names have native unknowns. Session values use separate aliases.
-    if (polynomial.variable == "x" || polynomial.variable == "y" || polynomial.variable == "z")
-        variable.set(shared()->getActiveVariable(polynomial.variable));
-    for (size_t degree = polynomial.coefficients.size(); degree-- > 0;) {
-        const auto &coefficient = polynomial.coefficients[degree];
+    if (name == "x" || name == "y" || name == "z")
+        variable.set(shared()->getActiveVariable(name));
+    for (size_t degree = coefficients.size(); degree-- > 0;) {
+        const auto &coefficient = coefficients[degree];
         if (coefficient == 0) continue;
         if (!degree) {
             expression.addChild(MathStructure(rationalNumber(coefficient)));
@@ -2971,6 +2993,7 @@ static MathStructure characteristicExpression(const CharacteristicPolynomial &po
         }
         expression.addChild(term);
     }
+    if (!expression.size()) return MathStructure(0);
     if (expression.size() == 1) return expression[0];
     return expression;
 }
@@ -3292,6 +3315,7 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
     if (rows * columns <= 16 && workBits <= 256 && mpz_sizeinbase(modulus.get_mpz_t(), 2) <= 64) {
         calculated = compute();
     } else {
+        if (blockedInterpolationCallback(session)) return 0;
         const auto job = FlintJob<linear::Result>::start(std::move(compute), session);
         if (!job) {
             if (!session || session->running())
@@ -3321,7 +3345,7 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
     if (eig) return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
     if (charpoly) {
         CharacteristicPolynomial polynomial{std::move(variable), std::move(calculated->coefficients)};
-        result = characteristicExpression(polynomial);
+        result = polynomialExpression(polynomial.variable, polynomial.coefficients);
         if (characteristic) *characteristic = std::make_shared<CharacteristicPolynomial>(std::move(polynomial));
         return 1;
     }
@@ -6464,7 +6488,7 @@ public:
             }
             in >> std::ws;
             if (!in.eof() || polynomial.coefficients.back() != 1) return {};
-            value.exact = characteristicExpression(polynomial);
+            value.exact = polynomialExpression(polynomial.variable, polynomial.coefficients);
             value.characteristic = std::make_shared<CharacteristicPolynomial>(std::move(polynomial));
             return value;
         }
@@ -7225,8 +7249,12 @@ public:
         this->options.parse_options.preserve_format = true;
     }
 
-    void read(const MathStructure &m, Conditions &conditions) {
+    void readInput(const MathStructure &m, Conditions &conditions) {
         collect(m, conditions, simplify);
+    }
+
+    void read(const MathStructure &m, Conditions &conditions) {
+        readInput(m, conditions);
         for (const auto &pasted : request.pastedGuards) {
             auto guard = parse(pasted.expression);
             if (!domainCanEvaluate(guard)) { invalidPaste = true; continue; }
@@ -7378,6 +7406,147 @@ static std::string visibleDomain(const std::vector<polynomial::Condition> &condi
 static bool rationalFits(const mpq_class &q, size_t bits) {
     return mpz_sizeinbase(mpq_numref(q.get_mpq_t()), 2) <= bits &&
         mpz_sizeinbase(mpq_denref(q.get_mpq_t()), 2) <= bits;
+}
+
+static bool interpolatePoints(MathStructure &call, CalculatorSession &session, const EvaluationOptions &eo) {
+    auto &request = session.owner();
+    if (call.size() < 1 || call.size() > 2) {
+        runtimeFailure = {"Write interpolate(points, x)"};
+        return false;
+    }
+    const auto variable = call.size() == 2 ? symbolName(call[1]) : std::string("x");
+    if (!polynomialVariable(variable) || (call.size() == 2 && !call[1].isSymbolic())) {
+        runtimeFailure = {"Use one letter from A–Z or a–z as the polynomial variable"};
+        return false;
+    }
+    const auto pointLimit = [] {
+        runtimeFailure = {"Interpolation is limited to 32 points", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    };
+    const auto &input = call[0];
+    if (input.isVector() && input.size() > polynomial::interpolationPointLimit) return pointLimit();
+
+    const char *exactPoints = "Interpolation needs finite exact rational coordinates";
+    if (request.approximateInput) {
+        runtimeFailure = {exactPoints};
+        return false;
+    }
+    auto *c = shared();
+    auto exact = eo;
+    exact.approximation = APPROXIMATION_EXACT;
+    c->beginTemporaryStopMessages();
+    RetainedDomain domain(c, request, exact);
+    std::vector<polynomial::Condition> conditions;
+    MathStructure data;
+    {
+        // Nested libqalculate callbacks cannot release the calculator lane while
+        // waiting for a worker. Already evaluated matrices and scalars are fine.
+        InterpolationDataScope scope;
+        domain.readInput(input, conditions);
+        if (!domain.violated && !domain.tooLarge && conditions.empty()) data = evaluated(input, exact);
+    }
+    std::vector<CalculatorMessage> messages;
+    c->endTemporaryStopMessages(false, &messages);
+    if (!session.running() || !runtimeFailure.message.empty()) return false;
+    if (domain.tooLarge) {
+        runtimeFailure = {"Too many conditions", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    if (domain.violated || !conditions.empty() || std::any_of(messages.begin(), messages.end(), [](auto &issue) {
+        return issue.type() == MESSAGE_ERROR || issue.type() == MESSAGE_WARNING;
+    })) {
+        runtimeFailure = {exactPoints};
+        return false;
+    }
+    if (data.isVector() && data.size() > polynomial::interpolationPointLimit) return pointLimit();
+    if (!data.isMatrix() || !data.rows() || data.columns() != 2) {
+        runtimeFailure = {"Interpolation needs rows of two coordinates"};
+        return false;
+    }
+
+    std::vector<polynomial::Point> points;
+    points.reserve(data.rows());
+    size_t workBits = 0;
+    for (size_t i = 0; i < data.rows(); ++i) {
+        const auto &row = data[i];
+        if (!isExactRational(row[0]) || !isExactRational(row[1])) {
+            runtimeFailure = {exactPoints};
+            return false;
+        }
+        if (oversizedExact(row[0], 512) || oversizedExact(row[1], 512)) {
+            runtimeFailure = {"Interpolation coordinates are limited to 512 bits", QALC_STATUS_SIZE_LIMIT};
+            return false;
+        }
+        mpq_class x(row[0].number().internalRational()), y(row[1].number().internalRational());
+        const auto duplicate = std::find_if(points.begin(), points.end(), [&](const auto &point) { return point.first == x; });
+        if (duplicate != points.end()) {
+            if (duplicate->second == y) continue;
+            auto label = x.get_str();
+            if (label.front() == '-') label.replace(0, 1, "−");
+            runtimeFailure = {"Two points share x = " + label + " with different y"};
+            return false;
+        }
+        for (const auto &q : {x.get_mpq_t(), y.get_mpq_t()})
+            workBits += mpz_sizeinbase(mpq_numref(q), 2) + mpz_sizeinbase(mpq_denref(q), 2);
+        points.emplace_back(std::move(x), std::move(y));
+    }
+    // Pairwise differences and products of their denominators drive the
+    // interpolation cost even when every individual coordinate is small.
+    if (workBits > 8192) {
+        runtimeFailure = {"Interpolation coordinates exceed the exact calculation limit", QALC_STATUS_SIZE_LIMIT};
+        return false;
+    }
+    auto work = FlintJob<polynomial::Interpolation>::start([points = std::move(points)] {
+        return polynomial::interpolate(points);
+    }, &session, true);
+    if (!work) {
+        if (session.running()) runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+        return false;
+    }
+    const auto answer = work->wait(session, request.deadline, true);
+    if (!answer) return false;
+    switch (answer->status) {
+        case polynomial::Interpolation::Status::tooLarge:
+            runtimeFailure = {"Interpolation exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT};
+            return false;
+        case polynomial::Interpolation::Status::verificationFailed:
+            runtimeFailure = {"Couldn't verify the interpolation", QALC_STATUS_UNSUPPORTED};
+            return false;
+        case polynomial::Interpolation::Status::ok:
+            call = polynomialExpression(variable, answer->coefficients);
+            return true;
+    }
+}
+
+// Resolve eager uses before entering a libqalculate callback so FLINT waits
+// can release the calculator lane. Do not evaluate an unused branch.
+template<class Resolve>
+static bool resolveInterpolationCalls(MathStructure &m, MathFunction *function, Resolve &resolve) {
+    if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return false;
+    if (m.isFunction()) {
+        if (m.function() == function) return resolve(m);
+        const auto id = m.function()->id();
+        if ((id == FUNCTION_ID_REPLACE || id == FUNCTION_ID_DIFFERENTIATE || id == FUNCTION_ID_SOLVE) && m.size() >= 2) {
+            if (!resolveInterpolationCalls(m[0], function, resolve)) return false;
+            m.childUpdated(1);
+            const auto name = symbolName(m[1]);
+            if (!name.empty())
+                if (const auto *symbol = findAlgebraSymbol(m[0], name)) {
+                    m[1].set(*symbol);
+                    m.childUpdated(2);
+                }
+            return true;
+        }
+        if (polynomialCommand(m) == PolynomialForm::automatic && id != FUNCTION_ID_VECTOR) return false;
+    } else if (!m.isVector() && !m.isAddition() && !m.isMultiplication() && !m.isPower() &&
+               !m.isDivision() && !m.isInverse() && !m.isNegate() && !m.isComparison()) return false;
+    bool changed = false;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (resolveInterpolationCalls(m[i], function, resolve)) {
+            m.childUpdated(i + 1);
+            changed = true;
+        }
+    return changed;
 }
 
 // Read the authored operators before simplification can erase a variable divisor
@@ -8272,6 +8441,34 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (condition.symbol == retainedSet->solutionVariable && retainedSet->exact.size()) condition.vanished = false;
         return emitSet(retainedSet->solutionVariable, retainedSet->complexSet, retainedSet->exact);
     }
+    auto *interpolationFunction = c->getActiveFunction("interpolate");
+    const bool interpolationCall = !formatOnly && parsed.isFunction() && parsed.function() == interpolationFunction;
+    std::vector<MathStructure> interpolated;
+    if (!formatOnly && parsed.containsFunction(interpolationFunction)) {
+        auto resolve = [&](MathStructure &call) {
+            if (!interpolatePoints(call, session, eo)) return false;
+            interpolated.push_back(call);
+            return true;
+        };
+        resolveInterpolationCalls(parsed, interpolationFunction, resolve);
+        if (!session.running() || !runtimeFailure.message.empty()) {
+            c->endTemporaryStopMessages(false);
+            return nullptr;
+        }
+    }
+    const bool resolvedInterpolation = !interpolated.empty();
+    auto reuseInterpolation = [&](MathStructure &expression) {
+        if (!resolvedInterpolation) return;
+        auto next = interpolated.begin();
+        auto replace = [&](MathStructure &call) {
+            if (next == interpolated.end()) return false;
+            call = *next++;
+            return true;
+        };
+        // The symbol-only parse changes how units are read around the calls.
+        // Reuse the original exact values, in call order, inside that tree.
+        resolveInterpolationCalls(expression, interpolationFunction, replace);
+    };
     const bool solveEquality = isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 &&
         parsed[0].isComparison() && parsed[0].comparisonType() == COMPARISON_EQUALS;
     const bool retainedAlgebra = request.formatted && request.formatted->algebra;
@@ -8292,7 +8489,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         const bool algebraicRatio = hasUnit(parsed) && hasAlgebraicDivisor(parsed);
         const bool trySymbolForm = (preferred != PolynomialForm::automatic || algebraicRatio || boundAlgebra) &&
             !requested && !explicitCommand && hasUnit(parsed) && !containsUnitQuantity(parsed);
-        if (requested || explicitCommand || parsed.containsUnknowns() || boundAlgebra ||
+        if (requested || explicitCommand || interpolationCall || parsed.containsUnknowns() || boundAlgebra ||
             trySymbolForm || retainedAlgebra || prefersView || nestedCollect) {
             if (viewCommand && parsed.size() && containsUnitQuantity(parsed[0])) {
                 c->endTemporaryStopMessages(false);
@@ -8304,6 +8501,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 auto symbols = eo.parse_options;
                 symbols.units_enabled = false;
                 parsed = c->parse(from, symbols);
+                reuseInterpolation(parsed);
             }
             PolynomialSyntax syntax{c, request, eo};
             std::vector<Expression> arguments;
@@ -8375,7 +8573,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 if (unknownPolynomialWord(viewCommand && checked.isFunction() && checked.size() ? checked[0] : checked))
                     valid = false;
             }
-            if (valid && !solveEquality && !retainedAlgebra && !requested && !factor && !expand &&
+            if (valid && !solveEquality && !retainedAlgebra && !requested && !factor && !expand && !interpolationCall &&
                 !prefersView && !nestedCollect && command == PolynomialForm::automatic &&
                 linearDegree(arguments.front()) <= 1) valid = false;
             if (syntax.tooLarge && (solveEquality || ((requested || explicitCommand || parsed.containsUnknowns()) &&
@@ -8388,13 +8586,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 return syntax.tooLarge ? fail("Polynomial exceeds the exact algebra size limit", QALC_STATUS_SIZE_LIMIT)
                                        : fail("Use polynomials with rational coefficients");
             }
-            if (valid && (requested || explicitCommand || !syntax.variables.empty() || retainedAlgebra ||
+            if (valid && (requested || explicitCommand || interpolationCall || !syntax.variables.empty() || retainedAlgebra ||
                 preferred == PolynomialForm::horner || !collectVariable.empty() || nestedCollect)) {
                 auto mode = solveEquality ? PolynomialForm::zeros : command;
                 if (!solveEquality && !gcd && command < PolynomialForm::quotient) {
                     if (requested) mode = static_cast<PolynomialForm>(form);
                     else if (factor) mode = PolynomialForm::factored;
-                    else if (expand || nestedCollect) mode = PolynomialForm::expanded;
+                    else if (expand || nestedCollect || interpolationCall) mode = PolynomialForm::expanded;
                 }
                 auto work = previous ? previous->polynomial : nullptr;
                 if (!work || work->arguments != arguments || work->form != mode ||
@@ -8651,7 +8849,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     MathStructure result, prepared(parsed);
     RewriteProgress rewriteProgress;
     bool preserveSymbolic = false;
-    bool boolean = false, changed = false, composite_modulus = false;
+    bool boolean = false, changed = resolvedInterpolation, composite_modulus = false;
     IntegerForm integerForm = IntegerForm::none;
     std::vector<std::string> bezoutOperands;
     std::optional<NormalTail> normalTail;
@@ -8771,6 +8969,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         if (degrees) {
             prepared = c->parse(from, angleSyntax);
+            reuseInterpolation(prepared);
             for (size_t i = 1; i < prepared.size(); ++i) {
                 if (applyAngleDefaults(c, prepared[i], true)) prepared.childUpdated(i + 1);
             }
@@ -8785,8 +8984,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         eo.approximation = APPROXIMATION_EXACT;
         eo.parse_options.angle_unit = ANGLE_UNIT_NONE;
     } else if (!undefined && !factor && !expand && parsed.containsUnknowns()) {
-        if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT))
+        if (trig && degrees && !isCall(parsed, FUNCTION_ID_SOLVE) && !isCall(parsed, FUNCTION_ID_LIMIT)) {
             prepared = c->parse(from, angleSyntax);
+            reuseInterpolation(prepared);
+        }
         if (simplify || nestedRewrite)
             changed |= prepareRewrites(c, prepared, degrees, simplify, rewriteProgress);
         preserveSymbolic = units.empty() && !substitutesNumericValue(parsed) && !rewriteScopeBoundary(parsed) &&
@@ -9905,7 +10106,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     if (exactSymbolicCalls) groupAngleScale(c, display);
     PrintOptions text_options = po;
-    if (nestedCharacteristic) text_options.allow_non_usable = true;
+    if (nestedCharacteristic || resolvedInterpolation) text_options.allow_non_usable = true;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
         text_options.exp_display = EXP_POWER_OF_10;
     std::string componentTree, complexTree, complexText;
@@ -10087,7 +10288,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
             json += ']';
-        } else write(json, display, po, false, nestedCharacteristic);
+        } else write(json, display, po, false, nestedCharacteristic || resolvedInterpolation);
     }
     if (!json.empty() && matrixForm == MatrixForm::rref) json = "[\"rref\"," + json + ']';
     if (!json.empty() && matrixForm == MatrixForm::basis)

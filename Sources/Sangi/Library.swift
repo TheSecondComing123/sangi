@@ -145,6 +145,7 @@ struct LibraryEntry: Sendable {
         .init("fpart x", "fractional part", "fpart(-8/3)", aliases: ["frac"]),
         .init("isqrt n", "floor of the square root", "isqrt(27)"),
         .init("issquare n", "test for a perfect square", "issquare(36)"),
+        .init("interpolate points x", "polynomial through points", "interpolate([0,1;1,2;2,5], x)", note: "defaults to x"),
         .init("rem a b", "remainder after truncating division", "rem(-17, 5)"),
     ]
 

@@ -719,4 +719,61 @@ Result evaluate(const std::vector<Expression> &arguments, const std::vector<std:
         return result;
     }
 }
+
+Interpolation interpolate(const std::vector<Point> &points) {
+    struct Coordinates {
+        std::array<fmpq, interpolationPointLimit> x, y;
+        explicit Coordinates(const std::vector<Point> &points) {
+            for (size_t i = 0; i < x.size(); ++i) {
+                fmpq_init(&x[i]);
+                fmpq_init(&y[i]);
+            }
+            for (size_t i = 0; i < points.size(); ++i) {
+                fmpq_set_mpq(&x[i], points[i].first.get_mpq_t());
+                fmpq_set_mpq(&y[i], points[i].second.get_mpq_t());
+            }
+        }
+        ~Coordinates() {
+            for (size_t i = 0; i < x.size(); ++i) {
+                fmpq_clear(&x[i]);
+                fmpq_clear(&y[i]);
+            }
+        }
+    } coordinates(points);
+    using Status = Interpolation::Status;
+    Univariate polynomial;
+    if (!fmpq_poly_interpolate_fmpq_vec(polynomial.value, coordinates.x.data(), coordinates.y.data(), points.size()))
+        return {Status::verificationFailed, {}};
+
+    // The polynomial renderer works with a common denominator and bounded integer
+    // numerators. Apply that same limit before converting to calculator structures.
+    if (fmpz_bits(fmpq_poly_denref(polynomial.value)) > 4096) return {Status::tooLarge, {}};
+    const auto length = fmpq_poly_length(polynomial.value);
+    size_t displayBytes = 0;
+    for (slong i = 0; i < length; ++i) {
+        const auto *numerator = fmpq_poly_numref(polynomial.value) + i;
+        if (fmpz_bits(numerator) > 4096) return {Status::tooLarge, {}};
+        if (!fmpz_is_zero(numerator)) displayBytes += fmpz_sizeinbase(numerator, 10) + 12;
+    }
+    if (displayBytes + fmpz_sizeinbase(fmpq_poly_denref(polynomial.value), 10) > 12'000)
+        return {Status::tooLarge, {}};
+
+    Interpolation result;
+    result.coefficients.reserve(length);
+    fmpq_t value;
+    fmpq_init(value);
+    for (size_t i = 0; i < points.size(); ++i) {
+        fmpq_poly_evaluate_fmpq(value, polynomial.value, &coordinates.x[i]);
+        if (!fmpq_equal(value, &coordinates.y[i])) {
+            fmpq_clear(value);
+            return {Status::verificationFailed, {}};
+        }
+    }
+    for (slong i = 0; i < length; ++i) {
+        fmpq_poly_get_coeff_fmpq(value, polynomial.value, i);
+        fmpq_get_mpq(result.coefficients.emplace_back().get_mpq_t(), value);
+    }
+    fmpq_clear(value);
+    return result;
+}
 }

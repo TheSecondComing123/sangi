@@ -141,3 +141,92 @@ import Testing
     #expect(qalc_flint_started() == jobs)
     #expect(original.view?.copyText?.hasPrefix("x^32 + 32*x^31") == true)
 }
+
+@Test func interpolationRejectsConflictingDuplicateAbscissas() async {
+    let resolver = Resolver()
+    let conflict = await resolver.evaluate(EvaluationInput("interpolate([1/2,2;2/4,3], x)"))
+    #expect(conflict.status.validity == .invalidInput)
+    #expect(conflict.status.info?.message == "Two points share x = 1/2 with different y")
+    #expect(conflict.view == nil)
+    let consistent = await resolver.evaluate(EvaluationInput("interpolate([1/2,2;2/4,6/3;3/2,4])"))
+    #expect(consistent.view?.copyText == "2*x + 1")
+}
+
+@Test func interpolationPassesThroughEveryPoint() async throws {
+    let engine = Engine()
+    let resolver = Resolver(engine: engine)
+    let points = [("3/2", "4/3"), ("-2", "5/7"), ("1/3", "-5/2"), ("0", "3/5")]
+    let source = "interpolate([" + points.map { "\($0.0),\($0.1)" }.joined(separator: ";") + "], t)"
+    let result = await resolver.evaluate(EvaluationInput(source))
+    #expect(result.metadata.retainedFidelity == .exact && result.metadata.conditions.isEmpty)
+    let retained = try #require(result.value)
+    for (x, y) in points {
+        let expected = await engine.evaluate(y)
+        let actual = await engine.evaluate("replace(P,t,\(x))", bindings: ["P": retained])
+        #expect(!actual.isError && actual.tree == expected.tree, Comment(rawValue: x))
+    }
+    let exported = await resolver.view(FormRequest(.latex), of: result)
+    #expect(exported.value === retained && exported.view?.displayFidelity == .exact)
+    let reducible = await resolver.evaluate(EvaluationInput("interpolate([0,-1;1,0;2,3], x)"))
+    let factored = await resolver.view(FormRequest(.factored), of: reducible)
+    #expect(factored.value === reducible.value && factored.view?.copyText == "(x - 1)*(x + 1)")
+    let composed = await resolver.evaluate(EvaluationInput("coefficients(1 + interpolate([0,-1;1,0;2,3]), x)"))
+    #expect(composed.view?.copyText == "[1, 0, 0]")
+    let quotient = await resolver.evaluate(EvaluationInput("quotient(t^2-1+interpolate([[0,0]]),t-1)"))
+    #expect(quotient.view?.copyText == "'t' + 1")
+    let formal = await resolver.evaluate(EvaluationInput("interpolate([0,1;1,2;2,5],e)+e"))
+    #expect(formal.view?.copyText == "'e'^2 + e + 1")
+    let determinant = await engine.evaluate("det(identity(5))", captureValue: true)
+    let ordinate = try #require(determinant.value)
+    let bound = await engine.evaluate("interpolate([0,x;1,2], x)", bindings: ["x": ordinate], canonical: true)
+    #expect(bound.tree?.exactCopy(.plain) == "x + 1")
+}
+
+@Test func interpolationValidatesCoordinatesAndPointLimit() async {
+    let resolver = Resolver()
+    for operand in ["[]", "[0,1]", "[1,2;3,4,5]", "[0,1;1,∞]", "[0,1;1,1/0]", "[0,1;1,0/0]",
+                    "[0,1;1,pi]", "[0,1;1,sqrt(2)]", "[0,1;1,2+i]", "[0,1;1,2 m]", "[0,1;1,x/x]",
+                    "[0,1;1,interval(1,2)]"] {
+        let invalid = await resolver.evaluate(EvaluationInput("interpolate(\(operand), x)"))
+        #expect(invalid.status.validity == .invalidInput && invalid.value == nil, Comment(rawValue: operand))
+    }
+    let single = await resolver.evaluate(EvaluationInput("interpolate([[2,sqrt(4)]], x)"))
+    #expect(single.view?.copyText == "2")
+    let zero = await resolver.evaluate(EvaluationInput("interpolate([1,0;2,0], x)"))
+    #expect(zero.view?.copyText == "0")
+    let unfinished = await resolver.evaluate(EvaluationInput("interpolate([0,1;1,2;2,5], t"))
+    #expect(unfinished.view?.text == "t² + 1")
+    let rows = (0..<32).map { "\($0),\($0 * $0 + 1)" }.joined(separator: ";")
+    let limit = await resolver.evaluate(EvaluationInput("interpolate([\(rows)], x)"))
+    #expect(limit.view?.copyText == "x^2 + 1")
+    let overCount = await resolver.evaluate(EvaluationInput("interpolate([\(rows);0,1], x)"))
+    #expect(overCount.status.info?.code == "size-limit")
+    let overBits = await resolver.evaluate(EvaluationInput("interpolate([0,1;1,2^512], x)"))
+    #expect(overBits.status.info?.code == "size-limit")
+    let nestedWork = await resolver.evaluate(EvaluationInput("interpolate([0,det(identity(5));1,2], x)"))
+    #expect(nestedWork.status.validity == .unsupported)
+    #expect(nestedWork.status.info?.message == "Calculate the point data separately, then use it in interpolate")
+}
+
+@Test func interpolationWaitsOutsideCalculatorAndHonorsStopAndDeadline() async throws {
+    let engine = Engine()
+    let input = "interpolate([0,1;1,2;2,5], x)"
+    for timeout in [false, true] {
+        let hold = FlintHold(1)
+        let work = Task { await engine.evaluate(input, captureValue: true, canonical: true, hold: hold) }
+        defer { work.cancel(); hold.release() }
+        try #require(await hold.reached())
+        #expect(await engine.evaluate("1+2").text == "3")
+        if timeout { hold.expire() } else { work.cancel() }
+        let interrupted = await work.value
+        #expect(interrupted.text.isEmpty && interrupted.value == nil)
+        if timeout {
+            #expect(interrupted.nativeStatus == QALC_STATUS_TIMEOUT && interrupted.checkpoint == nil)
+        } else {
+            #expect(interrupted.stopped)
+        }
+        hold.release()
+        try #require(await hold.reached(finished: true))
+    }
+    #expect(await engine.evaluate(input).text == "x² + 1")
+}

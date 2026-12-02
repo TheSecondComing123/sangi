@@ -55,5 +55,25 @@
   {"type":"horner f"},
   {"expect":{"suggestion":"horner form","ghost":"orm"}},
   {"key":"tab"},
-  {"expect":{"form":"Horner form","answer":"((2x − 3)x + 4)x − 5"}}
+  {"expect":{"form":"Horner form","answer":"((2x − 3)x + 4)x − 5"}},
+
+  {"key":"cmd-a"},
+  {"type":"interp"},
+  {"expect":{"suggestion":"interpolate(points, x)","suggestionDetails":["polynomial through points"]}},
+  {"key":"tab"},
+  {"expect":{"input":"interpolate(","argument":"Argument 1: points","status":null}},
+  {"type":"[0,1;1,2;2,5], "},
+  {"expect":{"argument":"x defaults to x"}},
+  {"type":"x"},
+  {"expect":{"input":"interpolate([0,1;1,2;2,5], x","answer":"x² + 1","status":null}},
+
+  {"key":"cmd-a"},
+  {"paste":"interpolate([0,1;1,2;2,5], x)"},
+  {"snap":{"name":"interpolation","expect":{"form":"Expanded","answer":"x² + 1","forms":["Expanded","LaTeX"],"status":null,"approximate":false,"canCopy":true}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"x^2 + 1","clipboardPayload":true}},
+
+  {"key":"cmd-a"},
+  {"paste":"interpolate([1,2;1,3], x)"},
+  {"snap":{"name":"interpolation-conflict","expect":{"status":"Two points share x = 1 with different y","statusKind":"error","canCopy":false}}}
 ]

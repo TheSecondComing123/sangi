@@ -1,6 +1,8 @@
 #pragma once
 
+#include <gmpxx.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace polynomial {
@@ -47,4 +49,14 @@ struct Result {
 
 Result evaluate(const std::vector<Expression> &arguments, const std::vector<std::string> &variables, Form form,
                 Form preferred = Form::automatic, const std::string &variable = {});
+
+constexpr size_t interpolationPointLimit = 32;
+using Point = std::pair<mpq_class, mpq_class>;
+struct Interpolation {
+    enum class Status { ok, tooLarge, verificationFailed } status = Status::ok;
+    std::vector<mpq_class> coefficients;
+};
+
+// The bridge supplies bounded, nonempty points with distinct abscissas.
+Interpolation interpolate(const std::vector<Point> &points);
 }

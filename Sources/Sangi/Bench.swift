@@ -204,12 +204,18 @@ enum Bench {
                 return "(2^511+\(offset))/(2^255+\(denominatorOffset))"
             }.joined(separator: ",")
         }.joined(separator: ";") + "]"
+        // Nearby rationals with distinct wide denominators stress interpolation
+        // at the point cap and close to the aggregate coordinate bit budget.
+        let points = (0..<32).map { i in
+            "(2^58+\(i))/(2^59+\(2 * i + 1)),(2^61+\(i * i * i))/(2^62+\(4 * i + 1))"
+        }.joined(separator: ";")
         let probes = [
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
             ("poly-degree", "expand((x+1)^128)"),
             ("poly-horner", "(x+1)^128 as horner form"),
             ("poly-coefficients", "coefficients((x+1)^128,x)"),
+            ("poly-interpolation", "interpolate([\(points)],x)"),
             ("poly-terms", "expand(\(powers("x"))*\(powers("y")))"),
             ("poly-coefficient", "expand(\(String(repeating: "9", count: 1233))*x^2+1)"),
             ("poly-variables", "expand((w+x+y+z)^6)"),
@@ -235,7 +241,9 @@ enum Bench {
             let nativeTime = qalc_flint_max_nanoseconds()
             let displayLimited = name == "characteristic-polynomial" && nativeTime > 0 &&
                 answer.message == "Answer is too large to display"
-            guard displayLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {
+            let interpolationLimited = name == "poly-interpolation" && nativeTime > 0 &&
+                answer.message == "Interpolation exceeds the exact algebra size limit"
+            guard displayLimited || interpolationLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {
                 throw Failure(description: "\(name) failed: \(answer.message ?? "no answer")")
             }
             scores.append(Sample(name, [now() - start], flintMilliseconds: Double(nativeTime) / 1_000_000))

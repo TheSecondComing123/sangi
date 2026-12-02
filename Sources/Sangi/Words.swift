@@ -28,6 +28,7 @@ struct FormWord: Sendable {
 enum Words {
     static let connectors: Set<String> = ["as", "in", "to", "into", "->", "→"]
     static let arrows: Set<String> = ["->", "→"]
+    static let polynomialProducerVariables = ["charpoly": "λ", "interpolate": "x"]
     static var leadingFiller: Regex<(Substring, Substring)> { /\s*(what\s+is|find|compute|express|write|convert|show)\s+/.ignoresCase() }
     static var article: Regex<Substring> { /(?:a|an|the)\s+/.ignoresCase() }
     static var trailingFiller: Regex<(Substring, Substring)> { /\s+(form|notation|number)$/.ignoresCase() }

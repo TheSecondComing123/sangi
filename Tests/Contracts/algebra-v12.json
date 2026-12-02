@@ -176,5 +176,95 @@
       }
     },
     "cliExit": 0
+  },
+  {
+    "id": "interpolate",
+    "source": "interpolate([0,1;1,2;2,5], x)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "x² + 1",
+      "copy": "x^2 + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "interpolate-dup-consistent",
+    "source": "interpolate([0,1;1,2;2/2,6/3;2,5], x)",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": null,
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "x² + 1",
+      "copy": "x^2 + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "interpolate-dup-conflict",
+    "source": "interpolate([1,2;2/2,3], x)",
+    "request": {},
+    "expected": {
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Two points share x = 1 with different y"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "interpolate-cap",
+    "source": "interpolate([0,0;1,1;2,2;3,3;4,4;5,5;6,6;7,7;8,8;9,9;10,10;11,11;12,12;13,13;14,14;15,15;16,16;17,17;18,18;19,19;20,20;21,21;22,22;23,23;24,24;25,25;26,26;27,27;28,28;29,29;30,30;31,31;32,32], x)",
+    "request": {},
+    "expected": {
+      "answer": null,
+      "copy": null,
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "size-limit",
+        "message": "Matrix size limit is 32×32"
+      }
+    },
+    "cliExit": 1
   }
 ]
