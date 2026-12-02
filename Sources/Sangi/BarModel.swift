@@ -268,6 +268,8 @@ final class BarModel {
         didSet {
             guard math != oldValue else { return }
             math.save(to: defaults)
+            helpLibraryExamples = [:]
+            if isSearchingHelp, helpPreviewID != nil { scheduleHelpExample() }
             let recovering = recoveryAction != nil
             let refresh = targetQuery != nil
             invalidateTargets()
@@ -306,8 +308,112 @@ final class BarModel {
     var textSize: BarTextSize {
         didSet { defaults?.set(textSize.rawValue, forKey: "textSize") }
     }
-    var helpIsOpen = false {
-        didSet { if helpIsOpen { formAnnouncement.cancel() } }
+    private(set) var helpPage: HelpPage? {
+        didSet {
+            if helpPage != nil { formAnnouncement.cancel() }
+        }
+    }
+    var helpIsOpen: Bool {
+        get { helpPage != nil }
+        set { setHelpPage(newValue ? .basics : nil) }
+    }
+    var isSearchingHelp: Bool { helpPage == .library }
+    var helpQuery = "" {
+        didSet {
+            guard helpQuery != oldValue, isSearchingHelp else { return }
+            recordHelpEdit?(oldValue)
+            if !isComposing { updateHelpResults() }
+        }
+    }
+    var helpQuerySelection: TextSelection?
+    private(set) var helpRows: [HelpLibrary.Entry] = []
+    private var helpIndex = 0
+    private var helpOrigin: BarFocus?
+    var selectedHelpEntry: HelpLibrary.Entry? { isSearchingHelp && helpRows.indices.contains(helpIndex) ? helpRows[helpIndex] : nil }
+    private(set) var helpLibraryExamples: [String: Answer] = [:]
+    @ObservationIgnored var prepareHelpField: ((Bool) -> Void)?
+    @ObservationIgnored var syncHelpField: (() -> Void)?
+    @ObservationIgnored var clearHelpField: (() -> Void)?
+    @ObservationIgnored var recordHelpEdit: ((String) -> Void)?
+    @ObservationIgnored private let helpAnnouncement = FormAnnouncement()
+    @ObservationIgnored private var helpPreview: Task<Void, Never>?
+    @ObservationIgnored private var helpPreviewID: String?
+
+    func cycleHelp() {
+        switch helpPage {
+        case nil: setHelpPage(.basics)
+        case .basics: setHelpPage(.library)
+        case .library: setHelpPage(nil)
+        }
+    }
+
+    private func setHelpPage(_ page: HelpPage?) {
+        guard helpPage != page else { return }
+        if helpPage == nil { helpOrigin = keyboardFocus }
+        let switchingField = page == .library || isSearchingHelp
+        if switchingField { prepareHelpField?(page == .library) }
+        if page == .library {
+            helpQuery = ""
+            helpQuerySelection = nil
+            keyboardFocus = .input
+        }
+        helpPage = page
+        if switchingField { syncHelpField?() }
+        if page == .library { updateHelpResults() }
+        else {
+            helpAnnouncement.cancel()
+            cancelHelpPreview()
+            if page == nil {
+                keyboardFocus = helpOrigin ?? .input
+                helpOrigin = nil
+            }
+        }
+    }
+
+    private func updateHelpResults() {
+        helpRows = HelpLibrary.search(helpQuery)
+        helpIndex = 0
+        if !helpQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { scheduleHelpExample() }
+        else { cancelHelpPreview() }
+        helpAnnouncement.schedule { [weak self] in
+            guard let self, isSearchingHelp, !isComposing, isBarVisible?() == true else { return }
+            AccessibilityNotification.Announcement("Library, \(helpRows.count) results").post()
+        }
+    }
+
+    func moveHelpSelection(by direction: Int, wrapping: Bool = false) {
+        guard !helpRows.isEmpty else { return }
+        let next = helpIndex + direction
+        let index = wrapping ? (next + helpRows.count) % helpRows.count : min(max(0, next), helpRows.count - 1)
+        guard index != helpIndex else { return }
+        helpIndex = index
+        scheduleHelpExample()
+        let row = helpRows[index]
+        AccessibilityNotification.Announcement("\(row.template), \(index + 1) of \(helpRows.count)").post()
+    }
+
+    private func cancelHelpPreview() {
+        helpPreview?.cancel()
+        helpPreview = nil
+        helpPreviewID = nil
+    }
+
+    private func scheduleHelpExample() {
+        cancelHelpPreview()
+        guard let row = selectedHelpEntry, helpLibraryExamples[row.id] == nil else { return }
+        helpPreviewID = row.id
+        let options = math
+        let expression = HelpView.spelling(row.example, caretIsXOR: options.caretIsXOR)
+        let resolver = Resolver(engine: engine)
+        helpPreview = Task { [weak self] in
+            // Only the selected row asks for a preview. The unfiltered landing page uses literals.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let result = await resolver.evaluate(EvaluationInput(expression, math: options), preview: true)
+            guard let self, !Task.isCancelled, options == math, let view = result.view, result.status.successful else { return }
+            helpLibraryExamples[row.id] = Answer(text: view.text, approximate: view.displayFidelity != .exact, tree: view.tree,
+                                                  note: result.slot, conditions: view.visibleConditions)
+        }
     }
     var keyboardFocus = BarFocus.input
     private(set) var menuInitiator: BarFocus?
@@ -461,7 +567,9 @@ final class BarModel {
         didSet {
             guard isComposing != oldValue else { return }
             if isComposing { cancelFormAnnouncement() }
-            refreshTargets()
+            if isSearchingHelp {
+                if isComposing { cancelHelpPreview() } else { updateHelpResults() }
+            } else { refreshTargets() }
         }
     }
     var variables: [SessionScope.Definition] { scope.definitions }
@@ -2014,6 +2122,7 @@ final class BarModel {
 
     /// Esc steps down from a choice to the input to the panel.
     func escape(close: () -> Void) {
+        if isSearchingHelp { setHelpPage(.basics); return }
         if helpIsOpen { helpIsOpen = false; return }
         if dismissCompletionSurface() { return }
         if recentSelection != nil { dismissRecentSelection() }

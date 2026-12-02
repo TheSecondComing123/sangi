@@ -114,16 +114,17 @@ final class E2E {
                 FileHandle.standardError.write(Data("Step \(index + 1) \(operation)\n".utf8))
                 switch (operation, value) {
                 case ("type", let string as String):
-                    try withUndoGroup(if: testsUndo) { try type(string) }
+                    try withUndoGroup(if: testsUndo && !model.isSearchingHelp) { try type(string) }
                 case ("paste", let string as String):
                     _ = clipboard.write(string)
-                    try withUndoGroup(if: testsUndo) { try press("cmd-v") }
+                    try withUndoGroup(if: testsUndo && !model.isSearchingHelp) { try press("cmd-v") }
                 case ("key", let key as String):
                     if key.contains("cmd"), key != "cmd-.", model.pendingForm == nil {   // a shortcut acts on the settled answer (not Stop), as a person's would
                         await model.waitForEvaluation()
                     }
                     let edits = ["cmd-x", "cmd-v", "delete", "return", "tab", "esc", "cmd-return", "cmd-enter"]
-                    try withUndoGroup(if: testsUndo && edits.contains(key)) { try press(key) }
+                    let editsExpression = !model.isSearchingHelp && (key != "esc" || !model.helpIsOpen)
+                    try withUndoGroup(if: testsUndo && edits.contains(key) && editsExpression) { try press(key) }
                     try await Task.sleep(for: .milliseconds(10))
                 case ("keys", let keys as [String]) where !keys.isEmpty && keys.allSatisfy({ ["tab", "shift-tab"].contains($0) }):
                     try withUndoGroup(if: testsUndo) {
@@ -726,6 +727,13 @@ final class E2E {
             "visible": { panel.isVisible },
             "copied": { model.copied },
             "help": { model.helpIsOpen },
+            "helpPage": { model.helpPage?.rawValue as Any? ?? NSNull() },
+            "helpQuery": { model.isSearchingHelp ? model.helpQuery as Any : NSNull() },
+            "helpRows": { model.helpRows.map(\.template) },
+            "helpSelection": { model.selectedHelpEntry?.template as Any? ?? NSNull() },
+            "helpLibraryAnswer": {
+                model.selectedHelpEntry.flatMap { model.helpLibraryExamples[$0.id]?.text } as Any? ?? NSNull()
+            },
             "helpExamples": { model.helpExamples.values.filter { $0.tree != nil }.count },
             "helpForms": {
                 model.helpIsOpen ? HelpView.forms.map { HelpView.spelling($0.source, caretIsXOR: model.math.caretIsXOR) } : []

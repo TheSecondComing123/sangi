@@ -47,6 +47,9 @@ final class BarController {
 /// A floating panel that takes typing without activating Sangi, so the app you were in stays active.
 class BarPanel: NSPanel {
     private let model: BarModel
+    private let helpUndo = UndoManager()
+    private var expressionSelection: NSRange?
+    private var expressionUndo: UndoManager?
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
 
     init(model: BarModel) {
@@ -132,6 +135,31 @@ class BarPanel: NSPanel {
             guard let self, let editor = firstResponder as? NSTextView, editor.isFieldEditor else { return true }
             return editor.string == model.input
         }
+        model.prepareHelpField = { [weak self] entering in
+            guard let self, let editor = focusInputEditor() else { return }
+            editor.breakUndoCoalescing()
+            if entering {
+                expressionSelection = editor.selectedRange()
+                helpUndo.removeAllActions()
+                // AppKit shares one field editor and undo stack across both modes.
+                expressionUndo = editor.undoManager
+                expressionUndo?.disableUndoRegistration()
+            }
+        }
+        model.syncHelpField = { [weak self] in self?.syncHelpField() }
+        model.recordHelpEdit = { [weak self] old in
+            guard let self else { return }
+            helpUndo.registerUndo(withTarget: self) { panel in
+                MainActor.assumeIsolated {
+                    panel.model.helpQuery = old
+                    panel.syncHelpField()
+                }
+            }
+        }
+        model.clearHelpField = { [weak self] in
+            guard let self, model.isSearchingHelp, let editor = focusInputEditor(), !editor.hasMarkedText() else { return }
+            editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
         model.measureCardHeight = { [weak self] in
             guard let self, isVisible, frame.height > 0 else { return nil }
             return frame.height
@@ -143,6 +171,27 @@ class BarPanel: NSPanel {
         host.sizingOptions = [.minSize, .maxSize]
         contentViewController = host
         setContentSize(host.view.fittingSize)
+    }
+
+    private func syncHelpField() {
+        let searching = model.isSearchingHelp
+        defer {
+            if !searching {
+                expressionUndo?.enableUndoRegistration()
+                expressionUndo = nil
+                expressionSelection = nil
+            }
+        }
+        guard let editor = focusInputEditor() else { return }
+        let text = searching ? model.helpQuery : model.input
+        let end = text.endIndex..<text.endIndex
+        let selection = searching ? end : expressionSelection.flatMap { Range($0, in: text) } ?? end
+        if editor.string != text {
+            editor.textStorage?.replaceCharacters(in: NSRange(location: 0, length: editor.string.utf16.count), with: text)
+        }
+        editor.setSelectedRange(NSRange(selection, in: text))
+        if searching { model.helpQuerySelection = TextSelection(range: selection) }
+        else { model.inputSelection = TextSelection(range: selection) }
     }
 
     func summon(at point: NSPoint, on visible: NSRect? = nil) {
@@ -225,6 +274,19 @@ class BarPanel: NSPanel {
                 }
                 return
             }
+            if model.isSearchingHelp {
+                switch (Int(event.keyCode), modifiers) {
+                case (kVK_UpArrow, []): model.moveHelpSelection(by: -1); return
+                case (kVK_DownArrow, []): model.moveHelpSelection(by: 1); return
+                case (kVK_Tab, []), (kVK_Tab, .control): model.moveHelpSelection(by: 1, wrapping: true); return
+                case (kVK_Tab, .shift), (kVK_Tab, [.control, .shift]):
+                    model.moveHelpSelection(by: -1, wrapping: true); return
+                case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
+                    if let row = model.selectedHelpEntry { model.useHelpExample(row.template) }
+                    return
+                default: break
+                }
+            }
             if event.keyCode == kVK_Tab {
                 switch BarKeyAction.tab(modifiers: modifiers, focus: focus, nativeNavigation: model.nativeKeyboardNavigation) {
                 case .pass: break
@@ -298,7 +360,7 @@ class BarPanel: NSPanel {
                 }
             }
         }
-        let replaced = event.type == .keyDown ? whollySelectedText(in: editor) : nil
+        let replaced = event.type == .keyDown && !model.isSearchingHelp ? whollySelectedText(in: editor) : nil
         model.withEditorEdit(event.type == .keyDown ? editor?.selectedRange() : nil,
                              backspace: event.type == .keyDown && event.keyCode == kVK_Delete) {
             super.sendEvent(event)
@@ -324,6 +386,7 @@ class BarPanel: NSPanel {
     override func orderOut(_ sender: Any?) {
         model.cancelFormAnnouncement()
         super.orderOut(sender)
+        if model.isSearchingHelp { model.helpIsOpen = false }
     }
 
     // A menu bar app has no Edit menu, so the text field's shortcuts are routed here (Caps Lock ignored).
@@ -333,7 +396,7 @@ class BarPanel: NSPanel {
         let editor = firstResponder as? NSTextView
         if modifiers == .command, [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
             guard editor?.hasMarkedText() != true else { return super.performKeyEquivalent(with: event) }
-            model.applyFix()
+            if !model.isSearchingHelp { model.applyFix() }
             return true
         }
         if event.keyCode == kVK_Delete, modifiers == .command, !model.helpIsOpen, editor?.hasMarkedText() != true,
@@ -341,7 +404,8 @@ class BarPanel: NSPanel {
         guard modifiers.subtracting(.shift) == .command, let chars = event.charactersIgnoringModifiers?.lowercased()
         else { return super.performKeyEquivalent(with: event) }
         if chars == "?" || chars == "/" && modifiers.contains(.shift) {
-            model.helpIsOpen.toggle()
+            guard editor?.hasMarkedText() != true else { return super.performKeyEquivalent(with: event) }
+            model.cycleHelp()
             return true
         }
         if modifiers == .command, chars == "," {
@@ -353,7 +417,13 @@ class BarPanel: NSPanel {
             return true
         }
         let key = modifiers.contains(.shift) ? "⇧" + chars : chars
-        let replaced = key == "x" || key == "v" ? whollySelectedText(in: editor) : nil
+        if model.isSearchingHelp, key == "z" || key == "⇧z" {
+            if editor?.hasMarkedText() != true {
+                if key == "z" { helpUndo.undo() } else { helpUndo.redo() }
+            }
+            return true
+        }
+        let replaced = !model.isSearchingHelp && (key == "x" || key == "v") ? whollySelectedText(in: editor) : nil
         defer { if let replaced, editor?.string != replaced { model.discardPreviousAnswer() } }
         if key == "v", let editor, !editor.hasMarkedText() {
             let clipboard: ResultClipboard? = {
@@ -364,6 +434,10 @@ class BarPanel: NSPanel {
                 #endif
                 return ResultClipboard(reading: .general)
             }()
+            if model.isSearchingHelp {
+                if let pasted = clipboard?.text { editor.insertText(Reading.singleLine(pasted), replacementRange: editor.selectedRange()) }
+                return true
+            }
             if let clipboard, model.input == editor.string,
                let restored = model.prepareResultPaste(clipboard, replacing: editor.selectedRange()) {
                 editor.insertText(restored, replacementRange: editor.selectedRange())
@@ -391,13 +465,13 @@ class BarPanel: NSPanel {
                 return true
             }
         }
-        if key == "c", model.copyFromKeyboard(hasSelection: (editor?.selectedRange().length ?? 0) > 0, beep: {
+        if key == "c", !model.isSearchingHelp, model.copyFromKeyboard(hasSelection: (editor?.selectedRange().length ?? 0) > 0, beep: {
             #if DEBUG
             if model.e2eClipboard != nil { return }
             #endif
             NSSound.beep()
         }) { return true }
-        if key == ".", model.stop() { return true }
+        if key == ".", !model.isSearchingHelp, model.stop() { return true }
         let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)),
                                            "a": #selector(NSText.selectAll(_:)), "z": Selector(("undo:")), "⇧z": Selector(("redo:"))]
         #if DEBUG

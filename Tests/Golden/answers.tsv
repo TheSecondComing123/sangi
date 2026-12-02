@@ -518,3 +518,5 @@ linreg([1,2,3],[2,4,6])	exact	ŷ = 2x
 distance([0,0],[3,4])	exact	5
 hypot(3,4)	exact	5
 weightedmean([10,20],[1,3])	exact	35 ∕ 2
+(x+1)^2, expanded	exact	x² + 2x + 1
+0.1 repeating 6	exact	1 ∕ 6

@@ -198,3 +198,167 @@ struct HelpView: View {
             .accessibilityLabel(spoken ?? node.spoken)
     }
 }
+
+struct HelpLibraryView: View {
+    let rows: [HelpLibrary.Entry]
+    let selected: String?
+    let examples: [String: Answer]
+    let scale: CGFloat
+    let caretIsXOR: Bool
+    let useTemplate: (String) -> Void
+
+    private var counts: String { "\(rows.count) \(rows.count == 1 ? "result" : "results")" }
+    private var listHeight: CGFloat {
+        #if DEBUG
+        let screenHeight = E2E.enabled ? E2E.helpScreenHeight : NSScreen.main?.visibleFrame.height ?? 800
+        #else
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
+        #endif
+        return min(288 * scale, max(Theme.hit, screenHeight * 0.8 - 140 * scale))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle().fill(Theme.line).frame(height: Theme.hairline).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Library").font(.system(size: Theme.bodySize * scale, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Text(counts).font(.system(size: Theme.hintSize * scale)).foregroundStyle(Theme.ink3)
+                }
+                if rows.isEmpty {
+                    Text("No matching names")
+                        .font(.system(size: Theme.buttonSize * scale))
+                        .foregroundStyle(Theme.ink2)
+                        .frame(minHeight: Theme.hit * scale, alignment: .leading)
+                } else if rows.count <= 2 {
+                    list
+                } else {
+                    ScrollViewReader { scroll in
+                        ScrollView { list }
+                            .frame(height: listHeight)
+                            .onChange(of: rows.first?.id) { scroll.scrollTo("library-top", anchor: .top) }
+                            .onChange(of: selected) {
+                                if let selected, selected != rows.first?.id { scroll.scrollTo(selected) }
+                                else { scroll.scrollTo("library-top", anchor: .top) }
+                            }
+                            .onChange(of: selected.flatMap { examples[$0]?.text }) {
+                                if let selected, selected != rows.first?.id { scroll.scrollTo(selected) }
+                            }
+                    }
+                }
+                Divider()
+                Text("↑↓ or ⇥ choose · ↩ insert · esc basics · ⌘? close")
+                    .font(.system(size: Theme.hintSize * scale))
+                    .foregroundStyle(Theme.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Up and down arrows or Tab, choose. Return, insert. Escape, Basics. Command question mark, close.")
+            }
+            .padding(.leading, Theme.textColumn)
+            .padding(.trailing, Theme.barInset)
+            .padding(.vertical, 12)
+        }
+        .foregroundStyle(Theme.ink)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Library")
+    }
+
+    private var list: some View {
+        LazyVStack(alignment: .leading, spacing: 4) {
+            Color.clear.frame(height: 0).id("library-top").accessibilityHidden(true)
+            ForEach(HelpLibrary.Area.allCases, id: \.self) { area in
+                let entries = rows.filter { $0.area == area }
+                if !entries.isEmpty {
+                    Text(area.rawValue)
+                        .font(.system(size: Theme.hintSize * scale, weight: .semibold))
+                        .foregroundStyle(Theme.ink3)
+                        .padding(.top, 4)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(entries) { entry in
+                        row(entry).id(entry.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ entry: HelpLibrary.Entry) -> some View {
+        let active = selected == entry.id
+        return Button { useTemplate(entry.template) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        title(entry, active: active).fixedSize()
+                        Spacer(minLength: 0)
+                        detail(entry).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        title(entry, active: active)
+                        detail(entry)
+                    }
+                }
+                example(entry)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: Theme.hit * scale, alignment: .leading)
+            .background(active ? Theme.pick : .clear, in: .rect(cornerRadius: Theme.recentRowRadius))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityHint("Inserts the template in the expression field")
+    }
+
+    private func title(_ entry: HelpLibrary.Entry, active: Bool) -> some View {
+        Text(entry.name)
+            .font(.system(size: Theme.formSize * scale, weight: active ? .semibold : .regular))
+            .foregroundStyle(Theme.fnc)
+    }
+
+    private func detail(_ entry: HelpLibrary.Entry) -> some View {
+        Text(entry.description)
+            .font(.system(size: Theme.formSize * scale))
+            .foregroundStyle(Theme.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func example(_ entry: HelpLibrary.Entry) -> some View {
+        let signature = HelpView.spelling(entry.template, caretIsXOR: caretIsXOR)
+        let expression = HelpView.spelling(entry.example, caretIsXOR: caretIsXOR)
+        let answer = examples[entry.id].flatMap { $0.text.count <= 48 && !$0.text.isEmpty ? $0 : nil }
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(signature)
+                .font(Theme.mono(Theme.hintSize * scale))
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if signature != expression || answer != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if signature != expression {
+                        Text(expression)
+                            .font(Theme.mono(Theme.hintSize * scale))
+                            .foregroundStyle(Theme.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let answer {
+                        Text(answer.approximate ? "≈" : "=")
+                            .foregroundStyle(Theme.fnc)
+                            .accessibilityHidden(true)
+                        Text(answer.text)
+                            .foregroundStyle(Theme.ink)
+                            .accessibilityLabel(answer.spoken)
+                    }
+                }
+                .font(Theme.math(Theme.bodySize * scale))
+                if let answer, let condition = answer.conditionText ?? answer.note {
+                    Text(condition)
+                        .font(.system(size: Theme.hintSize * scale))
+                        .foregroundStyle(Theme.ink3)
+                        .accessibilityLabel(answer.visibleConditions.isEmpty ? condition :
+                                                answer.visibleConditions.map(\.spokenRestriction).joined(separator: ", "))
+                }
+            }
+        }
+    }
+}

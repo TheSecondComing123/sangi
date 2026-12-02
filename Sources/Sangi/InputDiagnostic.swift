@@ -156,7 +156,8 @@ struct InputDiagnostic: Equatable, Sendable {
             }
         }
 
-        if let cut = cuts.first(where: { input[$0] == "TO" }) ?? tokens.first(where: { $0.0 == "TO" })?.range {
+        if let cut = cuts.first(where: { input[$0] == "TO" }) ??
+           tokens.first(where: { $0.0 == "TO" && $0.range != Reading.distanceSeparator(in: source) })?.range {
             return issue("Unknown name `TO`", in: input, on: cut, replacing: cut, with: "to")
         }
         let targetStarts = Set(cuts.compactMap { cut in input[cut.upperBound...].firstIndex { !$0.isWhitespace } })

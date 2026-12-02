@@ -13,14 +13,19 @@ struct BarView: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let hint = model.argumentHint
+        let hint = model.isSearchingHelp ? nil : model.argumentHint
         let shown = model.shown
         let isLong = shown.summary == nil &&
             (answerSize.width > 380 || answerSize.height > longHeight || answerNeedsSeparateRow(shown))
         CardHeight {
             VStack(alignment: .leading, spacing: 0) {
                 inputRow(shown, isLong: isLong)
-                if model.helpIsOpen {
+                if model.helpPage == .library {
+                    HelpLibraryView(rows: model.helpRows, selected: model.selectedHelpEntry?.id,
+                                    examples: model.helpLibraryExamples,
+                                    scale: scale, caretIsXOR: model.math.caretIsXOR, useTemplate: model.useHelpExample)
+                        .e2eView("help-library")
+                } else if model.helpPage == .basics {
                     HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples,
                              useExample: model.useHelpExample)
                         .e2eView("help")
@@ -86,7 +91,7 @@ struct BarView: View {
         .background { paper }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.status) {
-            if let status = model.status {
+            if !model.isSearchingHelp, let status = model.status {
                 let text = String(statusText(status).characters)
                 let key = status.isWorking ? "Command period" : "Command Return"
                 let announcement = model.statusActionAccessibilityName.map { "\(text), \($0), \(key)" }
@@ -96,15 +101,17 @@ struct BarView: View {
         .onChange(of: hint) {
             if let hint { AccessibilityNotification.Announcement("\(hint.entry.name), \(hint.label)").post() }
         }
-        .onChange(of: model.highlightedSuggestion?.announcementKey) { model.announceSuggestion() }
-        .task(id: model.helpIsOpen ? model.math : nil) {
-            if model.helpIsOpen { await model.loadHelpExamples() }
+        .onChange(of: model.isSearchingHelp ? nil : model.highlightedSuggestion?.announcementKey) {
+            if !model.isSearchingHelp { model.announceSuggestion() }
         }
-        .task(id: ExampleRequest(expression: model.exampleExpression, math: model.math)) {
-            if let expression = model.exampleExpression { await model.loadExample(expression) }
+        .task(id: model.helpPage == .basics ? model.math : nil) {
+            if model.helpPage == .basics { await model.loadHelpExamples() }
+        }
+        .task(id: ExampleRequest(expression: model.isSearchingHelp ? nil : model.exampleExpression, math: model.math)) {
+            if !model.isSearchingHelp, let expression = model.exampleExpression { await model.loadExample(expression) }
         }
         .task(id: ExampleRequest(expression: model.input.isEmpty && model.recent.isEmpty ? "" : nil, math: model.math)) {
-            if model.input.isEmpty { await model.loadExamples() }
+            if model.input.isEmpty, !model.isSearchingHelp { await model.loadExamples() }
         }
     }
 
@@ -310,15 +317,42 @@ struct BarView: View {
         let showResult = shown.showsResult && !model.helpIsOpen
         let baselineFromCenter = MathView.baselineFromCenter(inputSize)
         return HStack(alignment: .firstTextBaseline, spacing: Theme.rowGap) {
-            Glyph.prompt
-                .stroke(Theme.ink3, style: Glyph.stroke(1.8))
+            Group {
+                if model.isSearchingHelp {
+                    Image(systemName: "magnifyingglass").font(.system(size: Theme.bodySize * scale))
+                        .foregroundStyle(Theme.ink3)
+                } else {
+                    Glyph.prompt.stroke(Theme.ink3, style: Glyph.stroke(1.8))
+                }
+            }
                 .frame(width: Theme.gutterWidth * scale, height: Theme.gutterWidth * scale)
                 .frame(height: Theme.hit * scale)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
                 .e2eBaseline("prompt-baseline")
                 .accessibilityHidden(true)
             inputField(isLong: isLong)
-            if showResult, shown.plot != nil {
+            if model.isSearchingHelp, !model.helpQuery.isEmpty {
+                Button { model.clearHelpField?() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: Theme.buttonSize * scale))
+                        .foregroundStyle(Theme.ink3)
+                        .frame(width: Theme.hit * scale, height: Theme.hit * scale)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Library search")
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
+            } else if model.helpPage == .basics {
+                Button(action: model.cycleHelp) {
+                    Text("⌘? Library")
+                        .font(.system(size: Theme.hintSize * scale))
+                        .foregroundStyle(Theme.ink3)
+                        .frame(minWidth: Theme.hit, minHeight: Theme.hit)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open Library")
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
+            } else if showResult, shown.plot != nil {
                 copyButton.alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
                     .disabled(model.held != nil || !model.canCopyResult)
                     .accessibilityHidden(model.held != nil)
@@ -347,20 +381,23 @@ struct BarView: View {
     }
 
     private func inputField(isLong: Bool) -> some View {
-        let wave = model.layoutDiagnostic?.range
-        let waveVisible = model.diagnostic?.range != nil
-        let ghost = model.ghost
+        let searching = model.isSearchingHelp
+        let wave = searching ? nil : model.layoutDiagnostic?.range
+        let waveVisible = !searching && model.diagnostic?.range != nil
+        let ghost = searching ? "" : model.ghost
         let rawTail = ghost.isEmpty || wave != nil ? "" : model.completionPrefix
-        let source = model.input
-        let wordSpans = model.wordSpans
-        let names = Set(model.variables.map(\.name))
-        let shortInput = !source.isEmpty && source.utf16.count <= Reading.previewLimit && !model.isComposing
+        let source = searching ? model.helpQuery : model.input
+        let binding = searching ? $model.helpQuery : $model.input
+        let selection = searching ? $model.helpQuerySelection : $model.inputSelection
+        let wordSpans = searching ? [] : model.wordSpans
+        let names = searching ? [] : Set(model.variables.map(\.name))
+        let shortInput = !searching && !source.isEmpty && source.utf16.count <= Reading.previewLimit && !model.isComposing
         let syntax = shortInput && (model.isAppending && wave == nil && ghost.isEmpty || Reading.mayContainRepetend(source)
                                    || source.contains(where: { "．٫）".contains($0) }))
             ? InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
                           wordSpans: wordSpans) : nil
         let candidate = shortInput && model.isAppending && (wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
-        let held = model.held != nil
+        let held = !searching && model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
         let visible = candidate && previewFits && rawWidth <= fieldWidth
         #if DEBUG
@@ -370,11 +407,11 @@ struct BarView: View {
         #endif
         return InputLine(held: held) {
             ZStack(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
-                TextField("", text: $model.input, selection: $model.inputSelection)
-                    .accessibilityLabel(source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
-                    .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), model.readingContent.map { Text(verbatim: $0) })
+                TextField("", text: binding, selection: selection)
+                    .accessibilityLabel(searching ? "Search Library" : source.utf16.count <= Reading.previewLimit && Reading.openMatrix(source) ? "Expression, open matrix" : !waveVisible ? "Expression" : "Expression, error")
+                    .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), searching ? nil : model.readingContent.map { Text(verbatim: $0) })
                     .textFieldStyle(.plain)
-                    .font(Theme.math(inputSize))
+                    .font(searching ? .system(size: inputSize) : Theme.math(inputSize))
                     .foregroundStyle(visible ? Color.clear : Theme.ink2)
                     .tint(Theme.accent)
                     .focused($focus, equals: .input)
@@ -386,7 +423,8 @@ struct BarView: View {
                     }
                     .background(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
                         if source.isEmpty {
-                            Text("Type math").font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                            Text(searching ? "Search Library" : "Type math")
+                                .font(.system(size: inputSize)).foregroundStyle(Theme.ink3).accessibilityHidden(true)
                         }
                     }
                 if candidate {

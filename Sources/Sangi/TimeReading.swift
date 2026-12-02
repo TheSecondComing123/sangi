@@ -132,7 +132,7 @@ extension Reading {
 struct TimeReading {
     static let limit = 4096
     static var marker: Regex<Substring> {
-        /\b(?:today|date\s*(?:\(|[0-9])|days\s*(?:\(|from\b)|(?:calendar\s+days|epoch|timestamp|duration|elapsed|h:mm:ss|weekday|day\s+of|iso\s+date)\b)|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt]|\s)/.ignoresCase()
+        /\b(?:today|date\s*(?:\(|[0-9])|days\s*(?:\(|from\b)|(?:calendar\s+days|epoch|timestamp|duration|elapsed|h:mm:ss|weekday|day\s+of|iso\s+date)\b)|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt,]|\s)/.ignoresCase()
     }
     static var leadingMarker: Regex<Substring> {
         /(?:(?:date|days|timestamp|epoch)\s*\(|(?:date\s+[0-9]|days\s+from\b|epoch\s+|timestamp\s+|calendar\s+days\s+)|[+−-]?[0-9]+:[0-9:]+(?:\.[0-9]+)?\s+duration\b)/.ignoresCase()

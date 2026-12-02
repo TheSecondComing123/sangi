@@ -144,7 +144,7 @@ struct LibraryEntry: Sendable {
         .init("rank matrix", "matrix rank", "rank([1, 2; 2, 4])", aliases: ["rk"]),
         .init("nullspace matrix", "basis vectors as rows", "nullspace([1, 2; 2, 4])", aliases: ["null", "kernel"], previewForm: .basis),
         .init("linsolve matrix rhs", "solve an exact linear system", "linsolve([1,2;2,4],[3,6])", previewForm: .solutions),
-        .init("charpoly matrix variable", "characteristic polynomial of a square rational matrix",
+        .init("charpoly matrix variable", "characteristic polynomial of a matrix",
               "charpoly([1,2;3,4], λ)", note: "defaults to λ"),
         .init("trace matrix", "sum the main diagonal of a square matrix", "trace([1,2;3,4])"),
         .init("conjtranspose matrix", "take the conjugate transpose", "conjtranspose([1+i,2;3,i])"),

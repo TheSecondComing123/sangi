@@ -15,7 +15,7 @@ enum MixedUnits: Int, Codable, Sendable {
     var family: Self { self == .hoursMinutes ? .hoursMinutesSeconds : self }
 
     static func isFormConnector(_ connector: Substring) -> Bool {
-        ["as", "in"].contains(connector.lowercased())
+        ["as", "in", ","].contains(connector.lowercased())
     }
 
     static func isListPrefix(_ phrase: String) -> Bool {
@@ -69,6 +69,7 @@ enum Words {
     static var squareQuestion: Regex<(Substring, Substring)> { /is\s+(.+?)\s+(?:a\s+)?perfect\s+square\??/.ignoresCase() }
     static var integerRootPhrase: Regex<(Substring, Substring)> { /integer\s+square\s+root\s+of\s+(.+)/.ignoresCase() }
     static var nthPrimePhrase: Regex<(Substring, Substring)> { /nth\s+prime\s+(.+)/.ignoresCase() }
+    static var distancePrefix: Regex<Substring> { /\s*distance\s+from\s+/.ignoresCase() }
     static var solveSubjectPrefix: Regex<(Substring, Substring)> {
         /(?:isolate\s+([\p{L}_][\p{L}\p{Nd}_]*)\s+(?:in|from)\s+)/.ignoresCase()
     }
@@ -108,7 +109,7 @@ enum Words {
         .init(spelling: "expand"), .init(spelling: "solve"), .init(spelling: "rearrange"), .init(spelling: "simplify"), .init(spelling: "simplest"),
         .init(spelling: "together"),
         .init(spelling: "cancel"), .init(spelling: "apart"), .init(spelling: "partial fractions"),
-        .init(spelling: "complete the square", tier: .v12),
+        .init(spelling: "complete the square", tier: .v12), .init(spelling: "long division", tier: .v12),
         .init(spelling: "rationalize"), .init(spelling: "rationalise"), .init(spelling: "zeros"), .init(spelling: "roots"),
         .init(spelling: "evaluate"), .init(spelling: "eval"), .init(spelling: "calculate"), .init(spelling: "calc"),
         .init(spelling: "condense", tier: .v12),
@@ -123,9 +124,11 @@ enum Words {
     private static let verbsBySpelling = Dictionary(uniqueKeysWithValues: verbs.map { ($0.spelling, $0) })
 
     static func leadingVerb(in source: String) -> Substring? {
-        guard let word = source.prefixMatch(of: /(?:(?:complete\s+the\s+square|partial\s+fractions|(?:combine|expand|split)\s+logs|reduce\s+powers|product\s+to\s+sum)\b|[A-Za-z]+)/.ignoresCase())?.0 else { return nil }
+        guard let word = source.prefixMatch(of: /(?:(?:complete\s+the\s+square|long\s+division|partial\s+fractions|(?:combine|expand|split)\s+logs|reduce\s+powers|product\s+to\s+sum)\b|[A-Za-z]+)/.ignoresCase())?.0 else { return nil }
         let key = spelling(word)
         guard let verb = verbsBySpelling[key], verb.tier != .later else { return nil }
+        if key == "complete the square", byID[.vertex]?.shipped != true { return nil }
+        if key == "long division", byID[.longDivision]?.shipped != true { return nil }
         return word
     }
 
@@ -315,6 +318,15 @@ enum Words {
             return match(phrase[..<suffix.range.lowerBound], filler: filler + [suffix.1])
         }
         return nil
+    }
+
+    static func commaForm(_ text: Substring) -> Bool {
+        guard let target = target(text), target.forms.allSatisfy(\.shipped) else { return false }
+        if target.key.hasPrefix("base ") || target.key.hasPrefix("radix ") {
+            let base = target.key.split(separator: " ", maxSplits: 1)[1]
+            return ["pi", "π", "e"].contains(base) || Int(base).map { (2...36).contains($0) } == true
+        }
+        return true
     }
 
     static func isPartialForm(_ phrase: Substring) -> Bool {

@@ -1,0 +1,261 @@
+[
+  {
+    "id": "comma-form",
+    "source": "(x+1)^2, expanded",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "expanded",
+      "selectedForm": "expanded",
+      "rowForms": [
+        "expanded",
+        "factored",
+        "latex"
+      ],
+      "selectedBy": "explicit",
+      "answer": "x² + 2x + 1",
+      "copy": "x^2 + 2*x + 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "comma-nested",
+    "source": "f(1, 2)",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "invalid-input",
+        "message": "Unknown name \"f\""
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "complete-square",
+    "source": "complete the square 2x^2+8x+7",
+    "request": {},
+    "expected": {
+      "kind": "polynomial",
+      "requestedForm": "vertex",
+      "selectedForm": "vertex",
+      "rowForms": [
+        "expanded",
+        "vertex",
+        "latex"
+      ],
+      "selectedBy": "explicit",
+      "answer": "2(x + 2)² − 1",
+      "copy": "2*(x + 2)^2 - 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "long-division-verb",
+    "source": "long division (x^3+1)/(x^2+1)",
+    "request": {},
+    "expected": {
+      "kind": "rational-expression",
+      "requestedForm": "long-division",
+      "selectedForm": "long-division",
+      "rowForms": [
+        "combined",
+        "factored",
+        "partial-fractions",
+        "long-division",
+        "latex"
+      ],
+      "selectedBy": "explicit",
+      "answer": "x − (x − 1) ∕ (x² + 1)",
+      "copy": "x - (x - 1)/(x^2 + 1)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "nonzero",
+            "expression": "x^2+1"
+          },
+          "text": "x^2+1 ≠ 0",
+          "vanished": false
+        }
+      ],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "worded-repetend",
+    "source": "0.1 repeating 6",
+    "request": {},
+    "expected": {
+      "kind": "rational",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "rowForms": [
+        "fraction",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "selectedBy": "notation-decimal",
+      "answer": "0.1¯6",
+      "copy": "0.1(6)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "ellipsis",
+    "source": "0.1666...",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "conditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "code": "invalid-input",
+        "message": "Mark the repeating digits, e.g. 0.1(6)"
+      }
+    },
+    "cliExit": 1
+  },
+  {
+    "id": "distance-phrase",
+    "source": "distance from (0,0) to (3,4)",
+    "request": {},
+    "expected": {
+      "kind": "integer",
+      "requestedForm": null,
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "selectedBy": "canonical",
+      "answer": "5",
+      "copy": "5",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "symbolic-sigma",
+    "source": "Σ k^2, k=1..n",
+    "request": {},
+    "expected": {
+      "kind": "closed-sum",
+      "requestedForm": null,
+      "selectedForm": "factored",
+      "rowForms": [
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "selectedBy": "canonical",
+      "answer": "n(n + 1)(2n + 1) ∕ 6",
+      "copy": "n*(n + 1)*(2*n + 1)/6 if n >= 1; 0 if n < 1  (n ∈ ℤ)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "visibleConditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "conditional",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  }
+]

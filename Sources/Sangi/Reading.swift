@@ -93,23 +93,28 @@ struct Reading: Equatable {
 
     static let previewLimit = 512
     static var token: Regex<Substring> {
-        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+)|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\.\.(?!\.)|\s+|./#
+        #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+|\s+[rR][eE][pP][eE][aA][tT][iI][nN][gG]\s+[0-9]+(?![0-9\p{L}_.]))|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\.\.(?!\.)|\s+|./#
             .wordBoundaryKind(.simple)
     }
     private static let repetendLimit = 1_000
 
-    // Both public copy spellings are single tokens. Keep the authored decimal
+    // Repetend spellings are single tokens. Keep the authored decimal
     // through intent and notation selection, then expand it at the engine boundary.
     static func repetendParts(_ token: Substring) -> (head: Substring, period: Substring)? {
         guard token.first?.isNumber == true || token.first == ".",
-              let mark = token.firstIndex(where: { $0 == "(" || $0 == "¯" }),
+              let mark = token.firstIndex(where: { $0 == "(" || $0 == "¯" || $0.isWhitespace }),
               token[..<mark].contains(".") else { return nil }
+        if token[mark].isWhitespace {
+            guard let suffix = token[mark...].wholeMatch(of: /\s+repeating\s+([0-9]+)/.ignoresCase()) else { return nil }
+            return (token[..<mark], suffix.1)
+        }
         let tail = token[token.index(after: mark)...]
         return (token[..<mark], token[mark] == "(" ? tail.dropLast() : tail)
     }
 
     static func mayContainRepetend(_ source: String) -> Bool {
-        source.contains(".") && (source.contains(")") || source.contains("¯"))
+        source.contains(".") && (source.contains(")") || source.contains("¯") ||
+                                 source.range(of: "repeating", options: .caseInsensitive) != nil)
     }
 
     static func exactRepetend(_ token: Substring) -> String? {
@@ -338,10 +343,22 @@ struct Reading: Equatable {
     static func conversions(in input: String, range: Range<String.Index>? = nil,
                             isFunction: (String) -> Bool = { _ in false }) -> [Range<String.Index>] {
         let body = range.map { input[$0] } ?? input[...]
-        let tokens = body.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        let command = body.prefixMatch(of: Words.leadingFiller).map { body[$0.range.upperBound...] } ?? body
+        let distancePrefix = command.prefixMatch(of: Words.distancePrefix)
+        let comma = body.lastIndex(of: ",").flatMap { index in
+            Words.commaForm(trimmed(body[body.index(after: index)...])) ? index : nil
+        }
+        var tokens = body.matches(of: token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+        let end: String.Index
+        if let comma, tokens.last(where: { $0.range.lowerBound <= comma })?.range.lowerBound == comma,
+           comma != body.startIndex, isTopLevelEnd(body[..<comma]) {
+            end = comma
+            tokens.removeLast(tokens.reversed().prefix { $0.range.lowerBound >= comma }.count)
+        } else { end = body.endIndex }
         var depth = 0
         var cuts: [Range<String.Index>] = []
         var start = body.startIndex
+        var needsDistanceSeparator = distancePrefix != nil
         for (i, match) in tokens.enumerated() {
             let word = match.0.lowercased()
             if ["(", "[", "{"].contains(word) { depth += 1 }
@@ -350,6 +367,13 @@ struct Reading: Equatable {
             let previous = tokens[i - 1]
             let next = i + 1 < tokens.count ? tokens[i + 1] : nil
             guard Words.connectors.contains(word) else { continue }
+            if needsDistanceSeparator, word == "to", let distancePrefix,
+               match.range.lowerBound >= distancePrefix.range.upperBound,
+               input[input.index(before: match.range.lowerBound)].isWhitespace,
+               match.range.upperBound == end || input[match.range.upperBound].isWhitespace {
+                needsDistanceSeparator = false
+                continue
+            }
             if word == "to", previous.0.lowercased() == "product", "sum".hasPrefix(next?.0.lowercased() ?? ""),
                ["", "a", "an", "the"].contains(Words.spelling(trimmed(body[start..<previous.range.lowerBound]))) { continue }
             if !Words.arrows.contains(word) {
@@ -372,7 +396,7 @@ struct Reading: Equatable {
                     if let next {
                         let targetEnd = tokens.dropFirst(i + 2).prefix(8).first {
                             Words.connectors.contains($0.0.lowercased())
-                        }?.range.lowerBound ?? body.endIndex
+                        }?.range.lowerBound ?? end
                         let target = trimmed(input[next.range.lowerBound..<targetEnd])
                         if Words.precision(target, defaultPlaces: MathOptions().decimalPlaces) != nil {
                             cuts.append(match.range)
@@ -406,6 +430,7 @@ struct Reading: Equatable {
             cuts.append(match.range)
             start = next?.range.lowerBound ?? input.endIndex
         }
+        if end != body.endIndex { cuts.append(end..<body.index(after: end)) }
         return cuts
     }
 
@@ -614,9 +639,16 @@ struct Reading: Equatable {
             return String(match.0.replacing(/['’]/, with: "_"))
         } : source
         let tokens = source.matches(of: token)
-        let protected = tokens.filter {
-            $0.0.hasPrefix("\"") || $0.0.hasPrefix("'") || $0.0.prefixMatch(of: /0[xXbBoO]/) != nil
-        }.map(\.range)
+        let protected = tokens.compactMap { token -> Range<String.Index>? in
+            if token.0.hasPrefix("\"") || token.0.hasPrefix("'") || token.0.prefixMatch(of: /0[xXbBoO]/) != nil {
+                return token.range
+            }
+            // Grouping separators can still belong to the decimal head.
+            if let (head, period) = repetendParts(token.0), token.0[head.endIndex].isWhitespace {
+                return head.endIndex..<period.endIndex
+            }
+            return nil
+        }
         let context = separatorContexts(in: source, tokens: tokens)
         if let issue = repetendIssue(in: source, tokens: tokens, context: context) { return (source, issue) }
         if source.contains(" "),
@@ -892,10 +924,13 @@ struct Reading: Equatable {
                 return
             }
         }
-        let authoredRelations = Relations(s)
-        if authoredRelations.equalities.count > 1, Self.systemEquations(s[...]) == nil {
-            diagnostic = .issue("Use == to compare", in: s, on: authoredRelations.equalities[1])
-                .offset(by: body.startIndex.utf16Offset(in: typed))
+        let cuts = Self.solveAwareConversions(in: typed, body: body, isFunction: isFunction)
+        let relationSource = cuts.last.flatMap { typed[$0] == "," ? body[..<$0.lowerBound] : nil } ?? body
+        let relationText = String(relationSource)
+        let authoredRelations = Relations(relationText)
+        if authoredRelations.equalities.count > 1, Self.systemEquations(relationSource) == nil {
+            diagnostic = .issue("Use == to compare", in: relationText, on: authoredRelations.equalities[1])
+                .offset(by: relationSource.startIndex.utf16Offset(in: typed))
             return
         }
         if s.prefixMatch(of: /lim(?:it)?\b(?!\s*\()/.ignoresCase()) != nil,
@@ -915,7 +950,6 @@ struct Reading: Equatable {
             expression = "((\(b)) / (\(a)) - 1) to percent"
             return
         }
-        let cuts = Self.solveAwareConversions(in: typed, body: body, isFunction: isFunction)
         var participle: Substring?
         let finalWord = String(body.reversed().prefix(while: \.isLetter).reversed()).lowercased()
         if Words.participles.contains(finalWord), Self.isTopLevelEnd(body),
@@ -939,6 +973,9 @@ struct Reading: Equatable {
             if issue.isError { return }
         }
         s = calculus.source
+        if let points = Self.distanceOperands(s) {
+            s = "distance(\(points.0), \(points.1))"
+        }
         var baseTarget: Substring?
         var viewVerb: FormID?
         var verbRange: Range<String.Index>?
@@ -1244,6 +1281,12 @@ struct Reading: Equatable {
                     let filler = name == "complete the square" ? /(?:of|on)\s+/.ignoresCase() : /of\s+/.ignoresCase()
                     let operand = tail.prefixMatch(of: filler)?.range.upperBound ?? tail.startIndex
                     verbRange = authored.lowerBound..<operand
+                    if name == "complete the square" || name == "long division" {
+                        wordSpans.append(span(typed[authored], .formWord))
+                        if operand != tail.startIndex {
+                            wordSpans.append(span(Self.trimmed(typed[tail.startIndex..<operand]), .filler))
+                        }
+                    }
                 }
             }
             if name.hasPrefix("factor") { factor = true; viewVerb = .factored }
@@ -1259,6 +1302,7 @@ struct Reading: Equatable {
                 form = form ?? .vertex
                 viewVerb = .vertex
             }
+            else if name == "long division" { form = form ?? .division; viewVerb = .longDivision }
             else if name == "solve" || name == "rearrange" { explicitSolve = true }
             else if let command = Words.Rewrite(spelling: name) { rewrite = command }
             else if ["together", "cancel", "apart", "zeros", "roots"].contains(name) || name.hasPrefix("partial") {
@@ -2197,6 +2241,41 @@ struct Reading: Equatable {
             }
         }
         return depth == 0
+    }
+
+    static func distanceSeparator(in source: Substring) -> Range<String.Index>? {
+        guard let prefix = source.prefixMatch(of: Words.distancePrefix) else { return nil }
+        var depth = 0
+        for token in source[prefix.range.upperBound...].matches(of: Self.token) {
+            switch token.0.lowercased() {
+            case "(", "[", "{": depth += 1
+            case ")", "]", "}": depth -= 1
+            case "to" where depth == 0:
+                if source[source.index(before: token.range.lowerBound)].isWhitespace,
+                   token.range.upperBound == source.endIndex || source[token.range.upperBound].isWhitespace {
+                    return token.range
+                }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func distanceOperands(_ source: String) -> (String, String)? {
+        guard let prefix = source.prefixMatch(of: Words.distancePrefix),
+              LibraryEntry.byName["distance"]?.shipped == true,
+              let cut = distanceSeparator(in: source[...]) else { return nil }
+        let a = trimmed(source[prefix.range.upperBound..<cut.lowerBound])
+        let b = trimmed(source[cut.upperBound...])
+        guard !a.isEmpty, !b.isEmpty else { return nil }
+        func point(_ text: Substring) -> String {
+            if text.first == "(", closing(text) == text.indices.last,
+               split(text.dropFirst().dropLast(), on: ",").count > 1 {
+                return "[\(text.dropFirst().dropLast())]"
+            }
+            return String(text)
+        }
+        return (point(a), point(b))
     }
 
     static func unitWords(_ source: String) -> String {
