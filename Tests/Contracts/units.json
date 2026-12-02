@@ -473,8 +473,9 @@
         "radians",
         "degrees",
         "turns",
-        "latex"
+        "dms"
       ],
+      "namedForms": ["latex"],
       "answer": "π ∕ 2 rad",
       "copy": "(pi/2) rad",
       "retainedFidelity": "exact",
@@ -510,8 +511,9 @@
         "radians",
         "degrees",
         "turns",
-        "latex"
+        "dms"
       ],
+      "namedForms": ["latex"],
       "answer": "π ∕ 2 rad",
       "copy": "(pi/2) rad",
       "retainedFidelity": "exact",
@@ -582,8 +584,9 @@
         "radians",
         "degrees",
         "turns",
-        "latex"
+        "dms"
       ],
+      "namedForms": ["latex"],
       "answer": "≈ 0.523599°",
       "copy": "0.523599°",
       "retainedFidelity": "exact",
@@ -618,8 +621,9 @@
         "radians",
         "degrees",
         "turns",
-        "latex"
+        "dms"
       ],
+      "namedForms": ["latex"],
       "answer": "≈ 57.2958°",
       "copy": "57.2958°",
       "retainedFidelity": "exact",
@@ -653,8 +657,9 @@
         "radians",
         "degrees",
         "turns",
-        "latex"
+        "dms"
       ],
+      "namedForms": ["latex"],
       "answer": "1 ∕ 2 turn",
       "copy": "(1/2) turn",
       "retainedFidelity": "exact",

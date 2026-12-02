@@ -1,0 +1,352 @@
+[
+  {
+    "id": "explicit-mixed",
+    "source": "5.25 ft as ft and in",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": "mixed-units",
+      "selectedForm": "mixed-units",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "mixed-units",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "5 ft 3 in",
+      "copy": "5 ft + 3 in",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "negative-mixed",
+    "source": "-5.25 ft as ft and in",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": "mixed-units",
+      "selectedForm": "mixed-units",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "mixed-units",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "−5 ft 3 in",
+      "copy": "-(5 ft + 3 in)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "mixed-time",
+    "source": "90 min as h and min",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": "mixed-units",
+      "selectedForm": "mixed-units",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "mixed-units",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "1 h 30 min",
+      "copy": "1 h + 30 min",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "dms",
+    "source": "12.5 deg as DMS",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "dms",
+      "selectedForm": "dms",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "dms",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "12° 30′",
+      "copy": "12° + 30 arcmin",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "dms-carry",
+    "source": "12.99999999 deg as DMS",
+    "request": {},
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "dms",
+      "selectedForm": "dms",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "radians",
+        "degrees",
+        "turns",
+        "dms"
+      ],
+      "namedForms": [
+        "latex"
+      ],
+      "answer": "≈ 13°",
+      "copy": "≈ 13°",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": null,
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "dms-degree-mode",
+    "source": "12.5 as DMS",
+    "request": {
+      "degrees": true
+    },
+    "expected": {
+      "kind": "angle",
+      "requestedForm": "dms",
+      "selectedForm": "dms",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "exact",
+        "radians",
+        "degrees",
+        "turns",
+        "dms",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "12° 30′",
+      "copy": "12° + 30 arcmin",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "Read as degrees",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    },
+    "cliExit": 0,
+    "swiftOnly": true
+  },
+  {
+    "id": "measured-constant",
+    "source": "gravitational constant",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "decimal"
+      ],
+      "namedForms": [],
+      "answer": "6.67430E−11 m³ ∕ (kg⋅s²)",
+      "copy": "uncertainty(6.6743E-11, 1.5E-15, 0) * (m**3/(kg*s**2))",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "± 1.5E−15",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      },
+      "measurement": {
+        "standardUncertainty": "1.5E−15",
+        "source": "https://physics.nist.gov/cuu/pdf/JPCRD2022CODATA.pdf#page=45",
+        "version": "CODATA 2022"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "measured-conversion",
+    "source": "gravitational constant to cm^3/(g*s^2)",
+    "request": {},
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "decimal"
+      ],
+      "namedForms": [],
+      "answer": "6.67430E−8 cm³ ∕ (g⋅s²)",
+      "copy": "uncertainty(6.6743E-8, 1.5E-12, 0) * (cm**3/(g*s**2))",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "± 1.5E−12",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      },
+      "measurement": {
+        "standardUncertainty": "1.5E−12",
+        "source": "https://physics.nist.gov/cuu/pdf/JPCRD2022CODATA.pdf#page=45",
+        "version": "CODATA 2022"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "measured-dimensionless",
+    "source": "fine structure constant",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": null,
+      "selectedForm": "decimal",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "decimal"
+      ],
+      "namedForms": [],
+      "answer": "0.0072973525643",
+      "copy": "uncertainty(7.2973525643E-3, 1.1E-12, 0)",
+      "retainedFidelity": "estimate",
+      "displayFidelity": "estimate",
+      "conditions": [],
+      "visibleConditions": [],
+      "slot": "± 1.1E−12",
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      },
+      "measurement": {
+        "standardUncertainty": "1.1E−12",
+        "source": "https://physics.nist.gov/cuu/pdf/JPCRD2022CODATA.pdf#page=45",
+        "version": "CODATA 2022"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "mixed-incompatible",
+    "source": "1 h as ft and in",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "quantity",
+      "requestedForm": "mixed-units",
+      "selectedForm": "exact",
+      "selectedBy": "fallback",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "namedForms": [],
+      "answer": "1 h",
+      "copy": "1 h",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "form-not-applicable",
+        "message": "Mixed units needs a compatible length, time or mass",
+        "action": null
+      }
+    }
+  }
+]

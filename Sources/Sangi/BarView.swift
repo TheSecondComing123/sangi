@@ -907,7 +907,8 @@ struct BarView: View {
         let pendingMore = model.pendingForm.map(shown.moreForms.contains) ?? false
         let formFocus = model.keyboardFocus == .forms
         let onlyIntegerForm = shown.form == .list || shown.form == .tuple && count == 1
-        let hint = onlyIntegerForm ? "" : formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
+        let singleFixedForm = onlyIntegerForm || model.measurementSource != nil
+        let hint = singleFixedForm ? "" : formFocus ? "← → form" : model.nativeKeyboardNavigation ? "" : "⇥ next"
         return FormsLayout(slotOnOwnLine: scale >= 1.5) {
             ForEach(0..<count, id: \.self) { line in
                 RoundedRectangle(cornerRadius: Theme.formTrackRadius).fill(Theme.wash)
@@ -946,6 +947,7 @@ struct BarView: View {
                 formNote(shown.note, condition: shown.slotCondition,
                          readWithAnswer: shown.spokenConditions != nil || shown.precisionSpeech != nil)
             }
+            .help(model.measurementSource ?? "")
             .e2eFormSlot()
             .layoutValue(key: FormsLayoutRole.self, value: .slot)
         }
@@ -968,7 +970,7 @@ struct BarView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .accessibilityHint(onlyIntegerForm ? "" : formFocus || model.nativeKeyboardNavigation
+                    .accessibilityHint(singleFixedForm ? "" : formFocus || model.nativeKeyboardNavigation
                                        ? "Left and Right Arrow change the form"
                                        : "Tab and Shift Tab change the form")
                 }

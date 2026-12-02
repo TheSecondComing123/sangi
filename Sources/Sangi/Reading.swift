@@ -293,6 +293,8 @@ struct Reading: Equatable {
     var form: AnswerForm?         // asked for in words: 255 to hex, 1/3 in decimal
     var formConflict = false
     var writtenForm: FormID?
+    var mixedUnits: MixedUnits?
+    var measuredConstant: MeasuredConstant?
     var machineWord: MachineWord?
     var codeLanguage: CodeLanguage?
     var validateXOR = false
@@ -354,6 +356,8 @@ struct Reading: Equatable {
                 guard input[input.index(before: match.range.lowerBound)].isWhitespace,
                       next == nil || input[match.range.upperBound].isWhitespace else { continue }
                 if word == "in" {
+                    if !cuts.isEmpty, previous.0.lowercased() == "and", i >= 2,
+                       tokens[i - 2].0.lowercased() == "ft" { continue }
                     if let next, input[next.range.lowerBound...].prefixMatch(of: /(?:(?:a|an|the)\s+)?product\s+to\s+sum\b/.ignoresCase()) != nil {
                         cuts.append(match.range)
                         start = next.range.lowerBound
@@ -795,7 +799,7 @@ struct Reading: Equatable {
         let cuts = cuts ?? conversions(in: input)
         return cuts.enumerated().compactMap { i, cut in
             let word = trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : input.endIndex)])
-            return word.isEmpty || word != "%" && Words.target(word).map({ !$0.nativeUnit }) == true ? nil : word
+            return word.isEmpty || word != "%" && Words.target(word, after: input[cut]).map({ !$0.nativeUnit }) == true ? nil : word
         }
     }
 
@@ -988,7 +992,7 @@ struct Reading: Equatable {
             codeLanguage = target.key == "python" ? .python : nil
             primeAlias = Words.primeFactorAliases.contains(target.key)
             contextualForm = target.forms.count > 1 ? target.key : nil
-            let mixedUnit = (target.id == .mixedUnits || target.key == "mixed") &&
+            let mixedUnit = target.key == "mixed" &&
                 (unitTargets > 0 || sourceMentionsUnits())
             if mixedUnit {
                 contextualForm = target.key == "mixed" ? "mixed" : nil
@@ -1024,7 +1028,11 @@ struct Reading: Equatable {
                 return
             }
             let temperatureTarget = Self.isTemperatureTarget(word, after: before)
-            let target = Words.target(word)
+            // Unit conversions still require one target. Explicit decompositions
+            // follow "as" or "in", like the original mixed-unit phrases.
+            let introducesForm = MixedUnits.isFormConnector(typed[cut])
+            let unitList = !introducesForm && MixedUnits.isListPrefix(Words.spelling(word))
+            let target = Words.target(word, after: typed[cut])
             let legacyUnitPercent = target?.key == "%" && typed[cut].lowercased() == "to" &&
                 (unitTargets > 0 || sourceMentionsUnits())
             if !roundedOperation, let operand = roundOperand, unitTargets == 0, written.isEmpty,
@@ -1040,6 +1048,12 @@ struct Reading: Equatable {
                 wordSpans.append(span(word, .formWord))
                 record(.collected, clause: before.endIndex..<word.endIndex)
                 form = .collected
+            } else if introducesForm, let units = MixedUnits(phrase: target?.key ?? Words.spelling(word)) {
+                mixedUnits = units
+                form = .mixedUnits
+                record(.mixedUnits, name: units.phrase, clause: before.endIndex..<word.endIndex)
+                wordSpans.append(span(target?.phrase ?? word, .formWord))
+                wordSpans += (target?.filler ?? []).map { span($0, .filler) }
             } else if let target, !target.nativeUnit, !legacyUnitPercent {
                 if target.id == .collected, i + 1 < cuts.count, typed[cuts[i + 1]].lowercased() == "in" {
                     let end = i + 2 < cuts.count ? cuts[i + 2].lowerBound : body.endIndex
@@ -1058,7 +1072,7 @@ struct Reading: Equatable {
                 }
                 apply(target, clause: before.endIndex..<word.endIndex)
             } else if Words.spelling(word) == "base" ||
-                      !temperatureTarget && Words.isPartialForm(word) && !Self.constants.contains(word.lowercased()) &&
+                      !unitList && !temperatureTarget && Words.isPartialForm(word) && !Self.constants.contains(word.lowercased()) &&
                       !isFunction(String(word)) && valueKind(String(word)) == 0 {
                 if allowPartialTargets, i == cuts.count - 1, participle == nil {
                     draftTarget = true
@@ -1126,6 +1140,15 @@ struct Reading: Equatable {
            congruences.allSatisfy({ $0.0 == first.0 }) {
             let rows = congruences.map(\.1).joined(separator: "; ")
             s = congruences.count == 1 ? "crt([[\(rows)]])" : "crt([\(rows)])"
+        }
+        if s.range(of: "constant", options: .caseInsensitive) != nil {
+            let conversion = s.range(of: " to ")
+            let name = s[..<(conversion?.lowerBound ?? s.endIndex)]
+            if let constant = MeasuredConstants.constant(named: name) {
+                measuredConstant = constant
+                let target = conversion.map { String(s[$0.lowerBound...]) } ?? constant.unit.map { " to " + $0 } ?? ""
+                s = constant.nominal + target
+            }
         }
         s = Self.unitWords(s)
         // A temperature pair supplies the context for bare C/F, including parenthesized quantities.
@@ -1289,7 +1312,8 @@ struct Reading: Equatable {
         writtenForm = written.first?.id
         if let externalForm {
             let authored = written.first
-            if !(externalForm == .base && authored?.id == .base),
+            if !(externalForm == .mixedUnits && authored?.id == .mixedUnits),
+               !(externalForm == .base && authored?.id == .base),
                !(externalForm == .binaryWidth && authored?.id == .binaryWidth),
                authored?.id != externalForm || authored?.name != Words.byID[externalForm]!.canonical {
                 record(externalForm)
@@ -1308,6 +1332,7 @@ struct Reading: Equatable {
             form = nil
             baseTitle = nil
             machineWord = nil
+            mixedUnits = nil
             codeLanguage = nil
             factor = false
             expand = false
@@ -2177,12 +2202,19 @@ struct Reading: Equatable {
     static func unitWords(_ source: String) -> String {
         source.replacing(#/
             "(?:[^"\\]|\\.)*" | '(?:[^'\\]|\\.)*'
-            | (?<constant>\b(?:speed\s+of\s+light|Planck\s+constant)\b)
+            | (?<constant>\b(?:speed\s+of\s+light|Planck\s+constant|gravitational\s+constant|
+                Newtonian\s+constant\s+of\s+gravitation|fine[-\s]+structure\s+constant)\b)
             | Δ\s*°\s*(?<delta>[CF])\b
             | (?<temp>°\s*|\bdeg(?:rees?)?\s+)(?<scale>Celsius|Fahrenheit|[CF])\b
             | (?<unit>\b(?:fl(?:uid)?\s+oz|cu(?:bic)?\s+ft|nautical\s+miles?|light\s+years?|metric\s+tons?|(?:US|imperial)\s+gallons?)\b)
             /#.ignoresCase()) { m in
-            if let constant = m.constant { return constant.lowercased().hasPrefix("speed") ? "SangiSpeedOfLight" : "SangiPlanckConstant" }
+            if let constant = m.constant {
+                switch Words.spelling(constant) {
+                case "speed of light": return "SangiSpeedOfLight"
+                case "planck constant": return "SangiPlanckConstant"
+                default: return MeasuredConstants.constant(named: constant)?.uncertain ?? String(m.0)
+                }
+            }
             if let scale = m.delta, m.0.hasPrefix("Δ") { return "delta" + scale.uppercased() }
             if let scale = m.scale { return "°" + scale.prefix(1).uppercased() }
             guard let unit = m.unit?.lowercased().split(whereSeparator: \.isWhitespace).first else { return String(m.0) }

@@ -36,6 +36,7 @@ struct Answer: Sendable {
     var wordSpans: [Reading.WordSpan] = []
     var draftTarget = false
     var writtenForm: FormID?
+    var mixedUnits: MixedUnits?
     var machineWord: MachineWord?
     var verifiedMachineWord = false
     var verifiedFractionRadix: Int?
@@ -55,6 +56,10 @@ struct Answer: Sendable {
         if baseTitle == "Octal" { return .octal }
         if baseTitle == "Roman" { return .roman }
         return .base
+    }
+
+    var mixedUnitsRequest: FormRequest? {
+        mixedUnits.map { FormRequest(.mixedUnits, parameter: .mixedUnits($0)) }
     }
 
     var radixRequest: FormRequest? {
@@ -247,6 +252,8 @@ struct NativeResultMetadata: Decodable, Sendable {
         let roman, mixed, rectangular, phaseEligible: Bool
         let binaryFraction, octalFraction, hexFraction: Bool?
         let vertex, horner, collected, sameVertex, sameHorner, sameCollected: Bool?
+        let dms, dmsEquivalent: Bool?
+        let mixedFamily: MixedUnits?
         let rewrites: RewriteOffers?
         var condensedRequirement, expandedLogsRequirement: String?
 
@@ -270,6 +277,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     let roundedToZero: Bool
     let note: String?
     let matrixForm: String?
+    let measurement: MeasurementEstimate?
     let affineSystem: Bool?
     let characteristicPolynomial: Bool?
     let collectVariable: String?
@@ -354,11 +362,19 @@ final class Engine: Sendable {
                   diagnosticInput: String? = nil, canonical: Bool = false, resuming: EngineValue? = nil,
                   formatting: EngineValue? = nil, math: MathOptions = MathOptions(), preview: Bool = false,
                   hold: FlintHold? = nil, allowPartialTargets: Bool = false) async -> Answer {
-        let answer = await run(expression, form: form.isIntegerView || form == .binaryWidth ? .exact : form, unitPreview: unitPreview,
+        // Resolve these typed quantity views from the retained source even when
+        // called by the legacy evaluator or forced-form golden harness.
+        let quantityForm = form == .dms || form == .mixedUnits
+        let request = quantityForm ? EvaluationInput(expression, request: FormRequest(form.id), math: math) : nil
+        let answer = await run(expression, form: quantityForm || form.isIntegerView || form == .binaryWidth ? .exact : form, unitPreview: unitPreview,
                                bindings: bindings, captureValue: captureValue || form.isIntegerView,
                                previewAssignment: previewAssignment, diagnosticInput: diagnosticInput,
                                canonical: canonical || form.isIntegerView, resuming: resuming, formatting: formatting,
-                               math: math, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
+                               math: math, typed: request, preview: preview, hold: hold, allowPartialTargets: allowPartialTargets)
+        if !canonical, !unitPreview, !answer.formConflict, let value = answer.value,
+           let requested = quantityForm ? form : answer.authoredForm, requested == .dms || requested == .mixedUnits {
+            return await format(answer.mixedUnitsRequest ?? FormRequest(requested.id), value: value, math: math)
+        }
         if !canonical, !unitPreview, let word = answer.machineWord, let value = answer.value,
            form == .exact || form == .binaryWidth {
             var shown = await format(FormRequest(.binaryWidth, parameter: .machineWord(word)), value: value, math: math)
@@ -406,9 +422,9 @@ final class Engine: Sendable {
             shown.text = latex
             return shown
         }
-        let explicit = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
+        let explicit = answer.mixedUnitsRequest ?? answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             answer.authoredForm.flatMap {
-                $0.isNumberView || $0.id.isComplexView || $0.isRewrite && !answer.isPolynomial || $0 == .augmentedRREF && answer.isAffineSystem ||
+                $0.isNumberView || $0 == .dms || $0 == .mixedUnits || $0.id.isComplexView || $0.isRewrite && !answer.isPolynomial || $0 == .augmentedRREF && answer.isAffineSystem ||
                     $0 == .coefficients && answer.isCharacteristicPolynomial ||
                     $0 == .inequality && answer.isRealSet ? FormRequest($0.id) : nil
             }
@@ -457,6 +473,9 @@ final class Engine: Sendable {
         answer.value = restored
         answer.retainedFidelity = payload.fidelity
         if let base = payload.radix { answer.baseTitle = "Base \(base)" }
+        if payload.form == .dms { answer.typed = .dms }
+        if payload.form == .mixedUnits { answer.typed = .mixedUnits }
+        answer.mixedUnits = payload.mixedUnits
         answer.machineWord = payload.machineWord
         answer.verifiedMachineWord = payload.machineWord != nil
         if let range = payload.interpretation.searchRange, case .solutions(_, _, let roots, _) = answer.tree {
@@ -623,6 +642,9 @@ final class Engine: Sendable {
                     let bound = Self.bind(formatting == nil ? reading.expression : source, scopes: reading.scopes,
                                           angles: reading.authoredAngles, values: bindings, request: request,
                                           collectReferences: assignment != nil)
+                    if let measured = reading.measuredConstant {
+                        qalc_request_measure(request.handle, measured.id, measured.value, measured.uncertainty)
+                    }
                     let boundSource = bound.source
                     var symbols = bound.symbols
                     symbols.merge(formatting?.symbols ?? [:]) { current, _ in current }
@@ -675,18 +697,21 @@ final class Engine: Sendable {
                         let typedNumber = nativeForm.isNumberView || nativeForm == .octal || nativeForm == .roman || nativeForm == .coefficients ||
                             reading.machineWord != nil ||
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
+                        let typedQuantity = reading.form == .dms || reading.form == .mixedUnits || reading.measuredConstant != nil
                         let matrixView = legacyDefaults && (reading.form == .coefficients ||
                             reading.form == .latex && boundSource.range(of: "charpoly", options: .caseInsensitive) != nil)
                         let typedCalculus = nativeForm == .series || legacyDefaults && reading.form == .latex &&
                             boundSource.firstMatch(of: /^(?:taylor|series|sum)\s*\(/.ignoresCase()) != nil
                         let typedRewrite = nativeForm.id.isNamedRewrite || reading.writtenForm?.isNamedRewrite == true || reading.writtenForm == .expanded
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || nativeForm.id.isPolynomialView ||
-                            reading.solving && formatting == nil || typedNumber || typedComplex || typedRewrite || matrixView || typedCalculus || unitPreview && formatting != nil {
+                            reading.solving && formatting == nil || typedQuantity || typedNumber || typedComplex || typedRewrite || matrixView || typedCalculus || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested.flatMap { $0.isAlgebra || $0.isNamedRewrite ? $0 : nil }
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
                                 reading.baseTitle.flatMap { Int($0.dropFirst(5)) } == nil
-                            let baseForm = preferred ?? (nativeForm.id.isComplexView ? .exact : nativeForm.id)
+                            let quantityRequest = requested.flatMap { $0 == .dms || $0 == .mixedUnits ? $0 : nil }
+                            let baseForm = reading.measuredConstant != nil ? .exact
+                                : quantityRequest ?? preferred ?? (nativeForm.id.isComplexView ? .exact : nativeForm.id)
                             var nativeOptions = Self.nativeOptions(form: formatRequest ?? FormRequest(baseForm),
                                                                    reading: reading, canonical: canonical && !(typed != nil && legacyBase),
                                                                    math: math)
@@ -921,7 +946,7 @@ final class Engine: Sendable {
                                                           retainedFidelity: fidelity,
                                                           conditions: conditions, native: metadata, nativeStatus: nativeStatus,
                                                           wordSpans: spans, draftTarget: reading.draftTarget, writtenForm: effectiveForm,
-                                                          machineWord: reading.machineWord,
+                                                          mixedUnits: reading.mixedUnits, machineWord: reading.machineWord,
                                                           precision: reading.precision, formConflict: reading.formConflict,
                                                           checkpoint: checkpoint, intent: intent, codeViews: codeViews,
                                                           equivalentAlgebra: flagsDecoded.equivalentAlgebra,
@@ -956,6 +981,8 @@ final class Engine: Sendable {
             options.parameter.kind = QALC_PARAMETER_EXACT_DECIMAL
         } else if case .base(let base) = form.parameter {
             options.parameter = QalcFormParameter(kind: QALC_PARAMETER_BASE, value: Int32(clamping: base), literal: nil)
+        } else if case .mixedUnits(let units) = form.parameter {
+            options.parameter = QalcFormParameter(kind: QALC_PARAMETER_MIXED_UNITS, value: Int32(units.rawValue), literal: nil)
         } else if case .machineWord(let word) = form.parameter {
             options.parameter = QalcFormParameter(kind: word.isSigned ? QALC_PARAMETER_SIGNED_WIDTH : QALC_PARAMETER_UNSIGNED_WIDTH,
                                                   value: Int32(clamping: word.width), literal: nil)

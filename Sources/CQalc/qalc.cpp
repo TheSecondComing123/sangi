@@ -187,6 +187,12 @@ struct CalculusExpansion {
     MathStructure factored;
 };
 
+struct MeasuredValue {
+    std::string id;
+    MathStructure nominal;
+    Number uncertainty;
+};
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -215,6 +221,8 @@ struct QalcValue {
     std::shared_ptr<const RealSetWork> realSetWork;
     bool antiderivative = false;
     std::shared_ptr<const CalculusExpansion> calculusExpansion;
+    std::optional<MeasuredValue> measurement;
+    bool authoredAngleUncertainty = false;
 };
 
 struct EvaluationEvidence {
@@ -245,6 +253,9 @@ struct EvaluationEvidence {
     bool inequalityView = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
     QalcFormID angleView = QALC_FORM_EXACT;
+    bool dmsAvailable = false, dmsEquivalent = false, authoredAngleUncertainty = false;
+    int mixedUnits = 0, mixedFamily = 0;
+    std::string measurementID, measurementUncertainty, measurementCopy;
     QalcFormID complexView = QALC_FORM_EXACT;
     QalcFormID rewriteView = QALC_FORM_EXACT;
     unsigned rewriteOffers = 0;
@@ -308,6 +319,7 @@ struct QalcRequest {
     std::vector<polynomial::Condition> conditions;
     std::vector<polynomial::Condition> pastedGuards;
     std::string percent_start;
+    std::string measuredID, measuredNominal, measuredUncertainty;
     bool approximateInput = false;
     std::vector<std::pair<std::string, const QalcValue *>> bindings;
 };
@@ -336,6 +348,12 @@ void qalc_request_destroy(QalcRequest *request) { delete request; }
 void qalc_value_destroy(QalcValue *value) { delete value; }
 
 void qalc_request_approximate(QalcRequest *request) { request->approximateInput = true; }
+
+void qalc_request_measure(QalcRequest *request, const char *id, const char *nominal, const char *uncertainty) {
+    request->measuredID = id;
+    request->measuredNominal = nominal;
+    request->measuredUncertainty = uncertainty;
+}
 
 void qalc_request_add_guard(QalcRequest *request, const char *expression, const char *symbol, const char *excluded) {
     if (request->pastedGuards.size() >= 32) return;
@@ -5990,6 +6008,143 @@ static MathStructure *numericMagnitude(MathStructure &value) {
     return part;
 }
 
+// Ordered unit sizes are exact and the list length is bounded by the whitelist.
+struct CompoundUnit {
+    const char *name;
+    unsigned inSmallest;
+};
+using CompoundUnits = std::vector<CompoundUnit>;
+
+struct CompoundDisplay {
+    std::string text, tree;
+};
+
+static CompoundDisplay compoundDisplay(mpq_class magnitude, const CompoundUnits &units, bool angle, const PrintOptions &po) {
+    const bool negative = magnitude < 0;
+    if (negative) magnitude = -magnitude;
+    CompoundDisplay view{negative ? "−" : "", negative ? "[\"unit-parts\",true" : "[\"unit-parts\",false"};
+    bool emitted = false;
+    for (size_t i = 0; i < units.size(); ++i) {
+        const auto &unit = units[i];
+        const bool last = i + 1 == units.size();
+        mpq_class part(magnitude);
+        if (!last) {
+            const mpq_class quotient = magnitude / unit.inSmallest;
+            part = quotient.get_num() / quotient.get_den();
+            magnitude -= part * unit.inSmallest;
+        }
+        // Leave the degree field visible on a sub-degree angle.
+        if (part == 0 && (emitted || !last) && !(angle && i == 0)) continue;
+        auto options = po;
+        options.min_exp = EXP_NONE;
+        options.number_fraction_format = FRACTION_DECIMAL_EXACT;
+        if (!terminatingDecimal(rationalNumber(part))) options.number_fraction_format = FRACTION_FRACTIONAL;
+        const auto number = rationalNumber(part).print(options);
+        if (emitted) view.text += ' ';
+        view.text += number;
+        if (!angle) view.text += ' ';
+        view.text += unit.name;
+        view.tree += ",[\"*\",[\"n\",";
+        quote(view.tree, number);
+        view.tree += "],[\"u\",";
+        quote(view.tree, unit.name);
+        view.tree += "]]";
+        emitted = true;
+    }
+    view.tree += ']';
+    return view;
+}
+
+static std::optional<AngleNotation> compoundAngle(Calculator *c, const MathStructure &value,
+                                                   MathStructure &magnitude) {
+    if (const auto scale = angleQuantity(c, value, &magnitude)) return scale;
+    const MathStructure *unit = &value;
+    magnitude.set(1);
+    if (value.isMultiplication() && value.size() == 2) {
+        if (value[0].isUnit()) { unit = &value[0]; magnitude = value[1]; }
+        else { unit = &value[1]; magnitude = value[0]; }
+    }
+    if (!unit->isUnit()) return {};
+    const int divisor = unit->unit() == c->getActiveUnit("arcmin") ? 60
+        : unit->unit() == c->getActiveUnit("arcsec") ? 3600 : 0;
+    if (!divisor) return {};
+    if (unit->prefix()) magnitude *= MathStructure(unit->prefix()->value());
+    magnitude *= MathStructure(1, divisor);
+    return AngleNotation::degrees;
+}
+
+static int mixedFamily(Calculator *c, const MathStructure &value) {
+    if (value.isApproximate()) return 0;
+    if (value.isAddition()) {
+        if (!value.size()) return 0;
+        const auto family = mixedFamily(c, value[0]);
+        if (!family) return 0;
+        for (size_t i = 1; i < value.size(); ++i)
+            if (mixedFamily(c, value[i]) != family) return 0;
+        return family;
+    }
+    const MathStructure *unit = &value;
+    if (value.isMultiplication() && value.size() == 2) {
+        if (value[0].isNumber() && value[0].number().isRational() && !oversizedExact(value[0], 256)) unit = &value[1];
+        else if (value[1].isNumber() && value[1].number().isRational() && !oversizedExact(value[1], 256)) unit = &value[0];
+    }
+    if (!unit->isUnit()) return 0;
+    auto *base = unit->unit()->baseUnit();
+    for (auto [name, family] : {std::pair{"m", 1}, {"s", 3}, {"g", 4}}) {
+        auto *reference = c->getActiveUnit(name);
+        if (reference && base == reference->baseUnit()) return family;
+    }
+    return 0;
+}
+
+static std::optional<CompoundDisplay> dmsDisplay(Calculator *c, const MathStructure &value,
+                                                  EvaluationOptions eo, const PrintOptions &po, bool &rounded) {
+    MathStructure magnitude;
+    const auto from = compoundAngle(c, value, magnitude);
+    if (!from || !magnitude.representsReal() || magnitude.isInfinity()) return {};
+    magnitude.eval(eo);
+    auto inDegrees = convertAngle(c, magnitude, *from, AngleNotation::degrees, eo);
+    if (!angleQuantity(c, inDegrees, &magnitude)) return {};
+    magnitude *= 3600;
+    magnitude.eval(eo);
+    if (!magnitude.isNumber() && !c->aborted()) {
+        eo.approximation = APPROXIMATION_APPROXIMATE;
+        magnitude.eval(eo);
+    }
+    if (!magnitude.isNumber() || !magnitude.number().isReal() || magnitude.isInfinity() ||
+        magnitude.number().isGreaterThan(Number("1e60")) || magnitude.number().isLessThan(Number("-1e60"))) return {};
+    Number seconds(magnitude.number());
+    if (!seconds.round(false) || !seconds.isInteger() || !seconds.isRational()) return {};
+    rounded = magnitude.isApproximate() || !seconds.equals(magnitude.number());
+    return compoundDisplay(mpq_class(seconds.internalRational()), {{"°", 3600}, {"′", 60}, {"″", 1}}, true, po);
+}
+
+static std::optional<CompoundDisplay> mixedQuantityDisplay(Calculator *c, const MathStructure &value,
+                                                           int requested, EvaluationOptions eo, const PrintOptions &po) {
+    const auto family = mixedFamily(c, value);
+    if (!family || (requested && (requested == 2 ? 3 : requested) != family)) return {};
+    const auto choice = requested ? requested : family;
+    const CompoundUnits families[] = {
+        {{"ft", 12}, {"in", 1}}, {{"h", 60}, {"min", 1}},
+        {{"h", 3600}, {"min", 60}, {"s", 1}}, {{"lb", 16}, {"oz", 1}},
+    };
+    eo.approximation = APPROXIMATION_EXACT;
+    eo.auto_post_conversion = POST_CONVERSION_NONE;
+    for (size_t i = 0; i < std::size(families) && !c->aborted(); ++i) {
+        if (choice != int(i + 1)) continue;
+        const auto &units = families[i];
+        auto *smallest = c->getActiveUnit(units.back().name);
+        if (!smallest) continue;
+        // Dividing by the target unit requires the entire dimension to cancel.
+        MathStructure ratio(value);
+        ratio.divide(MathStructure(smallest), true);
+        ratio.eval(eo);
+        if (!ratio.isNumber() || !ratio.number().isRational() || ratio.isApproximate() || oversizedExact(ratio, 256)) continue;
+        return compoundDisplay(mpq_class(ratio.number().internalRational()), units, false, po);
+    }
+    return {};
+}
+
 static bool statisticsResult(const MathStructure &parsed, const MathStructure &value) {
     if (!parsed.isFunction() || value.isVector() || hasUnit(value) || !value.representsReal() ||
         value.containsUnknowns() || value.isInfinity()) return false;
@@ -6120,6 +6275,123 @@ static std::string fixedDecimal(const Number &scaled, int places) {
         text.insert(text.size() - places, 1, '.');
     }
     return negative ? "−" + text : text;
+}
+
+// Store a one-standard-uncertainty interval for subsequent calculations and
+// keep the exact tabulated decimals separately for the catalog presentation.
+static bool retainMeasurement(QalcValue &value, MeasuredValue result) {
+    value.exact = result.nominal;
+    auto *part = numericMagnitude(value.exact);
+    if (!part || !part->number().isRational() || !part->number().isPositive() ||
+        value.exact.isApproximate() || value.exact.containsUnknowns() || !result.uncertainty.isRational() ||
+        !result.uncertainty.isPositive() || result.uncertainty.isApproximate() ||
+        !result.uncertainty.isLessThan(part->number()) || oversizedExact(value.exact, 512) ||
+        oversizedExact(MathStructure(result.uncertainty), 512)) return false;
+    Number measured(part->number());
+    measured.setUncertainty(result.uncertainty);
+    if (!measured.isInterval()) return false;
+    part->set(measured);
+    if (part != &value.exact) {
+        for (size_t i = 0; i < value.exact.size(); ++i)
+            if (&value.exact[i] == part) { value.exact.childUpdated(i + 1); break; }
+    }
+    value.measurement = std::move(result);
+    return true;
+}
+
+static std::string measuredNumber(Number number, int exponent, int lastPlace) {
+    if (exponent < lastPlace || exponent - lastPlace > 24) return {};
+    const int displayExponent = exponent < -3 || exponent >= 6 ? exponent : 0;
+    Number scale(1, 1, -lastPlace);
+    number.multiply(scale);
+    if (lastPlace > displayExponent) {
+        if (!number.round(false)) return {};
+        number.multiply(Number(1, 1, lastPlace - displayExponent));
+    } else if (!number.round(false)) return {};
+    auto text = fixedDecimal(number, std::max(displayExponent - lastPlace, 0));
+    if (!text.empty() && displayExponent)
+        text += "E" + (displayExponent < 0 ? "−" + std::to_string(-displayExponent) : std::to_string(displayExponent));
+    return text;
+}
+
+static void omitUnitIdentity(MathStructure &units) {
+    if (units.isDivision()) {
+        omitUnitIdentity(units[0]);
+        units.childUpdated(1);
+    } else if (units.isMultiplication() && units.size() > 1 && units[0].isOne()) {
+        units.delChild(1);
+        if (units.size() == 1) units = MathStructure(units[0]);
+    }
+}
+
+static std::string measuredDisplay(Calculator *c, const MeasuredValue &result, EvaluationEvidence &evidence,
+                                   PrintOptions options, std::string &tree) {
+    auto units = result.nominal;
+    auto *part = numericMagnitude(units);
+    if (!part) return {};
+    auto nominal = part->number(), uncertainty = result.uncertainty;
+    auto exponent = [&](Number value, int figures) {
+        bool changed = false;
+        PrintOptions unused;
+        auto text = roundForDisplay(c, value, figures, 1, unused, changed);
+        const auto marker = text.find('E');
+        if (marker == std::string::npos) return 0;
+        const auto tail = text.substr(marker + 1);
+        return tail.rfind("−", 0) == 0 ? -std::atoi(tail.c_str() + strlen("−")) : std::atoi(tail.c_str());
+    };
+    const int power = exponent(nominal, 16), uncertaintyPower = exponent(uncertainty, 2);
+    const int lastPlace = uncertaintyPower - 1;
+    const auto central = measuredNumber(nominal, power, lastPlace);
+    const auto deviation = measuredNumber(uncertainty, uncertaintyPower, lastPlace);
+    if (central.empty() || deviation.empty() || c->aborted()) return {};
+    evidence.measurementID = result.id;
+    evidence.measurementUncertainty = deviation;
+    evidence.estimate = true;
+    options.number_fraction_format = FRACTION_FRACTIONAL;
+    options.min_exp = EXP_NONE;
+    options.use_unicode_signs = false;
+    auto literal = [&](const Number &number) {
+        auto copy = options;
+        if (!terminatingDecimal(number)) return number.print(copy);
+        copy.number_fraction_format = FRACTION_DECIMAL;
+        copy.min_exp = EXP_PURE;
+        const auto &rational = number.internalRational();
+        const auto digits = mpz_sizeinbase(mpq_numref(rational), 10) + mpz_sizeinbase(mpq_denref(rational), 2);
+        const int precision = c->getPrecision();
+        c->setPrecision(std::max(precision, static_cast<int>(digits)));
+        auto text = number.print(copy);
+        c->setPrecision(precision);
+        return text;
+    };
+    evidence.measurementCopy = "uncertainty(" + literal(nominal) + ", " + literal(uncertainty) + ", 0)";
+    std::string numeral = R"(["n",)";
+    quote(numeral, central);
+    numeral += ']';
+    if (part == &units) {
+        tree = std::move(numeral);
+        return central;
+    }
+
+    // Keep the selected unit factors when removing the nominal coefficient.
+    for (size_t i = 0; i < units.size(); ++i)
+        if (&units[i] == part) { units.delChild(i + 1); break; }
+    if (units.size() == 1) units = MathStructure(units[0]);
+    auto unitText = [&](const PrintOptions &print) {
+        MathStructure formatted(units);
+        formatted.format(print);
+        auto text = formatted.print(print);
+        return text.rfind("1 ", 0) == 0 ? text.substr(2) : text;
+    };
+    auto source = unitText(options);
+    for (size_t at = 0; (at = source.find('^', at)) != std::string::npos; at += 2) source.replace(at, 1, "**");
+    evidence.measurementCopy += " * (" + source + ")";
+    options.use_unicode_signs = true;
+    units.format(options);
+    omitUnitIdentity(units);
+    tree = R"(["*",)" + numeral + ',';
+    write(tree, units, options);
+    tree += ']';
+    return central + " " + unitText(options);
 }
 
 static bool roundToStep(Number &number, const Number &step) {
@@ -7676,6 +7948,16 @@ public:
     std::string write(const QalcValue &value) {
         if (value.polynomial || value.realSetWork) return {};
         std::ostringstream out;
+        if (value.authoredAngleUncertainty) {
+            out << "uncertain-angle ";
+            return writeNode(out, value.exact, 0) && out.tellp() <= maxBytes ? out.str() : std::string();
+        }
+        if (value.measurement) {
+            const auto &measurement = *value.measurement;
+            out << "measurement " << measurement.id << ' ';
+            if (!writeNumber(out, measurement.uncertainty) || !writeNode(out, measurement.nominal, 0)) return {};
+            return out.tellp() <= maxBytes ? out.str() : std::string();
+        }
         if (value.calculusExpansion) {
             const auto &result = *value.calculusExpansion;
             out << "calculus-expansion " << result.variable << ' ' << result.order << ' '
@@ -7752,6 +8034,16 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "measurement") {
+            MeasuredValue result;
+            if (!(in >> result.id) || result.id.size() > 32 ||
+                !std::all_of(result.id.begin(), result.id.end(), [](unsigned char ch) {
+                    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-';
+                }) || !readNumber(in, result.uncertainty, false) || !readNode(in, shared(), result.nominal, 0) ||
+                !retainMeasurement(value, std::move(result))) return {};
+            in >> std::ws;
+            return in.eof() ? std::optional<QalcValue>(std::move(value)) : std::nullopt;
+        }
         if (kind == "calculus-expansion") {
             CalculusExpansion result;
             size_t count;
@@ -7935,7 +8227,8 @@ public:
             Number tail;
             if (!readNumber(in, tail, false) || !tail.isPositive() || !tail.isLessThan(Number(1, 2))) return {};
             value.normalTail = NormalTail{tail, kind == "normal-upper"};
-        } else if (kind != "value") return {};
+        } else if (kind == "uncertain-angle") value.authoredAngleUncertainty = true;
+        else if (kind != "value") return {};
         if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
@@ -10229,6 +10522,24 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         return nullptr;
     };
     if (!definitionsLoaded) return fail("Sangi's math data is missing. Reinstall Sangi.");
+    auto showMeasurement = [&](const QalcValue &retained) -> char * {
+        std::string json;
+        PrintOptions options;
+        const auto answer = measuredDisplay(c, *retained.measurement, *evidence, options, json);
+        if (c->aborted()) return nullptr;
+        if (answer.empty()) return fail("Can't display this measured constant", QALC_STATUS_UNSUPPORTED);
+        request.conditions = retained.conditions;
+        if (note) *note = strdup(("± " + evidence->measurementUncertainty).c_str());
+        if (tree) *tree = strdup(json.c_str());
+        *flags = 1 | (hasUnit(retained.exact) ? 16 : 32);
+        return strdup(answer.c_str());
+    };
+    if (request.formatted && request.formatted->measurement && evidence) {
+        if (evidence->angleView != QALC_FORM_EXACT || evidence->numberForm != QALC_FORM_EXACT ||
+            evidence->precision.kind != QALC_PARAMETER_NONE || ((form & 15) != 0 && (form & 15) != 1))
+            return fail("Measured constants use the uncertainty to set the displayed precision", QALC_STATUS_UNSUPPORTED);
+        return showMeasurement(*request.formatted);
+    }
     if (request.formatted && evidence && evidence->numberForm == QALC_FORM_BINARY_WIDTH) {
         const auto &retained = *request.formatted;
         const auto &exact = retained.exact;
@@ -10314,11 +10625,22 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (const auto *pound = c->getActiveUnit("lb"); pound && c->getActiveUnit(units) == pound)
                 eo.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
         }
+        if (!request.measuredID.empty()) eo.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
         factor = factor || to_factors;
     }
     if (from == "SangiSpeedOfLight" && units.empty() && !formatOnly) {
         units = "m/s";
         input = from + " to " + units;
+    }
+    if (evidence && evidence->numberForm == QALC_FORM_MIXED_UNITS && !formatOnly)
+        eo.mixed_units_conversion = MIXED_UNITS_CONVERSION_NONE;
+    if (evidence && !formatOnly && !compare && units.empty() && request.measuredID.empty()) {
+        for (const auto &[name, bound] : request.bindings) {
+            if (name != from || !bound->measurement) continue;
+            char *answer = showMeasurement(*bound);
+            if (answer && value) *value = new QalcValue(*bound);
+            return answer;
+        }
     }
     compactRate = units == "m/s" && from.find("SangiSpeedOfLight") != std::string::npos;
     if (canonical && po.base >= 2 && po.base <= 36) po.base = BASE_DECIMAL;
@@ -12067,9 +12389,46 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (sharedUnit(parsed, authored) && authored) result.transform(STRUCT_MULTIPLICATION, *authored);
         else result.transform(STRUCT_MULTIPLICATION, angleUnit(c, scale));
     }
+    if (evidence && !formatOnly && evidence->angleView == QALC_FORM_DMS && request.measuredID.empty() && units.empty() && !boolean &&
+        !hasUnit(result) && !hasArgumentUnit(parsed) && !result.containsUnknowns() && result.representsReal() && !result.isInfinity()) {
+        const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+        result.transform(STRUCT_MULTIPLICATION, angleUnit(c, degrees ? AngleNotation::degrees : AngleNotation::radians));
+        result_note = degrees ? "Read as degrees" : "Read as radians";
+    }
+    if (evidence && request.measuredID.empty() && hasUnit(result)) {
+        MathStructure magnitude;
+        if (const auto scale = compoundAngle(c, result, magnitude)) {
+            evidence->kind = "angle";
+            evidence->authoredAngleUncertainty = formatOnly ? request.formatted->authoredAngleUncertainty
+                : authoredUncertainty(parsed) || from.find("±") != std::string::npos || from.find("+/-") != std::string::npos;
+            evidence->dmsAvailable = magnitude.representsReal() && !magnitude.isInfinity() &&
+                !evidence->authoredAngleUncertainty;
+            evidence->dmsEquivalent = *scale == AngleNotation::degrees && angleQuantity(c, result) &&
+                magnitude.isInteger() && !magnitude.isApproximate();
+        }
+        evidence->mixedFamily = mixedFamily(c, result);
+    }
+    if (formatOnly && (evidence->angleView == QALC_FORM_DMS || evidence->numberForm == QALC_FORM_MIXED_UNITS)) {
+        const bool dms = evidence->angleView == QALC_FORM_DMS;
+        bool rounded = false;
+        if (dms && !evidence->dmsAvailable) return fail("DMS needs a finite angle with determinate arcseconds", QALC_STATUS_UNSUPPORTED);
+        c->beginTemporaryStopMessages();
+        const auto view = dms ? dmsDisplay(c, result, eo, po, rounded)
+                              : mixedQuantityDisplay(c, result, evidence->mixedUnits, eo, po);
+        c->endTemporaryStopMessages(false);
+        if (c->aborted()) return nullptr;
+        if (!view) return fail(dms ? "DMS needs a finite angle with determinate arcseconds"
+                                   : "Mixed units needs an exact quantity compatible with the target units",
+                               QALC_STATUS_UNSUPPORTED);
+        request.conditions = request.formatted->conditions;
+        for (auto &condition : request.conditions) condition.vanished = true;
+        if (tree) *tree = strdup(view->tree.c_str());
+        *flags = 16 | 32 | (rounded ? 1 : 0);
+        return strdup(view->text.c_str());
+    }
     if (formatOnly && evidence->angleView != QALC_FORM_EXACT) {
         MathStructure magnitude;
-        const auto source = angleQuantity(c, result, &magnitude);
+        const auto source = compoundAngle(c, result, magnitude);
         if (!source) return fail("This view needs an angle", QALC_STATUS_UNSUPPORTED);
         magnitude.eval(eo);
         result = convertAngle(c, magnitude, *source, angleForm(evidence->angleView), eo);
@@ -12310,7 +12669,9 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 MathStructure ratio(source);
                 ratio.divide(requested);
                 fullConversion = unitless(ratio, eo);
-                if (!fullConversion) {
+                if (!fullConversion && !request.measuredID.empty()) {
+                    targetError("Can't convert to incompatible units");
+                } else if (!fullConversion) {
                     MathStructure product(source);
                     product.multiply(requested);
                     if (unitless(product, eo)) {
@@ -12338,6 +12699,20 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return nullptr;
+    if (evidence && !request.measuredID.empty()) {
+        if (!unit_error.empty()) return fail(unit_error);
+        Number deviation(request.measuredUncertainty), original(request.measuredNominal);
+        const auto *part = numericMagnitude(result);
+        if (!part || !deviation.divide(original) || !deviation.multiply(part->number()))
+            return fail("Can't convert this measured constant");
+        auto retained = std::make_unique<QalcValue>();
+        retained->conditions = request.conditions;
+        if (!retainMeasurement(*retained, {request.measuredID, result, deviation}))
+            return fail("Can't convert this measured constant exactly", QALC_STATUS_UNSUPPORTED);
+        char *answer = showMeasurement(*retained);
+        if (answer && value) *value = retained.release();
+        return answer;
+    }
     if (result.isInteger() || (parsed.isFunction() && parsed.function()->referenceName() == "crt"))
         po.min_exp = EXP_NONE;   // every digit of 1000!, not 4023…E249
     const int explicitRadix = form == 2 ? 16 : form == 3 ? 2 : evidence ? evidence->radix : 0;
@@ -12828,6 +13203,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
         retained->antiderivative = antiderivative;
+        retained->authoredAngleUncertainty = evidence && evidence->authoredAngleUncertainty;
         *value = retained;
     }
     if (evidence) {
@@ -12981,7 +13357,12 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_ROMAN: evidence.outputBase = BASE_ROMAN_NUMERALS; break;
         case QALC_FORM_RADIANS:
         case QALC_FORM_DEGREES:
-        case QALC_FORM_TURNS: evidence.angleView = options.form_id; break;
+        case QALC_FORM_TURNS:
+        case QALC_FORM_DMS: evidence.angleView = options.form_id; break;
+        case QALC_FORM_MIXED_UNITS:
+            evidence.numberForm = options.form_id;
+            if (options.parameter.kind == QALC_PARAMETER_MIXED_UNITS) evidence.mixedUnits = options.parameter.value;
+            break;
         case QALC_FORM_RECTANGULAR:
         case QALC_FORM_POLAR:
         case QALC_FORM_EXPONENTIAL: evidence.complexView = options.form_id; break;
@@ -13171,7 +13552,16 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         }
         json += ']';
     }
-    json += ",\"conditions\":" + conditionsJSON(request->conditions);
+    if (!evidence.measurementID.empty()) {
+        json += R"(,"measurement":{"id":)";
+        quote(json, evidence.measurementID);
+        json += R"(,"uncertainty":)";
+        quote(json, evidence.measurementUncertainty);
+        json += R"(,"copy":)";
+        quote(json, evidence.measurementCopy);
+        json += '}';
+    }
+    json += R"(,"conditions":)" + conditionsJSON(request->conditions);
     json += ",\"decimalDigits\":" + std::to_string(digits);
     json += evidence.measurementDecimal ? ",\"measurementDecimal\":true" : ",\"measurementDecimal\":false";
     if (evidence.statistics) json += ",\"statistics\":true";
@@ -13189,7 +13579,12 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
         quote(json, name);
         json += available ? ":true," : ":false,";
     };
+    if (evidence.mixedFamily) json += "\"mixedFamily\":" + std::to_string(evidence.mixedFamily) + ',';
     offer("integer", flags & 2);
+    if (std::strcmp(kind, "angle") == 0) {
+        offer("dms", evidence.dmsAvailable);
+        offer("dmsEquivalent", evidence.dmsEquivalent);
+    }
     offer("rectangular", evidence.rectangular);
     offer("phaseEligible", evidence.phaseEligible);
     offer("hasUnits", flags & 16);

@@ -70,6 +70,7 @@ enum Completion: Equatable {
             guard let end = head.lastIndex(where: { !$0.isWhitespace }) else { return nil }
             var prefix = input[connector.upperBound...].drop(while: \.isWhitespace)
             if let article = prefix.prefixMatch(of: Words.article) { prefix = prefix[article.range.upperBound...] }
+            if !MixedUnits.isFormConnector(input[connector]), MixedUnits.isListPrefix(Words.spelling(prefix)) { return nil }
             if prefix.contains("-"), Words.target(Reading.trimmed(prefix))?.machineWord == nil,
                Words.target(Reading.trimmed(prefix))?.id?.isNamedRewrite != true,
                !Words.isPartialForm(prefix) { return nil }
@@ -92,7 +93,7 @@ enum Completion: Equatable {
     var canonicalTarget: Bool {
         let spelling = Words.spelling(prefix[...])
         guard let target = Words.target(spelling[...]) else { return false }
-        return target.machineWord != nil || target.forms.contains { $0.canonical == spelling && $0.id != .base }
+        return target.machineWord != nil || MixedUnits(phrase: spelling)?.phrase == spelling || target.forms.contains { $0.canonical == spelling && $0.id != .base }
     }
 
     var formAlias: Bool {
@@ -170,7 +171,14 @@ enum Completion: Equatable {
             guard id != .binaryWidth, let word = Words.byID[id], matches(word, prefix: prefix, kind: resolution.metadata.kind) else { return nil }
             return word
         }
-        return resolution.metadata.kind == .integer ? ordinary + Words.machineCompletions(prefix) : ordinary
+        if resolution.metadata.kind == .integer { return ordinary + Words.machineCompletions(prefix) }
+        guard prefix.contains(" "), let family = resolution.mixedUnitFamily, let word = Words.byID[.mixedUnits] else { return ordinary }
+        let decompositions = MixedUnits.spellings.compactMap { units, spellings -> FormWord? in
+            guard units.family == family, spellings.contains(where: { $0.hasPrefix(prefix) }) else { return nil }
+            return FormWord(word.id, word.description, label: word.label, canonical: units.phrase,
+                            aliases: spellings, kinds: word.kinds, tier: word.tier)
+        }
+        return ordinary + decompositions
     }
 
     func formMatches(kind: ResultKind) -> Bool {
@@ -227,12 +235,16 @@ enum Completion: Equatable {
             let expensive = resolution.selected != word.id && word.id.isAlgebra
             var answer = values[key]
             if answer == nil, !expensive {
-                let parameter = word.id == .binaryWidth ? MachineWord(word.canonical).map(FormRequest.Parameter.machineWord) : nil
+                let parameter: FormRequest.Parameter? = switch word.id {
+                case .binaryWidth: MachineWord(word.canonical).map(FormRequest.Parameter.machineWord)
+                case .mixedUnits: MixedUnits(phrase: word.canonical).map(FormRequest.Parameter.mixedUnits)
+                default: nil
+                }
                 answer = await resolver.completionPreview(FormRequest(word.id, parameter: parameter), of: resolution)
                 guard !Task.isCancelled else { return ([], cached) }
                 if let answer { values[key] = answer }
             }
-            if word.id == .binaryWidth, answer == nil { continue }
+            if (word.id == .binaryWidth || word.id == .mixedUnits), answer == nil { continue }
             matches.append(.form(word, answer, expensive: expensive))
         }
         return (matches + units.prefix(5 - matches.count), values)
@@ -310,7 +322,8 @@ enum Suggestion: Identifiable {
         case .unit(let unit, _): return unit.symbol.hasPrefix(prefix)
         case .form(let word, _, _):
             let target = Words.spelling(prefix[...])
-            return word.canonical.hasPrefix(target) || word.id == .binaryWidth && word.aliases.contains { $0.hasPrefix(target) }
+            return word.canonical.hasPrefix(target) ||
+                (word.id == .binaryWidth || word.id == .mixedUnits) && word.aliases.contains { $0.hasPrefix(target) }
         default: return false
         }
     }
@@ -341,6 +354,6 @@ enum Suggestion: Identifiable {
 
 private extension FormWord {
     var completionKey: String {
-        "form:" + (id == .binaryWidth ? canonical : id.rawValue)
+        "form:" + (id == .binaryWidth || id == .mixedUnits ? canonical : id.rawValue)
     }
 }

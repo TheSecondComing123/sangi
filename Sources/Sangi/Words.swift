@@ -1,5 +1,33 @@
 import Foundation
 
+enum MixedUnits: Int, Codable, Sendable {
+    case feetInches = 1, hoursMinutes, hoursMinutesSeconds, poundsOunces
+
+    static let spellings: [(Self, [String])] = [
+        (.feetInches, ["ft and in", "feet and inches"]),
+        (.hoursMinutes, ["h and min", "hours and minutes"]),
+        (.hoursMinutesSeconds, ["h min s", "hours minutes seconds", "h and min and s", "hours and minutes and seconds"]),
+        (.poundsOunces, ["lb and oz", "pounds and ounces"]),
+    ]
+
+    var phrase: String { Self.spellings.first { $0.0 == self }!.1[0] }
+
+    var family: Self { self == .hoursMinutes ? .hoursMinutesSeconds : self }
+
+    static func isFormConnector(_ connector: Substring) -> Bool {
+        ["as", "in"].contains(connector.lowercased())
+    }
+
+    static func isListPrefix(_ phrase: String) -> Bool {
+        phrase.contains(" ") && spellings.contains { _, aliases in aliases.contains { $0.hasPrefix(phrase) } }
+    }
+
+    init?(phrase: String) {
+        guard let match = Self.spellings.first(where: { $0.1.contains(phrase) }) else { return nil }
+        self = match.0
+    }
+}
+
 struct FormWord: Sendable {
     enum Tier: Sendable { case v11, v12, later }
 
@@ -186,7 +214,9 @@ enum Words {
         .init(.radians, "angle measured in radians", kinds: angle),
         .init(.degrees, "angle measured in degrees", kinds: angle),
         .init(.turns, "angle measured in turns", kinds: angle),
-        .init(.mixedUnits, "quantity in several units", label: "Mixed units", aliases: ["mixed"], kinds: quantity, shipped: false),
+        .init(.dms, "degrees, arcminutes and arcseconds", label: "DMS",
+              aliases: ["degrees minutes seconds"], kinds: angle, tier: .v12),
+        .init(.mixedUnits, "quantity in several units", label: "Mixed units", aliases: MixedUnits.spellings.flatMap { $0.1 }, kinds: quantity, tier: .v12),
         .init(.boolean, "truth value", label: "true/false", aliases: ["true/false"], kinds: [.boolean]),
         .init(.number, "truth value as zero or one", kinds: [.boolean]),
         .init(.rref, "reduced row echelon form", label: "RREF", aliases: ["reduced row echelon form"], kinds: [.matrix]),
@@ -249,7 +279,7 @@ enum Words {
         phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 
-    static func target(_ text: Substring) -> Target? {
+    static func target(_ text: Substring, after connector: Substring? = nil) -> Target? {
         // Try the whole phrase before dropping filler, e.g. "standard form".
         guard text.prefix(65).utf8.count <= 64 else { return nil }
         var phrase = text
@@ -260,6 +290,7 @@ enum Words {
         }
         func match(_ phrase: Substring, filler: [Substring]) -> Target? {
             let key = spelling(phrase)
+            if let connector, !MixedUnits.isFormConnector(connector), MixedUnits(phrase: key) != nil { return nil }
             let word = key.contains("-bit binary") || key.hasPrefix("int") || key.hasPrefix("uint") ? MachineWord(key) : nil
             let forms = if word != nil { [byID[.binaryWidth]!] }
                 else { bySpelling[key] ?? [] }

@@ -501,3 +501,5 @@ integrate(x^2, x)	exact	x³ ∕ 3 + C
 ∫ 1/x dx	exact	ln(|x|) + C
 taylor(exp(x), x, 0, 3)	exact	1 + x + x²/2 + x³/6 + O(x⁴)
 sum(k^2, k, 1, n)	factored	n(n + 1)(2n + 1) ∕ 6
+5.25 ft as ft and in	mixed-units	5 ft 3 in
+12.5 deg as DMS	dms	12° 30′

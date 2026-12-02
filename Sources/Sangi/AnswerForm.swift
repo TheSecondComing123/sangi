@@ -10,7 +10,7 @@ enum AnswerForm: Int, CaseIterable {
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
-    case expandedTrig, powerReduced, expandedLogs, condensed, denested, series
+    case expandedTrig, powerReduced, expandedLogs, condensed, denested, series, dms, mixedUnits
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -21,7 +21,7 @@ enum AnswerForm: Int, CaseIterable {
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
-         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series][rawValue]
+         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits][rawValue]
     }
 
     var title: String { id.label }
@@ -78,6 +78,8 @@ extension MathNode {
             return ["λ": "\\lambda", "π": "\\pi"][name] ?? Self.affineLatexName(name)
         case .coefficients(let items):
             return "\\left[" + items.map(\.latex).joined(separator: ", ") + "\\right]"
+        case .unit("′"): return "^{\\prime}"
+        case .unit("″"): return "^{\\prime\\prime}"
         case .unit(let v): return v == "°" ? "^{\\circ}" : "\\,\\mathrm{\(v)}"
         case .text(let v), .formWord(let v), .filler(let v): return Self.plain(v)
         case .integerResult(let result): return Self.plain(result.text())
@@ -106,6 +108,8 @@ extension MathNode {
             }
             return out
         case .divide(let a, let b): return "\\frac{\(a.latex)}{\(b.latex)}"
+        case .unitParts(let parts, let negative):
+            return (negative ? "-" : "") + parts.map(\.latex).joined(separator: #"\;"#)
         case .mixed(let whole, let fraction): return whole.latex + #"\,"# + fraction.latex
         case .complexPhase(let magnitude, let phase, let notation):
             if notation == .exponential { return Self.euler(magnitude, phase).latex }
@@ -248,6 +252,8 @@ extension MathNode {
         case .divide(.number("1"), .number(let b)) where Self.unitFractions[b] != nil:
             return Self.unitFractions[b] ?? ""
         case .divide(let a, let b): return "fraction \(a.spoken) over \(b.spoken), end fraction"
+        case .unitParts(let parts, let negative):
+            return (negative ? "minus " : "") + parts.map(\.spoken).joined(separator: ", ")
         case .mixed(let whole, let fraction): return "\(whole.spoken) and \(fraction.spoken)"
         case .complexPhase(let magnitude, let phase, let notation):
             if notation == .exponential { return Self.euler(magnitude, phase).spoken }
@@ -378,7 +384,7 @@ extension MathNode {
         if symbol == "%" { return "percent" }
         let name = UnitChoice.choices.first(where: { $0.symbol == symbol })?.name
             ?? ["d": "day", "yr": "year", "GB": "gigabyte", "MB": "megabyte", "Δ°C": "degree Celsius difference", "Δ°F": "degree Fahrenheit difference",
-                "turn": "turn", "gon": "gradian", "gra": "gradian", "tr": "turn"][symbol]
+                "turn": "turn", "gon": "gradian", "gra": "gradian", "tr": "turn", "arcmin": "arcminute", "arcsec": "arcsecond"][symbol]
         guard let name else { return symbol }
         if name.hasPrefix("degrees ") { return plural ? name : "degree " + name.dropFirst("degrees ".count) }
         if name.hasPrefix("degree ") { return plural ? "degrees " + name.dropFirst("degree ".count) : name }
@@ -533,9 +539,13 @@ extension MathNode {
             if angleArgument {
                 return ["°": "deg", "gra": "gon", "grad": "gon", "tr": "turn"][value] ?? value
             }
-            return style.isCode ? nil : style == .unicode ? value : Self.plain(value)
+            return style.isCode ? nil : ["′": "arcmin", "″": "arcsec"][value] ?? (style == .unicode ? value : Self.plain(value))
         case .text("…") where !style.isCode: return style == .unicode ? "…" : "..."
         case .text, .formWord, .filler, .integerResult, .plot: return nil
+        case .unitParts(let parts, let negative):
+            guard !style.isCode, let terms = list(parts) else { return nil }
+            let sum = terms.joined(separator: " + ")
+            return negative ? (style == .unicode ? "−" : "-") + (terms.count > 1 ? "(\(sum))" : sum) : sum
         case .add(let terms):
             return list(terms).map(Self.signed)
         case .horner(let start, let steps):

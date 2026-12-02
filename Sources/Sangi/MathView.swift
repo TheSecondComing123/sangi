@@ -30,7 +30,7 @@ struct MathView: View {
             if let m = v.wholeMatch(of: MathNode.repeatingNumber) { return repeating(String(m.1), String(m.2), s) }
             return glyph(Self.grouped(v), s)
         case .variable(let v), .formalVariable(let v): return glyph(Self.mathItalic(v), s)
-        case .unit(let v): return inputLayout || v == "°" || v == "%" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
+        case .unit(let v): return inputLayout || v == "°" || v == "′" || v == "″" || v == "%" ? glyph(v, s) : AnyView(glyph(v, s).padding(.leading, s * Theme.punctuationSpace))
         case .formWord(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink).fixedSize().e2eGlyph(v))
         case .filler(let v): return AnyView(Text(v).font(.system(size: s)).foregroundStyle(Theme.ink3).fixedSize().e2eGlyph(v))
         case .text(let v):
@@ -65,6 +65,11 @@ struct MathView: View {
             return AnyView(row([render(whole, s), fraction(numerator, denominator, s)]))
         case .mixed(let whole, let fraction):
             return AnyView(row([render(whole, s), render(fraction, s)]))
+        case .unitParts(let parts, let negative):
+            return AnyView(row((negative ? [glyph("−", s)] : []) + parts.enumerated().map { index, part in
+                let view = render(part, s)
+                return index == 0 ? view : AnyView(view.padding(.leading, s * Theme.relationSpace))
+            }))
         case .complexPhase(let magnitude, let phase, let notation):
             if notation == .exponential { return render(MathNode.euler(magnitude, phase), s) }
             return AnyView(row([render(magnitude.isSum ? .parens(magnitude) : magnitude, s),

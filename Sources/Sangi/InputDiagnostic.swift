@@ -96,7 +96,7 @@ struct InputDiagnostic: Equatable, Sendable {
         }
         for (i, cut) in cuts.enumerated() {
             let target = Reading.trimmed(input[cut.upperBound..<(i + 1 < cuts.count ? cuts[i + 1].lowerBound : body.upperBound)])
-            let form = Words.target(target)
+            let form = Words.target(target, after: input[cut])
             if let base = (form?.phrase ?? target).wholeMatch(of: /(?:base|radix)\s+(.+)/.ignoresCase()) {
                 if let n = Int(base.1), (2...36).contains(n) { continue }
                 if ["pi", "π", "e"].contains(base.1.lowercased()) { continue }

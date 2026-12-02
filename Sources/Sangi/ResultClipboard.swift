@@ -24,6 +24,7 @@ struct ResultClipboard: Sendable {
         var precision: FormRequest.Parameter? = nil
         var radix: Int? = nil
         var machineWord: MachineWord? = nil
+        var mixedUnits: MixedUnits? = nil
     }
 
     private struct Envelope: Codable {

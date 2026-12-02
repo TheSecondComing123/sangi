@@ -158,7 +158,7 @@ enum EvaluationCLI {
         if let errorBound = resolution?.retainedRootErrorBound {
             statusFields["retainedRootErrorBound"] = errorBound
         }
-        return [
+        var record: [String: Any] = [
             "schemaVersion": 1, "input": nullable(input), "kind": (metadata?.kind ?? .other).rawValue,
             "intent": nullable(resolution?.intent.id),
             "requestedForm": nullable((resolution?.requested ?? request)?.form.rawValue),
@@ -179,6 +179,12 @@ enum EvaluationCLI {
             }),
             "status": statusFields,
         ]
+        if let measurement = resolution?.measurement {
+            record["measurement"] = ["standardUncertainty": measurement.uncertainty,
+                                     "source": nullable(measurement.source?.absoluteString),
+                                     "version": nullable(measurement.version)]
+        }
+        return record
     }
 
     static func conditions(_ values: [Condition]) -> [[String: Any]] {

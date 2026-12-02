@@ -1,0 +1,20 @@
+{
+  "version": "CODATA 2022",
+  "constants": [
+    {
+      "id": "2022-gravitation",
+      "names": ["gravitational constant", "newtonian constant of gravitation"],
+      "value": "6.67430e-11",
+      "uncertainty": "1.5e-15",
+      "unit": "m**3/(kg*s**2)",
+      "source": "https://physics.nist.gov/cuu/pdf/JPCRD2022CODATA.pdf#page=45"
+    },
+    {
+      "id": "2022-fine-structure",
+      "names": ["fine-structure constant", "fine structure constant"],
+      "value": "7.2973525643e-3",
+      "uncertainty": "1.1e-12",
+      "source": "https://physics.nist.gov/cuu/pdf/JPCRD2022CODATA.pdf#page=45"
+    }
+  ]
+}

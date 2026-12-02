@@ -1136,6 +1136,7 @@ final class BarModel {
     }
 
     func formPhrase(_ form: AnswerForm, baseTitle: String? = nil) -> String {
+        if form == .mixedUnits, let units = exact?.mixedUnits { return "as " + units.phrase }
         if form == .base, let title = baseTitle ?? exact?.baseTitle { return "as " + title.lowercased() }
         if form == .binaryWidth, let word = exact?.machineWord { return "as " + word.phrase }
         if form == .collected, let variable = exact?.native?.collectVariable { return "as collected in " + variable }
@@ -1180,6 +1181,11 @@ final class BarModel {
         let estimate = if precisionSpeech == nil, source != nil, let note = baseNote,
                           note.hasPrefix("estimated error < ") { Self.speakNote(note) } else { nil as String? }
         let hasSlot = (!forms.isEmpty || !moreForms.isEmpty) && pendingConversionSource == nil || slotCondition != nil
+        let measuredSpeech = source?.native?.measurement.map { measurement in
+            let assignment: String? = if case .assign(let name, _)? = source?.intent { "Return sets " + name } else { nil }
+            return ["standard uncertainty plus or minus " + MathNode.number(measurement.uncertainty).spoken,
+                    measurementSource, assignment].compactMap { $0 }.joined(separator: ", ")
+        }
         let slotNote = if hasSlot, source?.isAffineSystem != true, precisionSpeech == nil, shownForm != .code || slotCondition == nil,
                           let baseNote, baseNote != slotCondition, estimate == nil, scope == nil, parameter == nil, partial == nil {
             if shownForm == .binaryWidth, let word = source?.machineWord {
@@ -1187,7 +1193,7 @@ final class BarModel {
                     $0 == word.signedness ? "\(word.width)-bit \(word.signedness)" : $0
                 }.joined(separator: "  ·  "))
             } else {
-                spokenNormalTail ?? Self.speakNote(baseNote)
+                measuredSpeech ?? spokenNormalTail ?? Self.speakNote(baseNote)
             }
         } else { nil as String? }
         let speech = [precisionSpeech, estimate, scope, parameter, partial, slotNote].compactMap { $0 } + (source?.spokenSolveAlternatives ?? [])
@@ -1210,12 +1216,17 @@ final class BarModel {
         return [baseNote, label, zero].compactMap { $0 }.joined(separator: "  ·  ")
     }
 
+    var measurementSource: String? {
+        guard let estimate = exact?.native?.measurement, let version = estimate.version, estimate.source != nil else { return nil }
+        return version + " · NIST"
+    }
+
     private var baseNote: String? {
         let tail = resolution?.view?.normalTailNote
         let signedness = shownForm == .binaryWidth ? exact?.machineWord?.signedness : nil
         if case let .assign(name, _)? = exact?.intent, presentedInput == input {
             let assignment = "↩ sets \(name)"
-            let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") ? $0 : nil }
+            let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") || exact?.native?.measurement != nil ? $0 : nil }
             return [tail ?? reading, signedness, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let signedness { return signedness }
@@ -1627,7 +1638,7 @@ final class BarModel {
             let setting = precision.flatMap { Resolver.acceptsPrecision(exact) ? $0 : nil }
             if precision != nil, setting == nil, !exact.isUndefinedComparison {
                 selected = defaultSelection.form
-                next = .warning(AttributedString("Precision needs a finite real number or quantity"))
+                next = .warning(AttributedString(Resolver.unavailablePrecision(for: exact)))
             }
             if next == nil, !exact.isUndefinedComparison, let written = exact.writtenForm,
                written != .decimal, written != .binaryWidth, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
@@ -1649,17 +1660,18 @@ final class BarModel {
             let machine = if selected == .binaryWidth, let word = exact.machineWord {
                 FormRequest(.binaryWidth, parameter: .machineWord(word))
             } else { nil as FormRequest? }
-            let usesRetainedView = selected.isNumberView || selected.id.isAngleScale || selected.id.isPhaseView ||
+            let mixedUnits = selected == .mixedUnits ? exact.mixedUnitsRequest ?? FormRequest(.mixedUnits) : nil
+            let usesRetainedView = selected.isNumberView || selected == .dms || selected.id.isAngleScale || selected.id.isPhaseView ||
                 (selected.isRewrite && !exact.isPolynomial) ||
                 selected == .augmentedRREF || selected == .coefficients || selected == .inequality ||
                 (exact.isBracketedSolve && (selected == .decimal || selected == .scientific)) ||
                 (selected == .decimal && (exact.native?.offers.rectangular == true || exact.matrixForm == .rref))
-            let retainedRequest = displayRequest ?? automatic ?? radix ?? machine ?? (usesRetainedView ? FormRequest(selected.id) : nil)
+            let retainedRequest = displayRequest ?? automatic ?? radix ?? machine ?? mixedUnits ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
             case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals, .series: break
             case .factored where exact.native?.kind == .closedSum: break
-            case .decimal where exact.isBracketedSolve && exact.retainedFidelity == .estimate: break
+            case .decimal where exact.native?.measurement != nil || exact.isBracketedSolve && exact.retainedFidelity == .estimate: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
             case let form where form == exact.polynomialForm: break
@@ -1691,7 +1703,7 @@ final class BarModel {
                         displayRequest = nil
                         if let message = formatted.message { next = .warning(AttributedString(message)) }
                     } else {
-                        if radix != nil || machine != nil { displayRequest = retainedRequest }
+                        if radix != nil || machine != nil || mixedUnits != nil { displayRequest = retainedRequest }
                         if case .base(let base) = radix?.parameter { exact.verifiedFractionRadix = base }
                         if machine != nil {
                             exact.verifiedMachineWord = true
@@ -2073,7 +2085,7 @@ final class BarModel {
 
     private var retainedPayload: ResultClipboard.Payload? {
         guard let exact, let snapshot = exact.value?.snapshot else { return nil }
-        let source = exact.displayingIntegerForm(.number)?.text
+        let source = exact.native?.measurement?.copy ?? exact.displayingIntegerForm(.number)?.text
             ?? exact.tree?.exactCopy(.plain, caretIsXOR: math.caretIsXOR, quoteAlgebraSymbols: exact.isPolynomial)
         guard let source else { return nil }
         let interpretation = ResultClipboard.Payload.Interpretation(expression: source, degrees: math.degrees,
@@ -2085,7 +2097,8 @@ final class BarModel {
                      automaticRule: resolution.map(\.selectedBy).flatMap { rule in
                          DefaultSelection(form: shownForm, rule: rule).formatRequest == nil ? nil : rule
                      }, precision: displayedPrecision, radix: radix,
-                     machineWord: shownForm == .binaryWidth ? exact.machineWord : nil)
+                     machineWord: shownForm == .binaryWidth ? exact.machineWord : nil,
+                     mixedUnits: shownForm == .mixedUnits ? exact.mixedUnits : nil)
     }
 
     var canCopyResult: Bool { !isUnfinished && !answerStale && input == presentedInput && !answer.isEmpty }

@@ -7,7 +7,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case vertex, horner, collected
     case partialFractions = "partial-fractions"
     case longDivision = "long-division"
-    case radians, degrees, turns
+    case radians, degrees, turns, dms
     case mixedUnits = "mixed-units"
     case augmentedRREF = "augmented-rref"
     case boolean, number, rref, basis, residues, solutions, congruence, pair, bezout, tuple, list, latex, code
@@ -73,6 +73,8 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .radians: QALC_FORM_RADIANS
         case .degrees: QALC_FORM_DEGREES
         case .turns: QALC_FORM_TURNS
+        case .dms: QALC_FORM_DMS
+        case .mixedUnits: QALC_FORM_MIXED_UNITS
         case .rectangular: QALC_FORM_RECTANGULAR
         case .polar: QALC_FORM_POLAR
         case .exponential: QALC_FORM_EXPONENTIAL
@@ -88,6 +90,7 @@ struct FormRequest: Sendable, Equatable {
     enum Parameter: Sendable, Equatable, Codable {
         case base(Int), places(Int), significantFigures(Int), nearest(String), exactDecimal, codeLanguage(CodeLanguage)
         case machineWord(MachineWord)
+        case mixedUnits(MixedUnits)
 
         static let precisionLimit = MathOptions.decimalRange.upperBound
 
@@ -312,6 +315,7 @@ struct DefaultSelection {
 
 struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
+    var measurement: MeasurementEstimate? { sourceAnswer.native?.measurement }
     var retainedRootErrorBound: String? { sourceAnswer.native?.retainedRootErrorBound }
     var slot: String? {
         if sourceAnswer.native?.kind == .closedSum, let view {
@@ -350,6 +354,7 @@ struct Resolution: Sendable {
     var presentationOffers: FormOffers { availableForms }
     var completionMath: MathOptions { input.math }
     var sourceHasUnits: Bool { sourceAnswer.isQuantity }
+    var mixedUnitFamily: MixedUnits? { sourceAnswer.native?.offers.mixedFamily }
     var hasWrittenSuffix: Bool { sourceAnswer.wordSpans.contains { $0.kind == .formWord } }
 
     var completionForms: [FormID] {
@@ -383,12 +388,13 @@ struct Resolution: Sendable {
 
     func copyText(style: ExactCopy) -> String? {
         guard let view else { return nil }
+        if view.form == .decimal, let measurement { return measurement.copy + AnswerForm.conditionSuffix(view.visibleConditions, form: .decimal) }
         let text = view.form == .decimal && view.text.hasPrefix("≈ ") ? String(view.text.dropFirst(2)) : view.text
         return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
                              caretIsXOR: input.math.caretIsXOR,
                              algebra: sourceAnswer.isPolynomial || sourceAnswer.native?.kind == .antiderivative,
                              conditions: view.visibleConditions, approximation: sourceAnswer.isEstimate ||
-                                (sourceAnswer.native?.normalTail != nil && view.displayFidelity != .exact),
+                                ((sourceAnswer.native?.normalTail != nil || view.form == .dms) && view.displayFidelity != .exact),
                              searchRange: sourceAnswer.searchRange, bracket: sourceAnswer.bracketScope,
                              solveAlternatives: sourceAnswer.solveAlternatives,
                              partialSolve: sourceAnswer.partialSolve, periodParameter: sourceAnswer.native?.periodParameter,
@@ -435,6 +441,7 @@ struct Resolver: Sendable {
     }
 
     static func defaultSelection(for answer: Answer) -> DefaultSelection {
+        if answer.native?.measurement != nil { return DefaultSelection(form: .decimal) }
         if answer.isRealSet { return DefaultSelection(form: .intervals) }
         if let form = answer.integerForms.first ?? answer.matrixForm { return DefaultSelection(form: form) }
         let kind = answer.native?.kind
@@ -478,9 +485,14 @@ struct Resolver: Sendable {
         return answer.native?.kind == .rational && answer.retainedFidelity == .exact ? .fraction : .exact
     }
 
+    static func unavailablePrecision(for answer: Answer) -> String {
+        answer.native?.measurement != nil ? "Measured constants use the uncertainty to set the displayed precision"
+            : "Precision needs a finite real number or quantity"
+    }
+
     static func acceptsPrecision(_ answer: Answer) -> Bool {
         (answer.isReal || answer.isQuantity) && !answer.isSolve && !answer.isPolynomial && !answer.text.contains("∞")
-            && answer.native?.authoredUncertainty != true
+            && answer.native?.authoredUncertainty != true && answer.native?.measurement == nil
     }
 
     static func decimalPreviewMath(for answer: Answer, math: MathOptions) -> MathOptions {
@@ -503,7 +515,7 @@ struct Resolver: Sendable {
         let answer = await engine.evaluateRetaining(input, preview: preview)
         let language = answer.codeLanguage ?? input.codeLanguage
         let wordRequest = answer.machineWord.map { FormRequest(.binaryWidth, parameter: .machineWord($0)) }
-        let requested = answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
+        let requested = answer.mixedUnitsRequest ?? answer.precision.map { FormRequest(.decimal, parameter: $0) } ??
             (input.request == nil || input.request == FormRequest(.binaryWidth) ? wordRequest : nil) ??
             (input.request == FormRequest(.base) ? answer.radixRequest ?? input.request : input.request) ??
             answer.radixRequest ?? (answer.writtenForm ?? answer.typed?.id).map { FormRequest($0) }
@@ -513,7 +525,8 @@ struct Resolver: Sendable {
                                       conditions: answer.native?.conditions ?? [], coverage: Coverage.from(answer.native, answer: answer.text))
         let offersAnswer = status.validity == .valid && status.request == .completed && !answer.text.isEmpty
         let available = offersAnswer
-            ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language), requested: requested?.form)
+            ? Self.offers(for: answer, code: Self.availableCode(for: answer, language: language),
+                          requested: answer.formConflict ? nil : requested?.form)
             : FormOffers()
         let primaryIntegerForm = answer.integerForms.first
         let sourceForm = primaryIntegerForm?.id ?? answer.polynomialForm?.id ??
@@ -611,7 +624,9 @@ struct Resolver: Sendable {
     }
 
     private func select(_ requested: FormRequest, of resolution: Resolution, rule: SelectionRule) async -> Resolution {
-        let request = if requested == FormRequest(.binaryWidth), let word = resolution.machineWord {
+        let request = if requested == FormRequest(.mixedUnits), let authored = resolution.sourceAnswer.mixedUnitsRequest {
+            authored
+        } else if requested == FormRequest(.binaryWidth), let word = resolution.machineWord {
             FormRequest(.binaryWidth, parameter: .machineWord(word))
         } else { requested }
         var next = resolution
@@ -700,7 +715,7 @@ struct Resolver: Sendable {
                         next.sourceAnswer.verifiedFractionRadix = base
                     }
                     shown = Self.render(formatted, as: form, in: resolution.input, metadata: resolution.metadata,
-                                        original: source, language: language, decorate: !explicit || form == .decimal || form.isAngleScale || form.isPhaseView,
+                                        original: source, language: language, decorate: !explicit || form == .decimal || form == .dms || form.isAngleScale || form.isPhaseView,
                                         machineWord: next.machineWord)
                 } else if status.validity == .unsupported {
                     refusal = status.info?.message
@@ -719,7 +734,7 @@ struct Resolver: Sendable {
             next.selected = next.view?.form
             next.selectedBy = .fallback
             next.status.info = StatusInfo(code: "form-not-applicable", message: refusal ?? (precision
-                ? "Precision needs a finite real number or quantity" : Self.unavailable(form, source: source, language: language)))
+                ? Self.unavailablePrecision(for: source) : Self.unavailable(form, source: source, language: language)))
             return next
         }
         next.view = shown
@@ -754,14 +769,19 @@ struct Resolver: Sendable {
         let conditions = (answer.native?.conditions ?? metadata.conditions).filter { form == .code || $0.vanished }
         let normalTailNote = original.normalEndpointNote(for: answer, form: form)
         let display = normalTailNote != nil || decorate && !form.isNumericRadix || form == .engineering || form == .percent
-        return RenderedView(form: form, text: display ? displayText(answer) : answer.text,
+        let text = if form == .dms && fidelity != .exact && decorate {
+            "≈ " + answer.text
+        } else { display ? displayText(answer) : answer.text }
+        return RenderedView(form: form, text: text,
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
-                            copyText: copy(answer.text, tree: tree, form: form, style: input.copyStyle,
+                            copyText: original.native?.measurement.map {
+                                $0.copy + AnswerForm.conditionSuffix(conditions, form: form)
+                            } ?? copy(answer.text, tree: tree, form: form, style: input.copyStyle,
                                            caretIsXOR: input.math.caretIsXOR,
                                            algebra: original.isPolynomial || original.native?.kind == .antiderivative,
                                            conditions: conditions, approximation: original.isEstimate ||
-                                               (original.native?.normalTail != nil && fidelity != .exact),
+                                               ((original.native?.normalTail != nil || form == .dms) && fidelity != .exact),
                                            searchRange: original.searchRange, bracket: original.bracketScope,
                                            solveAlternatives: original.solveAlternatives,
                                            partialSolve: original.partialSolve, periodParameter: original.native?.periodParameter,
@@ -862,6 +882,7 @@ struct Resolver: Sendable {
     }
 
     static func unavailable(_ form: FormID, source: Answer, language: CodeLanguage) -> String {
+        if source.native?.measurement != nil { return "Measured constants use the uncertainty to set the displayed precision" }
         let plainNumber = !source.isQuantity && !source.isSolve && source.tree?.isVector != true
         return switch form {
         case .factored where source.isCharacteristicPolynomial:
@@ -912,10 +933,10 @@ struct Resolver: Sendable {
             "\(form.label) needs a complex number"
         case .mixed:
             "Mixed needs a fraction larger than 1"
-        case .radians, .degrees, .turns:
+        case .radians, .degrees, .turns, .dms:
             "\(form.label) needs an angle"
         case .mixedUnits:
-            "Mixed units needs a quantity"
+            "Mixed units needs a compatible length, time or mass"
         case .engineering, .percent:
             "\(form.label) needs a real number"
         default:
@@ -941,6 +962,9 @@ struct Resolver: Sendable {
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
+        if exact.native?.measurement != nil {
+            return FormOffers(row: [.decimal], order: [.decimal])
+        }
         if exact.native?.kind == .series {
             let row: [AnswerForm] = [.series, .latex]
             return FormOffers(row: row, order: row)
@@ -1153,6 +1177,14 @@ struct Resolver: Sendable {
         if exact.native?.kind == .angle {
             let index = forms.firstIndex(of: .latex) ?? forms.endIndex
             forms.insert(contentsOf: [.radians, .degrees, .turns], at: index)
+            if exact.native?.offers.dms == true, exact.native?.offers.dmsEquivalent != true || requested == .dms || exact.authoredForm == .dms {
+                forms.insert(.dms, at: index + 3)
+            }
+        }
+        if let family = exact.native?.offers.mixedFamily,
+           exact.mixedUnits.map({ $0.family == family }) ?? true,
+           requested == .mixedUnits || exact.authoredForm == .mixedUnits {
+            forms.insert(.mixedUnits, at: forms.firstIndex(of: .latex) ?? forms.endIndex)
         }
         return FormOffers(row: forms, named: named, order: forms)
     }
@@ -1205,7 +1237,7 @@ struct Resolver: Sendable {
         if form.isNumericRadix {
             return style == .unicode ? text : Radix.plainCopy(text)
         }
-        if [.mixed, .engineering, .percent].contains(form) || form.isComplexView {
+        if [.mixed, .engineering, .percent, .dms, .mixedUnits].contains(form) || form.isComplexView {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if case .solutions = tree, form == .decimal {

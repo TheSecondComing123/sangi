@@ -10,7 +10,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Sangi", dependencies: ["CQalc"],
-            exclude: ["Resources"]
+            exclude: ["Resources/Icon"],
+            resources: [.copy("Resources/constants.json")]
         ),
         // libqalculate is C++; this target exposes the two calls Sangi needs as plain C.
         .target(

@@ -152,6 +152,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case solutionSet(String, complex: Bool, excluding: [MathNode], restricted: Bool)
     case plot([PlotSeries])
     case parens(MathNode)
+    case unitParts([MathNode], negative: Bool)
 
     init?(json: String) {
         guard let data = json.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data) else { return nil }
@@ -182,6 +183,9 @@ indirect enum MathNode: Codable, Equatable, Sendable {
             guard !steps.isEmpty, steps.count <= 128 else { return nil }
             self = .horner(children[0], steps)
         case ("/", 2): self = .divide(children[0], children[1])
+        case ("unit-parts", 1...3):
+            guard let negative = rest.first as? Bool, rest.count == children.count + 1 else { return nil }
+            self = .unitParts(children, negative: negative)
         case ("mixed", 2): self = .mixed(children[0], children[1])
         case ("parens", 1): self = .parens(children[0])
         case ("complex-phase", 2):
