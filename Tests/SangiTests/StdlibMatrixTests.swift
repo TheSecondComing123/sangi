@@ -168,7 +168,7 @@ import Testing
 
 @Test func unsupportedGeneralEigenAvoidsProofLabel() async throws {
     let resolver = Resolver()
-    let estimate = await resolver.evaluate(EvaluationInput("eig([1,2;3,4])"))
+    let estimate = await resolver.evaluate(EvaluationInput("≈ eig([1,2;3,4])"))
     #expect(estimate.selected == .decimal)
     #expect(estimate.metadata.retainedFidelity == .estimate && estimate.view?.displayFidelity == .estimate)
     #expect(estimate.view?.copyText?.hasPrefix("≈ ") == true)
@@ -178,12 +178,12 @@ import Testing
     let latex = await resolver.view(FormRequest(.latex), of: estimate)
     #expect(latex.view?.displayFidelity == .estimate)
     #expect(latex.view?.copyText?.hasPrefix(#"\approx "#) == true)
-    let size = 11
+    let size = 17
     let cycle = (0..<size).map { row in
         (0..<size).map { column in column == (row + 1) % size ? "1" : "0" }.joined(separator: ",")
     }.joined(separator: ";")
     let unsupported = await resolver.evaluate(EvaluationInput("eig([\(cycle)])"))
-    #expect(unsupported.status.validity == .unsupported && unsupported.metadata.coverage == nil && unsupported.view == nil)
+    #expect(unsupported.status.validity == .unsupported && unsupported.metadata.coverage == .partial && unsupported.view == nil)
 }
 
 @Test func stoppedMatrixWorkReleasesCalculatorLane() async throws {

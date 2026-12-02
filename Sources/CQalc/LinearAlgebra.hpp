@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace linear {
@@ -33,6 +34,31 @@ struct AffineSolution {
     std::vector<mpq_class> particular;
     Matrix directions; // One basis vector per row, in free-column order.
 };
+
+inline constexpr std::size_t spectrumDegreeLimit = 16;
+inline constexpr std::size_t spectrumBitLimit = 4096;
+
+struct Spectrum {
+    struct Factor {
+        std::vector<mpq_class> coefficients; // Monic, ascending.
+        std::size_t multiplicity;
+    };
+    struct Interval {
+        mpz_class lower, upper;
+        long exponent = 0; // Endpoints are scaled by 2^exponent.
+    };
+    struct Root {
+        Interval real, imaginary;
+        std::size_t multiplicity;
+        // Exact rational roots from linear factors need no decimal rounding.
+        std::optional<mpq_class> rational;
+    };
+    std::vector<mpq_class> coefficients;
+    std::vector<Factor> symbolic;
+    std::vector<Root> enclosed;
+};
+
+Spectrum spectrum(const Matrix &matrix, const std::function<bool()> &stopped);
 
 AffineSolution solveAffine(const Matrix &a, const std::vector<mpq_class> &b);
 // Reconstruct a retained result from its reduced augmented matrix.

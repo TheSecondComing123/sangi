@@ -1,11 +1,15 @@
 #include "LinearAlgebra.hpp"
+#include <flint/acb_poly.h>
 #include <flint/fmpq.h>
 #include <flint/fmpq_mat.h>
 #include <flint/fmpq_poly.h>
 #include <flint/fmpz.h>
 #include <flint/fmpz_mod.h>
 #include <flint/fmpz_mod_mat.h>
+#include <flint/fmpz_poly.h>
+#include <flint/fmpz_poly_factor.h>
 #include <algorithm>
+#include <numeric>
 
 namespace linear {
 namespace {
@@ -118,7 +122,196 @@ struct ModularMatrix {
     ~ModularMatrix() { fmpz_mod_mat_clear(value, modulus.value); }
 };
 
+struct SquarefreePolynomial {
+    fmpz_poly_factor_t factors;
+    explicit SquarefreePolynomial(const fmpq_poly_t polynomial) {
+        fmpz_poly_t integer;
+        fmpz_poly_init(integer);
+        fmpq_poly_get_numerator(integer, polynomial);
+        fmpz_poly_factor_init(factors);
+        fmpz_poly_factor_squarefree(factors, integer);
+        fmpz_poly_clear(integer);
+    }
+    SquarefreePolynomial(const SquarefreePolynomial &) = delete;
+    ~SquarefreePolynomial() { fmpz_poly_factor_clear(factors); }
+};
+
+struct ComplexRoots {
+    acb_ptr values;
+    slong count;
+    explicit ComplexRoots(slong count) : values(_acb_vec_init(count)), count(count) {}
+    ComplexRoots(const ComplexRoots &) = delete;
+    ~ComplexRoots() { _acb_vec_clear(values, count); }
+};
+
+std::vector<mpq_class> monicCoefficients(const fmpz_poly_struct &p) {
+    mpz_class leading;
+    fmpz_get_mpz(leading.get_mpz_t(), p.coeffs + p.length - 1);
+    std::vector<mpq_class> coefficients;
+    for (slong i = 0; i < p.length; ++i) {
+        mpz_class numerator;
+        fmpz_get_mpz(numerator.get_mpz_t(), p.coeffs + i);
+        auto &coefficient = coefficients.emplace_back(numerator, leading);
+        coefficient.canonicalize();
+    }
+    return coefficients;
+}
+
+// Outward-rounded endpoints in a portable representation, independent of the calculator.
+std::optional<Spectrum::Interval> rootInterval(arb_srcptr value) {
+    // Limit the exponent difference before FLINT aligns the midpoint and radius.
+    const auto midpoint = arb_midref(value);
+    const auto radius = arb_radref(value);
+    if ((!arf_is_zero(midpoint) && (arf_cmpabs_2exp_si(midpoint, -8192) < 0 ||
+                                  arf_cmpabs_2exp_si(midpoint, 8192) > 0)) ||
+        (!mag_is_zero(radius) && (mag_cmp_2exp_si(radius, -8192) < 0 || mag_cmp_2exp_si(radius, 8192) > 0)))
+        return {};
+    Spectrum::Interval result;
+    fmpz_t lower, upper, exponent;
+    fmpz_init(lower);
+    fmpz_init(upper);
+    fmpz_init(exponent);
+    arb_get_interval_fmpz_2exp(lower, upper, exponent, value);
+    fmpz_get_mpz(result.lower.get_mpz_t(), lower);
+    fmpz_get_mpz(result.upper.get_mpz_t(), upper);
+    result.exponent = fmpz_get_si(exponent);
+    fmpz_clear(lower);
+    fmpz_clear(upper);
+    fmpz_clear(exponent);
+    return result;
+}
+
+bool isolateFactor(acb_ptr roots, const fmpz_poly_struct &factor, slong precision) {
+    const slong degree = fmpz_poly_degree(&factor);
+    acb_poly_t poly;
+    acb_poly_init(poly);
+    acb_poly_set_fmpz_poly(poly, &factor, precision);
+    const bool isolated = acb_poly_find_roots(roots, poly, nullptr, 160, precision) == degree &&
+        acb_poly_validate_real_roots(roots, poly, precision);
+    acb_poly_clear(poly);
+    if (!isolated) return false;
+    for (slong i = 0; i < degree; ++i) {
+        if (arb_contains_zero(acb_imagref(roots + i))) arb_zero(acb_imagref(roots + i));
+        if (!acb_is_finite(roots + i) || acb_rel_accuracy_bits(roots + i) < 64) return false;
+        for (arb_srcptr component : {acb_realref(roots + i), acb_imagref(roots + i)})
+            if (!arb_contains_zero(component) && arb_rel_accuracy_bits(component) < 64) return false;
+    }
+    // A polynomial with only even or only odd powers is also symmetric
+    // across the imaginary axis. If a reflected box can only meet itself,
+    // its unique root has real part zero.
+    bool reflects = true;
+    for (slong i = 1 - degree % 2; i < degree; i += 2)
+        reflects &= fmpz_is_zero(factor.coeffs + i);
+    if (reflects) {
+        acb_t reflected;
+        acb_init(reflected);
+        for (slong i = 0; i < degree; ++i) {
+            if (!arb_contains_zero(acb_realref(roots + i))) continue;
+            acb_set(reflected, roots + i);
+            arb_neg(acb_realref(reflected), acb_realref(reflected));
+            bool unique = true;
+            for (slong j = 0; j < degree; ++j)
+                if (i != j && acb_overlaps(reflected, roots + j)) unique = false;
+            if (unique) arb_zero(acb_realref(roots + i));
+        }
+        acb_clear(reflected);
+    }
+    return true;
+}
+
+bool disjoint(acb_srcptr roots, slong count) {
+    for (slong i = 0; i < count; ++i)
+        for (slong j = 0; j < i; ++j)
+            if (acb_overlaps(roots + i, roots + j)) return false;
+    return true;
+}
+
+bool appendRoots(Spectrum &result, acb_srcptr roots, const fmpz_poly_struct &factor, slong multiplicity) {
+    const slong degree = fmpz_poly_degree(&factor);
+    std::vector<slong> order(degree);
+    std::iota(order.begin(), order.end(), 0);
+    // Real roots first, then the upper and lower half-planes. Keep close
+    // roots ordered at working precision, with each multiplicity consecutive.
+    const auto half = [](acb_srcptr root) {
+        return arb_is_zero(acb_imagref(root)) ? 0 : arb_is_positive(acb_imagref(root)) ? 1 : 2;
+    };
+    std::stable_sort(order.begin(), order.end(), [&](slong i, slong j) {
+        auto a = roots + i, b = roots + j;
+        const int side = half(a);
+        if (side != half(b)) return side < half(b);
+        const int real = arf_cmp(arb_midref(acb_realref(a)), arb_midref(acb_realref(b)));
+        if (real) return side == 2 ? real < 0 : real > 0;
+        return arf_cmp(arb_midref(acb_imagref(a)), arb_midref(acb_imagref(b))) > 0;
+    });
+    for (slong i : order) {
+        auto root = roots + i;
+        auto real = rootInterval(acb_realref(root)), imaginary = rootInterval(acb_imagref(root));
+        if (!real || !imaginary) return false;
+        Spectrum::Root entry{std::move(*real), std::move(*imaginary), static_cast<std::size_t>(multiplicity), {}};
+        if (degree == 1) entry.rational = -monicCoefficients(factor).front();
+        result.enclosed.push_back(std::move(entry));
+    }
+    return true;
+}
+
 } // namespace
+
+Spectrum spectrum(const Matrix &matrix, const std::function<bool()> &stopped) {
+    Spectrum result;
+    if (stopped() || matrix.rows > spectrumDegreeLimit) return result;
+    RationalMatrix input(matrix.rows, matrix.columns);
+    load(input, matrix);
+    fmpq_poly_t polynomial;
+    fmpq_poly_init(polynomial);
+    fmpq_mat_charpoly(polynomial, input.value);
+    fmpz_poly_struct numerator{polynomial->coeffs, polynomial->alloc, polynomial->length};
+    const bool fits = !stopped() && std::abs(fmpz_poly_max_bits(&numerator)) <= static_cast<slong>(spectrumBitLimit);
+    result.coefficients = monicCoefficients(numerator);
+    if (!fits) {
+        fmpq_poly_clear(polynomial);
+        return result;
+    }
+    SquarefreePolynomial decomposition(polynomial);
+    fmpq_poly_clear(polynomial);
+    const auto *factors = decomposition.factors;
+    std::vector<slong> order(factors->num);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](slong i, slong j) { return factors->exp[i] < factors->exp[j]; });
+    slong distinct = 0, total = 0;
+    for (slong i : order) {
+        const slong degree = fmpz_poly_degree(factors->p + i);
+        distinct += degree;
+        total += degree * factors->exp[i];
+    }
+    if (total != static_cast<slong>(matrix.rows)) return result;
+    if (std::all_of(order.begin(), order.end(), [&](slong i) { return fmpz_poly_degree(factors->p + i) <= 2; })) {
+        for (slong i : order)
+            result.symbolic.push_back({monicCoefficients(factors->p[i]), static_cast<std::size_t>(factors->exp[i])});
+        return result;
+    }
+
+    ComplexRoots roots(distinct);
+    for (slong precision : {96, 192, 384, 768}) {
+        bool isolated = true;
+        slong offset = 0;
+        for (slong i : order) {
+            if (stopped()) return result;
+            isolated &= isolateFactor(roots.values + offset, factors->p[i], precision);
+            offset += fmpz_poly_degree(factors->p + i);
+        }
+        if (!isolated || !disjoint(roots.values, distinct)) continue;
+        offset = 0;
+        for (slong i : order) {
+            if (!appendRoots(result, roots.values + offset, factors->p[i], factors->exp[i])) {
+                result.enclosed.clear();
+                break;
+            }
+            offset += fmpz_poly_degree(factors->p + i);
+        }
+        if (!result.enclosed.empty()) return result;
+    }
+    return result;
+}
 
 std::size_t liftedBits(const Matrix &matrix, const std::vector<mpq_class> *rhs) {
     std::size_t total = 0;

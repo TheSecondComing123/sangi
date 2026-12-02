@@ -1345,21 +1345,23 @@ final class BarModel {
 
     private var baseNote: String? {
         let tail = resolution?.view?.normalTailNote
+        let certified = exact?.native?.certifiedSpectrum == true && approximate && !answerStale ? "certified" : nil
         let signedness = shownForm == .binaryWidth ? exact?.machineWord?.signedness : nil
         if case let .assign(name, _)? = exact?.intent, presentedInput == input {
             let assignment = "↩ sets \(name)"
             let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") || exact?.native?.measurement != nil ? $0 : nil }
-            return [tail ?? reading, signedness, assignment].compactMap { $0 }.joined(separator: "  ·  ")
+            return [tail ?? reading, certified, signedness, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let signedness { return signedness }
         if answerTooLarge != nil { return nil }
         if exact?.isBracketedSolve == true || exact?.native?.kind == .closedSum { return exact?.note }
         if shownForm == .code {
             let language = shownLanguage.map { "in \($0.rawValue)" }
-            let notes = [language, tail].compactMap { $0 }
+            let notes = [language, tail, certified].compactMap { $0 }
             return notes.isEmpty ? nil : notes.joined(separator: "  ·  ")
         }
         if let tail { return tail }
+        if let certified { return certified }
         if shownForm == .augmentedRREF { return nil }
         if exact?.isPolynomial == true { return lastGood?.answer.conditionText }
         if !shownForm.isCode, let note = exact?.note, !(shownForm == .decimal && note.hasPrefix("≈ ")) {
@@ -1864,7 +1866,9 @@ final class BarModel {
                                    return condition
                                })
             case let other:
-                let captured: EngineValue? = if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve,
+                let captured: EngineValue? = if exact.native?.certifiedSpectrum == true, other == .decimal {
+                    exact.value
+                } else if !exact.isPolynomial, exact.isReal, !exact.isQuantity, !exact.isSolve,
                                                 exact.note == nil || exact.note?.hasPrefix("estimated error < ") == true {
                     exact.value
                 } else { nil }
@@ -1874,7 +1878,10 @@ final class BarModel {
                 let formatMath = if other == .decimal {
                     authored == .decimal ? Resolver.decimalPreviewMath(for: exact, math: math) : math
                 } else { options }
-                if other.isRadix, let value = exact.value, exact.isInteger,
+                if other == .decimal, exact.retainedFidelity == .enclosure, exact.native?.certifiedSpectrum == true {
+                    // The retained boxes already arrive in their rounded view.
+                    shown = exact
+                } else if other.isRadix, let value = exact.value, exact.isInteger,
                    other != .base || exact.radixRequest?.parameter != nil {
                     let request = other == .base ? exact.radixRequest ?? FormRequest(.base) : FormRequest(other.id)
                     shown = await engine.format(request, value: value, math: formatMath)

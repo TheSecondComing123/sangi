@@ -5,6 +5,7 @@ import CryptoKit
 struct ResultClipboard: Sendable {
     static let type = NSPasteboard.PasteboardType("app.sangi.result")
     static let maxBytes = 64 * 1024
+    private static let spectrumSealKey = SymmetricKey(size: .bits256)
 
     struct Payload: Codable, Sendable, Equatable {
         struct Interpretation: Codable, Sendable, Equatable {
@@ -83,6 +84,15 @@ struct ResultClipboard: Sendable {
 
     private static func digest(_ text: String, _ payload: Payload, encoder: JSONEncoder) -> Data? {
         guard let representation = try? encoder.encode(payload) else { return nil }
+        if payload.value.hasPrefix("spectrum-certified ") {
+            // A clipboard writer can supply its own digest. Only proof issued
+            // by this process can be restored without rerunning isolation.
+            var seal = HMAC<SHA256>(key: spectrumSealKey)
+            seal.update(data: Data(text.utf8))
+            seal.update(data: Data([0]))
+            seal.update(data: representation)
+            return Data(seal.finalize())
+        }
         var hash = SHA256()
         hash.update(data: Data(text.utf8))
         hash.update(data: Data([0]))

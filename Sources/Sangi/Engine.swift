@@ -147,7 +147,7 @@ struct Answer: Sendable {
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
     func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
         isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
-            native?.pairedScalar == true ||
+            native?.pairedScalar == true || native?.certifiedSpectrum == true ||
             form == .dms || input.hasPrefix("≈ "))
     }
     var searchRange: String? {
@@ -223,6 +223,7 @@ final class FlintHold: @unchecked Sendable {
 struct NativeResultMetadata: Decodable, Sendable {
     var antiderivativePolynomial: Bool?
     var sameClosedSumForms: Bool?
+    var certifiedSpectrum: Bool?
     struct RewriteOffers: OptionSet, Decodable, Sendable {
         let rawValue: Int
         static let trig = Self(rawValue: 1)

@@ -490,7 +490,7 @@
   },
   {
     "id": "eig-estimate",
-    "source": "eig([1,2;3,4])",
+    "source": "≈ eig([1,2;3,4])",
     "request": {},
     "expected": {
       "kind": "other",

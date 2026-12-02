@@ -1,0 +1,171 @@
+[
+  {
+    "id": "eig-exact",
+    "source": "eig([0,-1;1,0])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[i  −i]",
+      "copy": "[i, -i]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-repeated",
+    "source": "eig([2,1,0;0,2,0;0,0,3])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex",
+        "code"
+      ],
+      "answer": "[2  2  3]",
+      "copy": "[2, 2, 3]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-irrational",
+    "source": "eig([1,2;3,4])",
+    "request": {
+      "form": "decimal"
+    },
+    "expected": {
+      "kind": "other",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ [5.3722813233  −0.3722813233]",
+      "copy": "≈ [5.3722813233  −0.3722813233]",
+      "slot": "certified",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-irrational-exact",
+    "source": "eig([1,2;3,4])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "[((√(33) + 5) ∕ 2)  ((5 − √(33)) ∕ 2)]",
+      "copy": "[(sqrt(33) + 5)/2, (5 - sqrt(33))/2]",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-enclosed",
+    "source": "eig([0,0,2;1,0,0;0,1,0])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": "decimal",
+      "rowForms": [
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "answer": "≈ [1.2599210  (−0.62996052 + 1.0911236i)  (−0.62996052 − 1.0911236i)]",
+      "copy": "≈ [1.2599210  (−0.62996052 + 1.0911236i)  (−0.62996052 − 1.0911236i)]",
+      "slot": "certified",
+      "retainedFidelity": "enclosure",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "eig-budget",
+    "source": "eig([0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0;0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0;0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0;0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0;0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0;0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0;0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0;0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0;0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0;0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0;0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0;0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0;0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0;0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0;0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0;0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1;1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])",
+    "request": {},
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": "partial",
+        "code": "unsupported",
+        "message": "Couldn't certify all eigenvalues within the calculation limit"
+      }
+    },
+    "cliExit": 1
+  }
+]

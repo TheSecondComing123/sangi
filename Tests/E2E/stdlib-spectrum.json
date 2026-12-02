@@ -1,0 +1,14 @@
+[
+  {"paste":"eig([2,1,0;0,2,0;0,0,3])"},
+  {"snap":{"name":"repeated-roots","expect":{"answer":"[2  2  3]","form":"Exact","forms":["Exact","LaTeX","Code"],"slot":null,"status":null,"approximate":false}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"[2, 2, 3]"}},
+  {"key":"cmd-a"},
+  {"paste":"eig([0,0,-1;1,0,3;0,1,0])"},
+  {"snap":{"name":"certified-enclosures","expect":{"answer":"[1.5320889  0.34729636  −1.8793852]","form":"Decimal","forms":["Decimal","LaTeX","Code"],"slot":"certified","status":null,"approximate":true,"spokenContains":["certified"]}}},
+  {"key":"cmd-c"},
+  {"expect":{"clipboard":"≈ [1.5320889  0.34729636  −1.8793852]"}},
+  {"key":"cmd-a"},
+  {"key":"cmd-v"},
+  {"expect":{"form":"Decimal","slot":"certified","status":null,"approximate":true}}
+]

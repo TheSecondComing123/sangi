@@ -341,6 +341,9 @@ struct Resolution: Sendable {
             return [condition, word.signedness].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let note = view?.normalTailNote ?? view?.estimateNote { return note }
+        if sourceAnswer.native?.certifiedSpectrum == true, let view, view.displayFidelity != .exact {
+            return "certified"
+        }
         if selected?.isNamedRewrite == true || selected == .expanded && !sourceAnswer.isPolynomial {
             return view.flatMap { Answer.conditionText($0.visibleConditions) }
         }
@@ -798,7 +801,8 @@ struct Resolver: Sendable {
         let tree = form == .latex || form == .code ? original.tree : answer.tree
         let conditions = (answer.native?.conditions ?? metadata.conditions).filter { form == .code || $0.vanished }
         let normalTailNote = original.normalEndpointNote(for: answer, form: form)
-        let display = normalTailNote != nil || decorate && !form.isNumericRadix || form == .engineering || form == .percent
+        let display = normalTailNote != nil || decorate && !form.isNumericRadix || form == .engineering || form == .percent ||
+            form == .decimal && original.native?.certifiedSpectrum == true
         let text = if form == .dms && fidelity != .exact && decorate {
             "≈ " + answer.text
         } else { display ? displayText(answer) : answer.text }

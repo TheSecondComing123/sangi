@@ -239,6 +239,8 @@ struct QalcValue {
     DistributionResult distribution = DistributionResult::none;
     std::optional<LineFit> lineFit;
     PairedScalar pairedScalar = PairedScalar::none;
+    bool certifiedSpectrum = false;
+    std::shared_ptr<const MathStructure> spectrumEnclosures;
 };
 
 struct EvaluationEvidence {
@@ -254,7 +256,7 @@ struct EvaluationEvidence {
     std::vector<std::string> solveAlternatives;
     std::string periodParameter;
     bool complexRetry = false;
-    bool estimate = false, spectrumEstimate = false;
+    bool estimate = false, spectrumEstimate = false, certifiedSpectrum = false, spectrumEnclosure = false;
     bool measurementDecimal = false;
     bool statistics = false;
     PairedScalar pairedScalar = PairedScalar::none;
@@ -2084,7 +2086,9 @@ static bool matrixArity(linear::Operation operation, size_t count) {
 static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
                            const EvaluationOptions &eo, CalculatorSession *session = nullptr,
                            size_t *basisDimension = nullptr, std::string *note = nullptr, bool *estimate = nullptr,
-                           std::shared_ptr<const CharacteristicPolynomial> *characteristic = nullptr);
+                           std::shared_ptr<const CharacteristicPolynomial> *characteristic = nullptr,
+                           bool *certifiedSpectrum = nullptr,
+                           std::shared_ptr<const MathStructure> *spectrumEnclosures = nullptr);
 static bool calculateModularMatrixPower(MathStructure &result, const MathStructure &base,
                                         const MathStructure &exponent, const MathStructure &modulus,
                                         const EvaluationOptions &eo, CalculatorSession *session);
@@ -4172,7 +4176,8 @@ static bool verifiedSpectrum(const MathStructure &roots, const std::vector<mpq_c
 }
 
 static int calculateSpectrum(MathStructure &result, const MathStructure &matrix,
-                             const std::vector<mpq_class> &coefficients, const EvaluationOptions &eo, bool *estimate) {
+                             const std::vector<mpq_class> &coefficients, const EvaluationOptions &eo, bool *estimate,
+                             bool requireExact = false) {
     Calculator *c = shared();
     const auto size = matrix.rows();
     const MathStructure x(c->getActiveVariable("x"));
@@ -4208,6 +4213,7 @@ static int calculateSpectrum(MathStructure &result, const MathStructure &matrix,
     c->endTemporaryStopMessages(false);
     if (c->aborted()) return 0;
     if (size <= 4 && verifiedSpectrum(result, coefficients)) return 1;
+    if (requireExact) return 0;
 
     auto numeric = eo;
     numeric.approximation = APPROXIMATION_APPROXIMATE;
@@ -4237,10 +4243,116 @@ static int calculateSpectrum(MathStructure &result, const MathStructure &matrix,
     return 1;
 }
 
+static MathStructure symbolicSpectrum(const linear::Spectrum &spectrum) {
+    MathStructure result;
+    result.clearVector();
+    for (const auto &factor : spectrum.symbolic) {
+        const auto &coefficients = factor.coefficients;
+        MathStructure roots;
+        roots.clearVector();
+        if (coefficients.size() == 2) {
+            roots.addChild(MathStructure(rationalNumber(-coefficients[0])));
+        } else if (!exactQuadraticSpectrum(coefficients, roots)) {
+            const auto &b = coefficients[1];
+            const mpq_class discriminant = b * b - 4 * coefficients[0];
+            const bool useVieta = discriminant > 0 && abs(coefficients[0]) * (mpz_class(1) << 32) < b * b;
+            const int largeSign = b > 0 ? -1 : 1;
+            auto quadraticRoot = [&](int sign) {
+                MathStructure radical(rationalNumber(abs(discriminant)));
+                radical.raise(MathStructure(Number(1, 2)));
+                if (discriminant < 0) {
+                    Number imaginary;
+                    imaginary.setImaginaryPart(Number(1));
+                    radical.multiply(MathStructure(imaginary));
+                }
+                if (sign < 0) radical.negate();
+                MathStructure numerator(rationalNumber(-b));
+                if (b == 0) numerator = radical;
+                else numerator.add(radical);
+                numerator.divide(MathStructure(2));
+                return numerator;
+            };
+            for (int sign : {1, -1}) {
+                if (useVieta && sign != largeSign) {
+                    // Evaluate the small root as the product of both roots
+                    // divided by the large one, avoiding cancellation.
+                    MathStructure small(rationalNumber(coefficients[0]));
+                    small.divide(quadraticRoot(largeSign));
+                    roots.addChild(small);
+                } else roots.addChild(quadraticRoot(sign));
+            }
+        }
+        for (size_t i = 0; i < roots.size(); ++i)
+            for (size_t copy = 0; copy < factor.multiplicity; ++copy) result.addChild(roots[i]);
+    }
+    return result;
+}
+
+// Number copies use the calculator's working precision. Hold enough bits
+// while constructing/decoding the immutable boxes, then restore display precision.
+class SpectrumPrecision {
+    Calculator *calculator;
+    int previous;
+public:
+    SpectrumPrecision() : calculator(shared()), previous(calculator->getPrecision()) {
+        calculator->setPrecision(std::max(previous, 300));
+    }
+    ~SpectrumPrecision() { calculator->setPrecision(previous); }
+};
+
+static bool spectrumInterval(Number &number, const linear::Spectrum::Interval &interval) {
+    if (interval.lower == 0 && interval.upper == 0) return true;
+    const auto precision = std::max(mpz_sizeinbase(interval.lower.get_mpz_t(), 2),
+                                    mpz_sizeinbase(interval.upper.get_mpz_t(), 2));
+    if (precision > 1024 || interval.exponent < -4096 || interval.exponent > 4096) return false;
+    if (interval.lower == interval.upper) {
+        const mpz_class shift = mpz_class(1) << std::abs(interval.exponent);
+        mpq_class point = interval.exponent >= 0 ? mpq_class(interval.lower * shift)
+                                                 : mpq_class(interval.lower, shift);
+        point.canonicalize();
+        number = rationalNumber(point);
+        return true;
+    }
+    mpfr_t lower, upper;
+    mpfr_inits2(std::max<size_t>(precision, 2), lower, upper, (mpfr_ptr) nullptr);
+    mpfr_set_z_2exp(lower, interval.lower.get_mpz_t(), interval.exponent, MPFR_RNDD);
+    mpfr_set_z_2exp(upper, interval.upper.get_mpz_t(), interval.exponent, MPFR_RNDU);
+    Number a, b;
+    a.setInternal(lower);
+    b.setInternal(upper);
+    const bool success = number.setInterval(a, b) && number.isFloatingPoint();
+    if (success) {
+        // libqalculate initializes new floats at display precision. Keep
+        // FLINT's exact endpoints so conversion cannot merge close boxes.
+        mpfr_set_prec(number.internalLowerFloat(), mpfr_get_prec(lower));
+        mpfr_set_prec(number.internalUpperFloat(), mpfr_get_prec(upper));
+        mpfr_set(number.internalLowerFloat(), lower, MPFR_RNDD);
+        mpfr_set(number.internalUpperFloat(), upper, MPFR_RNDU);
+    }
+    mpfr_clears(lower, upper, (mpfr_ptr) nullptr);
+    return success;
+}
+
+static bool enclosedSpectrum(const linear::Spectrum &spectrum, MathStructure &result) {
+    result.clearVector();
+    for (const auto &root : spectrum.enclosed) {
+        Number real, imaginary;
+        if (root.rational) real = rationalNumber(*root.rational);
+        else {
+            if (!spectrumInterval(real, root.real) || !spectrumInterval(imaginary, root.imaginary)) return false;
+            if (!imaginary.isZero()) real.setImaginaryPart(imaginary);
+        }
+        for (size_t i = 0; i < root.multiplicity; ++i) result.addChild(MathStructure(real));
+    }
+    result.setApproximate();
+    return true;
+}
+
 static int calculateMatrix(linear::Operation operation, MathStructure &result, const MathStructure &arguments,
                            const EvaluationOptions &eo, CalculatorSession *session,
                            size_t *basisDimension, std::string *note, bool *estimate,
-                           std::shared_ptr<const CharacteristicPolynomial> *characteristic) {
+                           std::shared_ptr<const CharacteristicPolynomial> *characteristic, bool *certifiedSpectrum,
+                           std::shared_ptr<const MathStructure> *spectrumEnclosures) {
     using Op = linear::Operation;
     const bool eig = operation == Op::characteristic;
     const bool modular = operation == Op::modularInverse;
@@ -4262,8 +4374,9 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
     if (eig && (a.isNumber() || (vectorOperand(a) && a.size() == 1 && a[0].isNumber()))) {
         // Keep the original single-value spelling, eig([a]).
         result = a.isVector() ? MathStructure(a[0]) : a;
-        usedSpectrumEstimate |= result.isApproximate();
-        if (estimate) *estimate = result.isApproximate();
+        const bool approximate = result.isApproximate() || (session && session->owner().approximateInput);
+        usedSpectrumEstimate |= approximate;
+        if (estimate) *estimate = approximate;
         return !result.isInfinity();
     }
     if (inverse && a.representsScalar()) {
@@ -4378,14 +4491,52 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
         if (numeric) {
             result.clearVector();
             for (size_t i = 0; i < rows; ++i) result.addChild(a[i][i]);
+            approximate |= session && session->owner().approximateInput;
             usedSpectrumEstimate |= approximate;
             if (estimate) *estimate = approximate;
             return 1;
         }
     }
+    if (eig && certifiedSpectrum && rational && !usedSpectrumEstimate && !session->owner().approximateInput &&
+        rows <= linear::spectrumDegreeLimit &&
+        linear::characteristicBits(input, linear::spectrumBitLimit) <= linear::spectrumBitLimit) {
+        const auto stopped = std::make_shared<std::atomic<bool>>(false);
+        const auto deadline = session->owner().deadline;
+        const auto job = FlintJob<linear::Spectrum>::start([input, stopped, deadline] {
+            return linear::spectrum(input, [&] { return *stopped || Clock::now() >= deadline; });
+        }, session);
+        if (!job) {
+            if (session->running()) runtimeFailure = {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+            return 0;
+        }
+        const auto calculated = job->wait(*session, deadline);
+        *stopped = true;
+        if (!calculated || !session->running()) return 0;
+        if (!calculated->symbolic.empty()) {
+            result = symbolicSpectrum(*calculated);
+            for (size_t i = 0; i < result.size(); ++i) *certifiedSpectrum |= !result[i].isNumber();
+            return 1;
+        }
+        if (rows <= 4 && calculateSpectrum(result, a, calculated->coefficients, eo, nullptr, true)) return 1;
+        if (CALCULATOR->aborted()) return 0;
+        if (!calculated->enclosed.empty()) {
+            SpectrumPrecision precision;
+            if (enclosedSpectrum(*calculated, result)) {
+                *spectrumEnclosures = std::make_shared<MathStructure>(result);
+                *certifiedSpectrum = true;
+                return 1;
+            }
+        }
+        if (rows <= 10 && linear::liftedBits(input) <= linear::spectrumBitLimit)
+            return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
+        runtimeFailure = {"Couldn't certify all eigenvalues within the calculation limit", QALC_STATUS_UNSUPPORTED, "partial"};
+        return 0;
+    }
     if (eig && (rows > 10 || !numeric)) {
-        runtimeFailure = {"Eigenvalues need a numeric matrix up to 10×10 or a triangular matrix",
-                          QALC_STATUS_UNSUPPORTED};
+        if (certifiedSpectrum && rational)
+            runtimeFailure = {"Couldn't certify all eigenvalues within the calculation limit", QALC_STATUS_UNSUPPORTED, "partial"};
+        else
+            runtimeFailure = {"Eigenvalues need a numeric matrix up to 10×10 or a triangular matrix", QALC_STATUS_UNSUPPORTED};
         return 0;
     }
     if (!rational) {
@@ -4453,7 +4604,14 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
             return 0;
         case linear::Result::Status::stopped: return 0;
     }
-    if (eig) return calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
+    if (eig) {
+        const bool success = calculateSpectrum(result, a, calculated->coefficients, eo, estimate);
+        if (success && session && session->owner().approximateInput) {
+            usedSpectrumEstimate = true;
+            if (estimate) *estimate = true;
+        }
+        return success;
+    }
     if (charpoly) {
         CharacteristicPolynomial polynomial{std::move(variable), std::move(calculated->coefficients)};
         result = polynomialExpression(polynomial.variable, polynomial.coefficients);
@@ -8822,6 +8980,7 @@ public:
         } else if (value.matrixForm == MatrixForm::basis) out << "basis " << value.basisDimension << ' ';
         else if (const auto *form = matrixFormName(value.matrixForm)) out << form << ' ';
         else if (value.spectrumEstimate) out << "spectrum-estimate ";
+        else if (value.certifiedSpectrum) out << "spectrum-certified ";
         else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
         else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
         else if (value.coefficientVector) out << "coefficient-vector ";
@@ -8835,7 +8994,8 @@ public:
         else if (value.pairedScalar == PairedScalar::statistics) out << "paired-statistics ";
         else if (value.pairedScalar == PairedScalar::derived) out << "paired-derived ";
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
-        if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
+        const auto &exact = value.spectrumEnclosures ? *value.spectrumEnclosures : value.exact;
+        if (!writeNode(out, exact, 0) || out.tellp() > maxBytes) return {};
         return out.str();
     }
 
@@ -8991,6 +9151,11 @@ public:
             value.matrixForm = MatrixForm::basis;
             if (!(in >> value.basisDimension) || !value.basisDimension || value.basisDimension > 32) return {};
         } else if (kind == "spectrum-estimate") value.spectrumEstimate = true;
+        else if (kind == "spectrum-certified") {
+            // Match the exact tag sealed by the private clipboard.
+            if (std::strncmp(snapshot, "spectrum-certified ", 19) != 0) return {};
+            value.certifiedSpectrum = true;
+        }
         else if (kind == "algebra" || kind == "algebra-collected") {
             value.algebra = true;
             if (kind == "algebra-collected" && (!(in >> value.collectVariable) || !polynomialVariable(value.collectVariable)))
@@ -9059,7 +9224,12 @@ public:
         else if (kind == "paired-statistics") value.pairedScalar = PairedScalar::statistics;
         else if (kind == "paired-derived") value.pairedScalar = PairedScalar::derived;
         else if (kind != "value") return {};
-        if (!readNode(in, shared(), value.exact, 0)) return {};
+        if (value.certifiedSpectrum) {
+            SpectrumPrecision precision;
+            if (!readNode(in, shared(), value.exact, 0)) return {};
+            if (value.exact.isApproximate())
+                value.spectrumEnclosures = std::make_shared<MathStructure>(value.exact);
+        } else if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
@@ -9067,6 +9237,9 @@ public:
             exact.containsInfinity(false, true, true))) return {};
         if (value.distribution == DistributionResult::estimate && !exact.isApproximate()) return {};
         if (value.coefficientVector && (!exact.isVector() || exact.isMatrix() || !exact.size() || exact.size() > 129))
+            return {};
+        if (value.certifiedSpectrum &&
+            (!exact.isVector() || exact.isMatrix() || exact.size() < 2 || exact.size() > linear::spectrumDegreeLimit))
             return {};
         if (value.rootBracket) {
             if (exact.size() != 1 || exact[0].isInfinity()) return {};
@@ -11426,6 +11599,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     auto matrixForm = formatOnly ? request.formatted->matrixForm : MatrixForm::none;
     size_t basisDimension = formatOnly ? request.formatted->basisDimension : 0;
     bool spectrumEstimate = formatOnly && request.formatted->spectrumEstimate;
+    bool certifiedSpectrum = formatOnly && request.formatted->certifiedSpectrum;
+    auto spectrumEnclosures = formatOnly ? request.formatted->spectrumEnclosures : nullptr;
     auto distribution = formatOnly ? request.formatted->distribution : DistributionResult::none;
     const auto preferred = evidence ? evidence->preferred : PolynomialForm::automatic;
     EvaluationOptions eo;
@@ -12759,7 +12934,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 return fail("Characteristic polynomial needs exact rational entries", QALC_STATUS_UNSUPPORTED);
             std::shared_ptr<const CharacteristicPolynomial> characteristic;
             const auto evaluatedMatrix = calculateMatrix(*matrixOp, result, prepared, eo, &session,
-                                                          &basisDimension, &result_note, &spectrumEstimate, &characteristic);
+                                                          &basisDimension, &result_note, &spectrumEstimate, &characteristic,
+                                                          &certifiedSpectrum, &spectrumEnclosures);
             if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
             if (!evaluatedMatrix) return fail("Couldn't evaluate this matrix operation");
             if (characteristic) {
@@ -13356,6 +13532,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         antiderivative = true;
     if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
+    if (!formatOnly && to.empty() && !request.approximateInput && parsed.isVariable()) {
+        for (const auto &[name, bound] : request.bindings)
+            if (name == parsed.variable()->referenceName() && bound->certifiedSpectrum) {
+                certifiedSpectrum = true;
+                spectrumEnclosures = bound->spectrumEnclosures;
+            }
+    }
     if (evidence && !preview && units.empty() && !boolean && !compare && solve_variable.empty()) {
         const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
         if (evidence->rewriteView == QALC_FORM_DENESTED || evidence->rewriteView == QALC_FORM_EXACT || !formatOnly) {
@@ -13389,9 +13572,13 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
         guarded_rewrite::inspect(c, exact, degrees, *evidence);
     }
-    if (exact.isApproximate()) {
+    if (exact.isApproximate() && !certifiedSpectrum) {
         spectrumEstimate |= usedSpectrumEstimate;
-        for (const auto &[_, bound] : request.bindings) spectrumEstimate |= bound->spectrumEstimate;
+        for (const auto &[name, bound] : request.bindings) {
+            if (!bound->spectrumEstimate) continue;
+            auto *variable = c->getActiveVariable(name);
+            if (variable && parsed.contains(MathStructure(variable))) spectrumEstimate = true;
+        }
     }
     if (!formatOnly && real && !hasUnit(exact) && !exact.isVector()) {
         distribution = usedDistribution;
@@ -13800,6 +13987,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             if (part == &result) automaticNumber = std::move(numberText);
             else result.setApproximate(false, true);
         }
+    } else if (!canonical && !formatOnly && form == 0 && certifiedSpectrum && !exact.isApproximate()) {
+        // The original evaluator and forced-form goldens keep their numeric
+        // spectrum rendering. The resolver's Exact uses the retained radicals.
+        auto numeric = eo;
+        numeric.approximation = APPROXIMATION_APPROXIMATE;
+        result.eval(numeric);
     } else if (form == 1 && !exactSymbolicCalls) {
         // Decimal: rationals stay exact with the repeating period marked (0.¯476190); anything else is approximated.
         if (!result.isNumber()) {
@@ -13950,7 +14143,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             result_note = "Ambient dimension " + std::to_string(basisDimension);
         }
     }
-    if ((result.isMatrix() || antiderivative) && answer.size() > scalarDisplayLimit)
+    if ((result.isMatrix() || antiderivative || certifiedSpectrum) && answer.size() > scalarDisplayLimit)
         return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
@@ -14117,6 +14310,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (!periodParameter.empty()) result_note = periodParameter + " ∈ ℤ";
     else if (evidence && solve_variable.size() && evidence->coverage && std::strcmp(evidence->coverage, "partial") == 0)
         result_note = "Other solutions may exist";
+    if (certifiedSpectrum && (result_flags & 1)) {
+        if (!result_note.empty()) result_note += "  ·  ";
+        result_note += "certified";
+    }
     if (note && !result_note.empty()) *note = strdup(result_note.c_str());
     if (message && (!error.empty() || !warning.empty())) *message = strdup((error.empty() ? warning : error).c_str());
     if (tree && !json.empty()) *tree = strdup(json.c_str());
@@ -14128,6 +14325,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->matrixForm = matrixForm;
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
+        retained->certifiedSpectrum = certifiedSpectrum;
+        retained->spectrumEnclosures = std::move(spectrumEnclosures);
         retained->distribution = distribution;
         if (evidence) retained->pairedScalar = evidence->pairedScalar;
         retained->antiderivative = antiderivative;
@@ -14144,6 +14343,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
         if (boolean) evidence->kind = "boolean";
         evidence->spectrumEstimate = spectrumEstimate;
+        evidence->certifiedSpectrum = certifiedSpectrum;
+        evidence->spectrumEnclosure = certifiedSpectrum && exact.isApproximate();
         evidence->estimate |= integral_error >= 0 || spectrumEstimate || distribution == DistributionResult::estimate;
         if (error == "tan is undefined at this angle" || error == "Log base cannot be zero or one" ||
             error.rfind("Division by zero", 0) == 0 || warning.rfind("Division by zero", 0) == 0 ||
@@ -14417,7 +14618,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     const bool characteristic = retained && retained->characteristic;
     const char *kind = evidence.kind ? evidence.kind : characteristic ? "polynomial" : integerForm ? integerForm
         : taggedMatrix ? "matrix" : retained ? (evidence.rectangular ? "complex" : valueKind(retained->exact)) : "other";
-    const char *fidelity = evidence.estimate ? "estimate"
+    const char *fidelity = evidence.estimate ? "estimate" : evidence.spectrumEnclosure ? "enclosure"
         : retained && (retained->exact.isApproximate() || (retained->lineFit && retained->lineFit->approximate()))
             ? "rounded" : "exact";
     std::string json = "{\"kind\":";
@@ -14425,6 +14626,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     if (evidence.affineSystem) json += ",\"affineSystem\":true";
     if (evidence.antiderivativePolynomial) json += ",\"antiderivativePolynomial\":true";
     if (evidence.sameClosedSumForms) json += ",\"sameClosedSumForms\":true";
+    if (evidence.certifiedSpectrum) json += ",\"certifiedSpectrum\":true";
     if (characteristic) json += ",\"characteristicPolynomial\":true";
     if (!evidence.collectVariable.empty()) {
         json += ",\"collectVariable\":";

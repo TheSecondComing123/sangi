@@ -205,6 +205,15 @@ enum Bench {
                 return "(2^511+\(offset))/(2^255+\(denominatorOffset))"
             }.joined(separator: ",")
         }.joined(separator: ";") + "]"
+        let wideSpectrum = (0..<16).map { row in
+            (0..<16).map { $0 == (row + 1) % 16 ? "2^254" : "0" }.joined(separator: ",")
+        }.joined(separator: ";")
+        let clusteredSpectrum = (0..<16).map { row in
+            (0..<16).map { column in
+                if column == row || column + 1 == row { return "1" }
+                return row == 0 && column == 15 ? "1/2^250" : "0"
+            }.joined(separator: ",")
+        }.joined(separator: ";")
         // Nearby rationals with distinct wide denominators stress interpolation
         // at the point cap and close to the aggregate coordinate bit budget.
         let points = (0..<32).map { i in
@@ -256,6 +265,8 @@ enum Bench {
             ("matrix", "det(identity(32))"),
             ("matrix-elimination", "rank(\(denseMatrix))"),
             ("characteristic-polynomial", "charpoly(\(characteristicMatrix))"),
+            ("spectrum-wide", "eig([\(wideSpectrum)])"),
+            ("spectrum-clustered", "eig([\(clusteredSpectrum)])"),
             ("linear-solve-elimination", "linsolve(\(denseMatrix),[" + Array(repeating: "0", count: 32).joined(separator: ",") + "])"),
             ("dataset", "total([" + Array(repeating: "1", count: 4096).joined(separator: ",") + "])"),
             ("finite-sum", "sum(x,1,10000,x)"),
@@ -268,7 +279,8 @@ enum Bench {
         for (name, source) in probes {
             qalc_flint_reset_max_nanoseconds()
             let start = now()
-            let answer = await engine.evaluate(source)
+            let spectrum = name.hasPrefix("spectrum-")
+            let answer = spectrum ? await engine.evaluateRetaining(EvaluationInput(source)) : await engine.evaluate(source)
             let nativeTime = qalc_flint_max_nanoseconds()
             let modularMatrixPower = name.hasPrefix("modular-matrix-")
             let displayLimited = (name == "characteristic-polynomial" || modularMatrixPower) && nativeTime > 0 &&
@@ -276,6 +288,9 @@ enum Bench {
             let interpolationLimited = name == "poly-interpolation" && nativeTime > 0 &&
                 answer.message == "Interpolation exceeds the exact algebra size limit"
             let calculus = name == "taylor-order-32" || name == "closed-sum-degree-16"
+            if spectrum && (nativeTime == 0 || answer.retainedFidelity != .enclosure || answer.coverage != .complete) {
+                throw Failure(description: "\(name) did not complete with certified enclosures")
+            }
             if (name == "adjacent-prime-proof" || name == "indexed-prime-cap" || modularMatrixPower || calculus), nativeTime == 0 {
                 throw Failure(description: "\(name) did not run in the FLINT worker")
             }
