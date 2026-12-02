@@ -154,6 +154,8 @@ struct LibraryEntry: Sendable {
         .init("idivrem a b", "truncated quotient and remainder", "idivrem(-17, 5)", previewForm: .tuple),
         .init("iroot n k", "floor of the kth root", "iroot(28, 3)", note: "is a positive whole number"),
         .init("issquare n", "test for a perfect square", "issquare(36)"),
+        .init("taylor f x a n", "Taylor series through degree n", "taylor(exp(x), x, 0, 3)",
+              note: "is the degree (0–32)", aliases: ["series", "maclaurin"], previewForm: .series),
         .init("integrate f x", "antiderivative with respect to x", "integrate(x^2, x)"),
         .init("interpolate points x", "polynomial through points", "interpolate([0,1;1,2;2,5], x)", note: "defaults to x"),
         .init("domain f x", "real domain of a rational expression", "domain((x^2-1)/(x-1),x)", previewForm: .intervals),

@@ -499,3 +499,5 @@ limit(sin(x)/x, x, 0)	exact	1
 limit(1/x, x, 0, right)	exact	+∞
 integrate(x^2, x)	exact	x³ ∕ 3 + C
 ∫ 1/x dx	exact	ln(|x|) + C
+taylor(exp(x), x, 0, 3)	exact	1 + x + x²/2 + x³/6 + O(x⁴)
+sum(k^2, k, 1, n)	factored	n(n + 1)(2n + 1) ∕ 6

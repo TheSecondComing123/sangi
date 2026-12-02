@@ -209,6 +209,7 @@ final class FlintHold: @unchecked Sendable {
 
 struct NativeResultMetadata: Decodable, Sendable {
     var antiderivativePolynomial: Bool?
+    var sameClosedSumForms: Bool?
     struct RewriteOffers: OptionSet, Decodable, Sendable {
         let rawValue: Int
         static let trig = Self(rawValue: 1)
@@ -398,7 +399,8 @@ final class Engine: Sendable {
         if answer.authoredForm == .factors, !answer.isFactored, let value = answer.value {
             return await format(FormRequest(.factored), value: value, math: math)
         }
-        if (answer.isAffineSystem || answer.isCharacteristicPolynomial || answer.isRealSet),
+        if (answer.isAffineSystem || answer.isCharacteristicPolynomial || answer.isRealSet ||
+            answer.native?.kind == .closedSum || answer.native?.kind == .series),
            answer.authoredForm == .latex, let latex = answer.tree?.latex {
             var shown = answer
             shown.text = latex
@@ -675,9 +677,11 @@ final class Engine: Sendable {
                             legacyDefaults && (reading.precision != nil || reading.form?.isNumberView == true || reading.form?.isIntegerView == true)
                         let matrixView = legacyDefaults && (reading.form == .coefficients ||
                             reading.form == .latex && boundSource.range(of: "charpoly", options: .caseInsensitive) != nil)
+                        let typedCalculus = nativeForm == .series || legacyDefaults && reading.form == .latex &&
+                            boundSource.firstMatch(of: /^(?:taylor|series|sum)\s*\(/.ignoresCase()) != nil
                         let typedRewrite = nativeForm.id.isNamedRewrite || reading.writtenForm?.isNamedRewrite == true || reading.writtenForm == .expanded
                         if typed != nil || formatRequest != nil || canonical && formatting == nil || plainLegacy || nativeForm.id.isPolynomialView ||
-                            reading.solving && formatting == nil || typedNumber || typedComplex || typedRewrite || matrixView || unitPreview && formatting != nil {
+                            reading.solving && formatting == nil || typedNumber || typedComplex || typedRewrite || matrixView || typedCalculus || unitPreview && formatting != nil {
                             let requested = !reading.formConflict && !reading.primeAlias ? typed?.request?.form ?? reading.writtenForm : nil
                             let preferred = requested.flatMap { $0.isAlgebra || $0.isNamedRewrite ? $0 : nil }
                             let legacyBase = reading.form == .base && !reading.formConflict && reading.baseTitle != "Octal" &&
@@ -767,8 +771,9 @@ final class Engine: Sendable {
                     let stopped = flagsDecoded.stopped || nativeStatus == QALC_STATUS_STOPPED || nativeStatus == QALC_STATUS_TIMEOUT
                     let isError = flagsDecoded.error || nativeStatus == QALC_STATUS_ERROR || nativeStatus == QALC_STATUS_SIZE_LIMIT
                     let rangeRepair = reading.diagnostic?.fix?.label == "Use binder clause"
-                    var issue = isError && !rangeRepair ? nil : reading.diagnostic?.offset(by: offset)
-                    if rangeRepair && (isError || nativeStatus == QALC_STATUS_SYMBOLIC_BOUND) { issue?.message = engineMessage }
+                    var issue = isError && !rangeRepair || rangeRepair && metadata?.kind == .closedSum
+                        ? nil : reading.diagnostic?.offset(by: offset)
+                    if rangeRepair, let engineMessage { issue?.message = engineMessage }
                     if metadata?.complexRetry == true {
                         issue = Status.complexFix(in: diagnosticInput ?? expression)
                     }

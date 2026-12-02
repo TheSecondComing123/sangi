@@ -208,5 +208,263 @@
         "action": null
       }
     }
+  },
+  {
+    "id": "taylor",
+    "source": "taylor(exp(x), x, 0, 3)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "series",
+      "requestedForm": null,
+      "selectedForm": "series",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "series",
+        "latex"
+      ],
+      "answer": "1 + x + x²/2 + x³/6 + O(x⁴)",
+      "copy": "1 + x + x^2/2 + x^3/6 + O(x^4)",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "taylor-pole",
+    "source": "taylor(1/x,x,0,3)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "requestedForm": null,
+      "selectedForm": null,
+      "selectedBy": "canonical",
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "slot": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "invalidInput",
+        "request": "completed",
+        "coverage": null,
+        "code": "invalid-input",
+        "message": "Taylor needs an analytic expression at the centre",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "taylor-latex",
+    "source": "taylor(exp(x), x, 0, 3)",
+    "request": {
+      "form": "latex"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "series",
+      "requestedForm": "latex",
+      "selectedForm": "latex",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "series",
+        "latex"
+      ],
+      "answer": "1 + x + \\frac{x^{2}}{2} + \\frac{x^{3}}{6} + \\mathrm{O}\\left(x^{4}\\right)",
+      "copy": "1 + x + \\frac{x^{2}}{2} + \\frac{x^{3}}{6} + \\mathrm{O}\\left(x^{4}\\right)",
+      "slot": null,
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "closed-sum",
+    "source": "sum(k^2, k, 1, n)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "closed-sum",
+      "requestedForm": null,
+      "selectedForm": "factored",
+      "selectedBy": "canonical",
+      "rowForms": [
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "n(n + 1)(2n + 1) ∕ 6",
+      "copy": "n*(n + 1)*(2*n + 1)/6 if n >= 1; 0 if n < 1  (n ∈ ℤ)",
+      "slot": "n ∈ ℤ, n ≥ 1  ·  0 for n < 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "visibleConditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "conditional",
+        "code": null,
+        "message": null,
+        "action": null,
+        "branches": [
+          {
+            "conditions": [
+              {
+                "predicate": {
+                  "kind": "integerAtLeast",
+                  "symbol": "n",
+                  "value": "1"
+                },
+                "text": "n ∈ ℤ, n ≥ 1",
+                "vanished": true
+              }
+            ],
+            "text": "n(n + 1)(2n + 1) ∕ 6"
+          },
+          {
+            "conditions": [
+              {
+                "predicate": {
+                  "kind": "integerBelow",
+                  "symbol": "n",
+                  "value": "1"
+                },
+                "text": "n ∈ ℤ, n < 1",
+                "vanished": false
+              }
+            ],
+            "text": "0"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "closed-sum-empty-branch",
+    "source": "sum(k^2, k=1..n)",
+    "request": {
+      "form": "latex"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "closed-sum",
+      "requestedForm": "latex",
+      "selectedForm": "latex",
+      "selectedBy": "explicit",
+      "rowForms": [
+        "factored",
+        "expanded",
+        "latex"
+      ],
+      "answer": "\\begin{cases} \\frac{n\\left(n + 1\\right)\\left(2n + 1\\right)}{6} & n \\ge 1 \\\\ 0 & n < 1 \\end{cases} \\quad n \\in \\mathbb{Z}",
+      "copy": "\\begin{cases} \\frac{n\\left(n + 1\\right)\\left(2n + 1\\right)}{6} & n \\ge 1 \\\\ 0 & n < 1 \\end{cases} \\quad n \\in \\mathbb{Z}",
+      "slot": "n ∈ ℤ, n ≥ 1  ·  0 for n < 1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "visibleConditions": [
+        {
+          "predicate": {
+            "kind": "integerAtLeast",
+            "symbol": "n",
+            "value": "1"
+          },
+          "text": "n ∈ ℤ, n ≥ 1",
+          "vanished": true
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "conditional",
+        "code": null,
+        "message": null,
+        "action": null,
+        "branches": [
+          {
+            "conditions": [
+              {
+                "predicate": {
+                  "kind": "integerAtLeast",
+                  "symbol": "n",
+                  "value": "1"
+                },
+                "text": "n ∈ ℤ, n ≥ 1",
+                "vanished": true
+              }
+            ],
+            "text": "n(n + 1)(2n + 1) ∕ 6"
+          },
+          {
+            "conditions": [
+              {
+                "predicate": {
+                  "kind": "integerBelow",
+                  "symbol": "n",
+                  "value": "1"
+                },
+                "text": "n ∈ ℤ, n < 1",
+                "vanished": false
+              }
+            ],
+            "text": "0"
+          }
+        ]
+      }
+    }
   }
 ]

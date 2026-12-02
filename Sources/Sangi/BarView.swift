@@ -186,7 +186,9 @@ struct BarView: View {
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
     private func answerNeedsSeparateRow(_ shown: BarModel.Shown) -> Bool {
-        guard shown.form == .binaryWidth || scale > 1 && (shown.forms.contains(.residues) || shown.rewriteRequested),
+        let closedSum = if case .closedSum = shown.tree { true } else { false }
+        guard shown.form == .binaryWidth || scale > 1 &&
+                (shown.forms.contains(.residues) || shown.rewriteRequested || shown.form == .series || closedSum),
               shown.input.utf16.count <= Reading.previewLimit else {
             return false
         }
@@ -255,6 +257,17 @@ struct BarView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollIndicators(.never)
+                    .frame(maxHeight: longHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if shown.form == .series, let tree = shown.tree {
+                    let copyWidth = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
+                    let width = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap - copyWidth
+                    ScrollView([.horizontal, .vertical]) {
+                        MathView(node: tree, size: Theme.answerSize * scale, muted: shown.stale)
+                            .wrappedSeries(width: width).e2eGlyphs("answer")
+                    }
+                    .scrollIndicators(.never)
+                    .defaultScrollAnchor(.topLeading)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {

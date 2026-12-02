@@ -1220,7 +1220,7 @@ final class BarModel {
         }
         if let signedness { return signedness }
         if answerTooLarge != nil { return nil }
-        if exact?.isBracketedSolve == true { return exact?.note }
+        if exact?.isBracketedSolve == true || exact?.native?.kind == .closedSum { return exact?.note }
         if shownForm == .code {
             let language = shownLanguage.map { "in \($0.rawValue)" }
             let notes = [language, tail].compactMap { $0 }
@@ -1281,6 +1281,9 @@ final class BarModel {
     }
 
     private static func speakNote(_ note: String) -> String {
+        if note.hasPrefix("0 for ") {
+            return "zero for " + note.dropFirst("0 for ".count).replacingOccurrences(of: " < ", with: " less than ")
+        }
         if note.hasPrefix("↩ ") { return "Return " + note.dropFirst(2) }
         if note.hasPrefix("estimated error < ") {
             return "estimated error less than " + MathNode.number(String(note.dropFirst("estimated error < ".count))).spoken
@@ -1654,7 +1657,8 @@ final class BarModel {
             let retainedRequest = displayRequest ?? automatic ?? radix ?? machine ?? (usesRetainedView ? FormRequest(selected.id) : nil)
             var shown = exact
             switch selected {
-            case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals: break
+            case .exact, .fraction, .rectangular, .rref, .basis, .residues, .solutions, .intervals, .series: break
+            case .factored where exact.native?.kind == .closedSum: break
             case .decimal where exact.isBracketedSolve && exact.retainedFidelity == .estimate: break
             case let form where form.isIntegerView:
                 shown = exact.displayingIntegerForm(form) ?? exact
@@ -1708,7 +1712,8 @@ final class BarModel {
                 break
             case .latex:
                 let latex = exact.tree?.latex ?? exact.text
-                shown = Answer(text: exact.visibleConditions.isEmpty ? latex : AnswerForm.conditionedLatex(latex),
+                let includeConditions = !exact.visibleConditions.isEmpty && exact.native?.kind != .closedSum
+                shown = Answer(text: includeConditions ? AnswerForm.conditionedLatex(latex) : latex,
                                approximate: exact.approximate, conditions: exact.conditions)
             case .code:
                 shown = Answer(text: code ?? exact.text, approximate: exact.approximate, codeLanguage: language,

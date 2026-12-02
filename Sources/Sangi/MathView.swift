@@ -77,13 +77,7 @@ struct MathView: View {
             return AnyView(row([render(inputLayout || base.isAtom ? base : .parens(base), s),
                                 AnyView(render(script, s * Theme.scriptScale).alignmentGuide(alignment) { $0[.bottom] + lift })]))
         case .add(let terms):
-            return AnyView(row(terms.enumerated().map { i, term in
-                guard i > 0 else { return render(term, s) }
-                if let positive = term.unsignedTerm {
-                    return AnyView(row([binary("−", s), render(positive.isSum ? .parens(positive) : positive, s)]))
-                }
-                return AnyView(row([binary("+", s), render(term, s)]))
-            }))
+            return AnyView(row(sumTerms(terms, s)))
         case .horner(let start, let steps):
             var parts = Array(repeating: glyph("(", s), count: steps.count)
             parts.append(render(start, s))
@@ -187,6 +181,10 @@ struct MathView: View {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return AnyView(row([render(lower, s), binary(closedLower ? "≤" : "<", s), render(.variable(name), s),
                                 binary(closedUpper ? "≤" : "<", s), render(upper, s)]))
+        case .bigO(let term):
+            return AnyView(row([glyph("O", s), render(.parens(term), s)]))
+        case .closedSum(_, _, let formula):
+            return render(formula, s)
         case .realSet(let set):
             return AnyView(row(set.elements.map { element in
                 switch element {
@@ -373,6 +371,67 @@ struct MathView: View {
     static func baselineFromCenter(_ size: CGFloat) -> CGFloat {
         let font = Theme.appKitMath(size)
         return (font.ascender + font.descender) / 2
+    }
+
+    private func sumTerms(_ terms: [MathNode], _ s: CGFloat) -> [AnyView] {
+        terms.enumerated().map { i, term in
+            guard i > 0 else { return render(term, s) }
+            if let positive = term.unsignedTerm {
+                return AnyView(row([binary("−", s), render(positive.isSum ? .parens(positive) : positive, s)]))
+            }
+            return AnyView(row([binary("+", s), render(term, s)]))
+        }
+    }
+
+    func wrappedSeries(width: CGFloat) -> some View {
+        let terms = if case .add(let terms) = node { terms } else { [node] }
+        let views = sumTerms(terms, size)
+        return SeriesLines(width: width) {
+            ForEach(views.indices, id: \.self) { views[$0] }
+        }
+    }
+
+    // Wrap between complete signed terms, keeping fractions upright and Big O intact.
+    private struct SeriesLines: Layout {
+        let width: CGFloat
+
+        private func frames(_ subviews: Subviews) -> [CGRect] {
+            var result: [CGRect] = []
+            var start = 0
+            var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
+            func alignLine() {
+                for index in start..<result.count {
+                    result[index].origin.y += (height - result[index].height) / 2
+                }
+            }
+            for subview in subviews {
+                let size = subview.sizeThatFits(.unspecified)
+                if x > 0, x + size.width > width {
+                    alignLine()
+                    start = result.count
+                    y += height + Theme.rowGap
+                    x = 0
+                    height = 0
+                }
+                result.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+                height = max(height, size.height)
+                x += size.width
+            }
+            alignLine()
+            return result
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let frames = frames(subviews)
+            return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            for (subview, frame) in zip(subviews, frames(subviews)) {
+                subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                              anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+            }
+        }
     }
 
     private func row(_ views: [AnyView]) -> some View {

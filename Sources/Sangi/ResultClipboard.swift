@@ -151,6 +151,12 @@ private extension ResultClipboard.Payload {
                 guard let symbol = predicate.symbol, let excluded = predicate.value,
                       predicate.expression == nil else { return false }
                 return Reading.conditionAnnotation(in: "1  (\(symbol) ≠ \(excluded))")?.conditions.first?.predicate == predicate
+            case .integerAtLeast:
+                guard value.hasPrefix("calculus-expansion "), predicate.expression == nil,
+                      let symbol = predicate.symbol, symbol.wholeMatch(of: Reading.name) != nil,
+                      let lower = predicate.value else { return false }
+                return UInt64(lower.hasPrefix("-") ? String(lower.dropFirst()) : lower) != nil
+            case .integerBelow: return false
             case .nonzero:
                 guard let expression = predicate.expression, predicate.symbol == nil, predicate.value == nil else { return false }
                 return Reading.conditionAnnotation(in: "1  (\(expression) ≠ 0)")?.conditions.count == 1

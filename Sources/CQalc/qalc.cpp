@@ -179,6 +179,14 @@ struct RealSetValue {
     }
 };
 
+struct CalculusExpansion {
+    std::string variable;
+    mpq_class point; // Series centre, or the first included integer of a sum.
+    int order = -1; // A closed sum has no truncation.
+    std::vector<mpq_class> coefficients;
+    MathStructure factored;
+};
+
 struct QalcValue {
     MathStructure exact;
     std::shared_ptr<const FactorWork> factors;
@@ -206,6 +214,7 @@ struct QalcValue {
     std::shared_ptr<const RealSetValue> realSet;
     std::shared_ptr<const RealSetWork> realSetWork;
     bool antiderivative = false;
+    std::shared_ptr<const CalculusExpansion> calculusExpansion;
 };
 
 struct EvaluationEvidence {
@@ -231,6 +240,7 @@ struct EvaluationEvidence {
     bool roundedToZero = false;
     bool affineSystem = false, augmentedRREF = false;
     bool antiderivativePolynomial = false;
+    bool sameClosedSumForms = false;
     bool coefficients = false;
     bool inequalityView = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
@@ -1181,6 +1191,7 @@ struct PolynomialSyntax {
     unsigned nodes = 0;
     bool tooLarge = false;
     std::string limitVariable;
+    bool readSeries = false;
 
     std::optional<Expression> constantPower(const Expression &base, const Expression &exponent) {
         if (base.operation != 'n' || exponent.operation != 'n') return {};
@@ -1227,6 +1238,45 @@ struct PolynomialSyntax {
 
     std::optional<Expression> read(const MathStructure &m, unsigned depth = 0) {
         if (++nodes > 512 || depth > 48) { tooLarge = true; return {}; }
+        if (readSeries && m.isFunction() && m.size() == 1) {
+            const auto id = m.function()->id();
+            const char *name = nullptr;
+            auto argument = m[0];
+            switch (id) {
+                case FUNCTION_ID_EXP: name = "exp"; break;
+                case FUNCTION_ID_LOG: name = "ln"; break;
+                case FUNCTION_ID_SQRT: name = "sqrt"; break;
+                case FUNCTION_ID_SIN: name = "sin"; break;
+                case FUNCTION_ID_COS: name = "cos"; break;
+                case FUNCTION_ID_TAN: name = "tan"; break;
+                default: return {};
+            }
+            if (isForwardTrig(id)) {
+                const auto radian = [this](const MathStructure &unit) {
+                    return unit.isUnit() && !unit.prefix() && unit.unit() == calculator->getRadUnit();
+                };
+                bool radians = false;
+                if (argument.isMultiplication()) {
+                    for (size_t i = 0; i < argument.size(); ++i) {
+                        if (!radian(argument[i])) continue;
+                        argument.delChild(i + 1);
+                        if (argument.size() == 1) argument.setToChild(1);
+                        radians = true;
+                        break;
+                    }
+                }
+                if (!radians && options.parse_options.angle_unit == ANGLE_UNIT_DEGREES) return {};
+            }
+            auto operand = read(argument, depth + 1);
+            if (!operand) return {};
+            return Expression{'f', name, {std::move(*operand)}};
+        }
+        if (readSeries && m.isPower() && m.size() == 2 && m[0].isVariable() &&
+            m[0].variable()->id() == VARIABLE_ID_E) {
+            auto exponent = read(m[1], depth + 1);
+            if (!exponent) return {};
+            return Expression{'f', "exp", {std::move(*exponent)}};
+        }
         if (m.isFunction() && m.function()->referenceName() == "collect" && (m.size() == 1 || m.size() == 2)) {
             auto variable = m.size() == 2 ? symbolName(m[1]) : std::string(inferPolynomialVariable);
             if (variable == inferPolynomialVariable) variable.clear();
@@ -2912,7 +2962,7 @@ public:
 class MathCommand final : public MathFunction {
     enum Operation { egcd, crt, clz, ctz, nullspace, eigenvalues, modularInverse, divisorSum, divisorCount,
                      squareRoot, squareTest, permutation, nearest, crossProduct, algebra, affineSystem, numericalSolve, realDomain,
-                     matrixInvariant, interpolation, integerDivision, integerRoot, modularMatrixPower, decodeTwos };
+                     matrixInvariant, interpolation, integerDivision, integerRoot, modularMatrixPower, decodeTwos, taylor };
     Operation operation;
 
     MathCommand(const char *name, Operation op, int count, int maximum = 0)
@@ -2967,6 +3017,10 @@ public:
         c->addFunction(new MathCommand("sangiAffine", affineSystem, 3));
         c->addFunction(new MathCommand("nsolve", numericalSolve, 4));
         c->addFunction(new MathCommand("domain", realDomain, 2));
+        auto *series = new MathCommand("taylor", taylor, 4);
+        series->addName("series");
+        c->addFunction(series);
+        c->addFunction(new MathCommand("maclaurin", taylor, 3));
         auto *interpolate = new MathCommand("interpolate", interpolation, 1, 2);
         interpolate->setDefaultValue(2, "\"x\"");
         c->addFunction(interpolate);
@@ -2983,6 +3037,10 @@ public:
 
     int calculate(MathStructure &result, const MathStructure &args, const EvaluationOptions &eo) override {
         if (operation == algebra) return 0;
+        if (operation == taylor) {
+            runtimeFailure = {"Use Taylor as a whole-line command", QALC_STATUS_UNSUPPORTED};
+            return 0;
+        }
         if (!runtimeFailure.message.empty()) return 0;
         if (operation == modularMatrixPower)
             return calculateModularMatrixPower(result, args[0], args[1], args[2], eo, nullptr);
@@ -7618,6 +7676,16 @@ public:
     std::string write(const QalcValue &value) {
         if (value.polynomial || value.realSetWork) return {};
         std::ostringstream out;
+        if (value.calculusExpansion) {
+            const auto &result = *value.calculusExpansion;
+            out << "calculus-expansion " << result.variable << ' ' << result.order << ' '
+                << result.coefficients.size() << ' ';
+            if (!writeNumber(out, rationalNumber(result.point))) return {};
+            for (const auto &coefficient : result.coefficients)
+                if (!writeNumber(out, rationalNumber(coefficient)) || out.tellp() > maxBytes) return {};
+            if (result.order < 0 && !writeNode(out, result.factored, 0)) return {};
+            return out.tellp() <= maxBytes ? out.str() : std::string();
+        }
         if (value.realSet) {
             const auto &result = *value.realSet;
             out << "real-set " << result.variable << ' ' << result.domain << ' ' << result.set.roots.size() << ' ';
@@ -7684,6 +7752,39 @@ public:
         std::string kind;
         if (!(in >> kind)) return {};
         QalcValue value;
+        if (kind == "calculus-expansion") {
+            CalculusExpansion result;
+            size_t count;
+            Number point;
+            if (!(in >> result.variable >> result.order >> count) || !affineName(result.variable) ||
+                result.order < -1 || result.order > int(polynomial::taylorOrderLimit) ||
+                count > (result.order < 0 ? polynomial::closedSumDegreeLimit + 2 : unsigned(result.order + 1)) ||
+                !readNumber(in, point, false) || !point.isRational() || point.isApproximate() ||
+                oversizedExact(MathStructure(point), result.order < 0 ? 64 : 256) ||
+                (result.order < 0 && !point.isInteger())) return {};
+            result.point = mpq_class(point.internalRational());
+            for (size_t i = 0; i < count; ++i) {
+                Number coefficient;
+                if (!readNumber(in, coefficient, false) || !coefficient.isRational() || coefficient.isApproximate() ||
+                    oversizedExact(MathStructure(coefficient), result.order < 0 ? 512 : 4096)) return {};
+                result.coefficients.emplace_back(coefficient.internalRational());
+            }
+            if (!result.coefficients.empty() && result.coefficients.back() == 0) return {};
+            if (result.order < 0) {
+                if (!readNode(in, shared(), result.factored, 0)) return {};
+                const EvaluationOptions options;
+                PolynomialSyntax syntax{shared(), nullptr, options};
+                syntax.limitVariable = result.variable;
+                const auto factored = syntax.read(result.factored);
+                if (!factored || (!syntax.variables.empty() && syntax.variables != std::set<std::string>{result.variable}) ||
+                    !polynomial::matchesClosedSum(*factored, result.coefficients, result.point)) return {};
+            }
+            in >> std::ws;
+            if (!in.eof()) return {};
+            value.exact.setUndefined();
+            value.calculusExpansion = std::make_shared<CalculusExpansion>(std::move(result));
+            return value;
+        }
         if (kind == "real-set") {
             // Integer factors can have wider coefficients than the input
             // polynomial. Allow the degree-dependent factor height bound.
@@ -9104,6 +9205,8 @@ static std::string compactRoots(Calculator *c, const MathStructure &roots, Evalu
 static QalcValue *restoreSnapshot(const char *snapshot, const QalcRequest &request) {
     auto exact = ValueSnapshot().read(snapshot);
     if (!exact) return nullptr;
+    if (exact->calculusExpansion)
+        return request.pastedGuards.empty() ? new QalcValue(std::move(*exact)) : nullptr;
     Calculator *c = shared();
     c->beginTemporaryStopMessages();
     RetainedDomain domain(c, request, EvaluationOptions{});
@@ -9130,6 +9233,189 @@ static std::string visibleDomain(const std::vector<polynomial::Condition> &condi
 static bool rationalFits(const mpq_class &q, size_t bits) {
     return mpz_sizeinbase(mpq_numref(q.get_mpq_t()), 2) <= bits &&
         mpz_sizeinbase(mpq_denref(q.get_mpq_t()), 2) <= bits;
+}
+
+static std::string superscript(unsigned value) {
+    const char *digits[] = {"⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"};
+    std::string text;
+    for (const char digit : std::to_string(value)) text += digits[digit - '0'];
+    return text;
+}
+
+static MathStructure exactDivision(const MathStructure &numerator, const MathStructure &denominator) {
+    MathStructure result;
+    result.setType(STRUCT_DIVISION);
+    result.addChild(numerator);
+    result.addChild(denominator);
+    return result;
+}
+
+static std::string renderSeries(const CalculusExpansion &series, const PrintOptions &po, std::string &json) {
+    const auto &name = series.variable;
+    const MathStructure variable(name, true);
+    auto basis = variable;
+    auto basisText = name;
+    if (series.point != 0) {
+        basis.add(MathStructure(rationalNumber(-series.point)));
+        basisText = "(" + name + (series.point > 0 ? " − " : " + ") +
+            rationalNumber(abs(series.point)).print(po) + ")";
+    }
+    std::string text;
+    json = "[\"+\"";
+    for (size_t degree = 0; degree < series.coefficients.size(); ++degree) {
+        const auto &coefficient = series.coefficients[degree];
+        if (coefficient == 0) continue;
+        const auto magnitude = mpq_class(abs(coefficient));
+        auto term = degree ? basis : MathStructure(rationalNumber(magnitude));
+        std::string termText;
+        if (degree) {
+            if (degree > 1) term.raise(MathStructure(static_cast<int>(degree)));
+            termText = basisText + (degree > 1 ? superscript(degree) : "");
+            if (magnitude.get_num() != 1) {
+                MathStructure product(rationalNumber(mpq_class(magnitude.get_num())));
+                product.multiply(term);
+                term = std::move(product);
+                termText = magnitude.get_num().get_str() + termText;
+            }
+            if (magnitude.get_den() != 1) {
+                term = exactDivision(term, MathStructure(rationalNumber(mpq_class(magnitude.get_den()))));
+                termText += "/" + magnitude.get_den().get_str();
+            }
+        } else termText = magnitude.get_str();
+        if (coefficient < 0) {
+            MathStructure negative;
+            negative.setType(STRUCT_NEGATE);
+            negative.addChild(term);
+            term = std::move(negative);
+        }
+        text += text.empty() ? (coefficient < 0 ? "−" : "") : (coefficient < 0 ? " − " : " + ");
+        text += termText;
+        json += ',';
+        write(json, term, po);
+    }
+    const auto order = series.order + 1;
+    if (order > 1) basis.raise(MathStructure(order));
+    const auto remainderArgument = order > 1 ? basisText + superscript(order)
+        : series.point != 0 ? basisText.substr(1, basisText.size() - 2) : basisText;
+    const std::string remainderText = "O(" + remainderArgument + ")";
+    std::string remainder = "[\"big-o\",";
+    write(remainder, basis, po);
+    remainder += ']';
+    if (text.empty()) {
+        json = remainder;
+        return remainderText;
+    }
+    json += ',' + remainder + ']';
+    return text + " + " + remainderText;
+}
+
+static std::string renderClosedSum(const CalculusExpansion &sum, const MathStructure &formula,
+                                   const PrintOptions &po, std::string &json) {
+    json = "[\"closed-sum\",";
+    quote(json, sum.variable);
+    json += ',';
+    quote(json, sum.point.get_str());
+    json += ',';
+    write(json, formula, po);
+    json += ']';
+    auto output = formula.isDivision() && formula[0].isMultiplication()
+        ? formula[0].print(po) + " ∕ " + formula[1].print(po) : formula.print(po);
+    output.erase(std::remove(output.begin(), output.end(), '\''), output.end());
+    return output;
+}
+
+static bool usesConditionedBinding(const QalcRequest &request, const MathStructure &operand) {
+    return std::any_of(request.bindings.begin(), request.bindings.end(), [&](const auto &binding) {
+        if (binding.second->conditions.empty()) return false;
+        auto *variable = shared()->getActiveVariable(binding.first);
+        return variable && operand.contains(MathStructure(variable));
+    });
+}
+
+static RuntimeFailure readCalculusExpansion(const MathStructure &call, bool series, CalculatorSession &session,
+                                            const EvaluationOptions &eo, CalculusExpansion &expansion) {
+    const auto &request = session.owner();
+    auto *c = shared();
+    const auto unsupported = series ? "Taylor needs an analytic expression with rational coefficients"
+        : "Closed sums need a polynomial in the index with rational coefficients";
+    const auto sizeLimit = series ? "Taylor exceeds the exact series size limit" : "Closed sum exceeds the exact algebra size limit";
+    if (request.approximateInput || !request.pastedGuards.empty()) return {unsupported, QALC_STATUS_UNSUPPORTED};
+    if (call.size() != 4) return {series ? "Write taylor(f, x, a, n)" : "Write sum(f, k=a..b)"};
+
+    const auto &binder = call[series ? 1 : 3];
+    const auto name = symbolName(binder);
+    if (!affineName(name) || (binder.isVariable() && binder.variable()->isKnown()))
+        return {series ? "Choose a variable for Taylor" : "Choose an index for the sum"};
+    const auto &point = call[series ? 2 : 1];
+    const auto options = exactCalculus(eo);
+    if (usesConditionedBinding(request, point) || (series && usesConditionedBinding(request, call[3])))
+        return {series ? "Taylor needs a centre and order without domain restrictions"
+                       : "Sum bounds need values without domain restrictions", QALC_STATUS_UNSUPPORTED};
+    if (!simpleConstant(point) || indeterminate(point, options, true))
+        return {series ? "Taylor needs a finite rational centre" : "Sum bounds must be whole numbers"};
+    const auto evaluatedPoint = evaluated(point, options);
+    if (!isExactRational(evaluatedPoint) || (!series && !evaluatedPoint.isInteger()))
+        return {series ? "Taylor needs a finite rational centre" : "Sum bounds must be whole numbers"};
+    if (oversizedExact(evaluatedPoint, series ? 256 : 64)) return {sizeLimit, QALC_STATUS_SIZE_LIMIT};
+    expansion.point = mpq_class(evaluatedPoint.number().internalRational());
+    if (series) {
+        const auto &order = call[3];
+        if (!simpleConstant(order) || indeterminate(order, options, true))
+            return {"Taylor order must be a whole number from 0 to 32"};
+        const auto degree = evaluated(order, options);
+        if (!exactInteger(degree) || degree.isApproximate() || degree.number().isNegative())
+            return {"Taylor order must be a whole number from 0 to 32"};
+        if (degree.number().isGreaterThan(polynomial::taylorOrderLimit))
+            return {"Taylor order is limited to 32", QALC_STATUS_SIZE_LIMIT};
+        expansion.order = degree.number().intValue();
+    }
+    expansion.variable = series ? name : symbolName(call[2]);
+    PolynomialSyntax syntax{c, &request, options};
+    syntax.readSeries = series;
+    syntax.limitVariable = name;
+    auto body = syntax.read(call[0]);
+    if (!body || (!syntax.variables.empty() && syntax.variables != std::set<std::string>{name}))
+        return syntax.tooLarge ? RuntimeFailure{sizeLimit, QALC_STATUS_SIZE_LIMIT} : RuntimeFailure{unsupported, QALC_STATUS_UNSUPPORTED};
+
+    const auto worker = FlintJob<polynomial::CalculusPolynomial>::start(
+        [body = std::move(*body), series, point = expansion.point, order = expansion.order] {
+            return series ? polynomial::taylor(body, point, order) : polynomial::closedSum(body, point.get_num());
+        }, &session);
+    if (!worker) return {"Busy with an earlier calculation", QALC_STATUS_BUSY};
+    auto result = worker->wait(session, request.deadline);
+    if (!result || !session.running()) return {};
+
+    using Status = polynomial::CalculusPolynomial::Status;
+    switch (result->status) {
+        case Status::unsupported: return {unsupported, QALC_STATUS_UNSUPPORTED};
+        case Status::tooLarge: return {sizeLimit, QALC_STATUS_SIZE_LIMIT};
+        case Status::nonanalytic: return {series ? "Taylor needs an analytic expression at the centre" : unsupported,
+                                          series ? QALC_STATUS_ERROR : QALC_STATUS_UNSUPPORTED};
+        case Status::ok: break;
+    }
+    expansion.coefficients = std::move(result->coefficients);
+    if (!series) {
+        auto parse = eo.parse_options;
+        parse.variables_enabled = false;
+        parse.units_enabled = false;
+        parse.preserve_format = true;
+        expansion.factored = c->parse(result->factored, parse);
+        auto &formula = expansion.factored;
+        const MathStructure placeholder("x", true), upper(expansion.variable, true);
+        formula.replace(placeholder, upper);
+        auto &numerator = formula.isDivision() ? formula[0] : formula;
+        if (numerator.isMultiplication()) {
+            const size_t first = numerator[0].isNumber() ? 1 : 0;
+            for (size_t i = first + 1; i < numerator.size(); ++i) {
+                if (numerator[i].equals(upper)) {
+                    for (; i > first; --i) numerator.swapChildren(i, i + 1);
+                    if (formula.isDivision()) formula.childUpdated(1);
+                    break;
+                }
+            }
+        }
+    }
+    return {};
 }
 
 static bool interpolatePoints(MathStructure &call, CalculatorSession &session, const EvaluationOptions &eo) {
@@ -10054,7 +10340,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         } while (start < from.size());
     } else {
         auto syntax = eo.parse_options;
-        syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
+        syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0 ||
+            from.rfind("taylor(", 0) == 0 || from.rfind("series(", 0) == 0;
         c->parse(&parsed, from, syntax);
     }
     bool antiderivative = formatOnly ? request.formatted->antiderivative : antiderivativeCall(parsed);
@@ -10164,6 +10451,111 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (limit) {
         c->endTemporaryStopMessages(false);
         return fail(limit, QALC_STATUS_SIZE_LIMIT);
+    }
+    auto *taylorFunction = c->getActiveFunction("taylor");
+    const bool taylorCall = parsed.isFunction() && parsed.function() == taylorFunction;
+    const bool sumCall = isCall(parsed, FUNCTION_ID_SUM) && parsed.size() == 4 &&
+        (parsed[2].isSymbolic() || (parsed[2].isVariable() && !parsed[2].variable()->isKnown())) &&
+        affineName(symbolName(parsed[2])) && simpleConstant(parsed[1]);
+    auto calculus = formatOnly ? request.formatted->calculusExpansion : nullptr;
+    bool substitutedClosedSum = false;
+    if (!formatOnly) {
+        for (const auto &[name, binding] : request.bindings) {
+            if (!binding->calculusExpansion) continue;
+            auto *variable = c->getActiveVariable(name);
+            const auto &saved = *binding->calculusExpansion;
+            if (parsed.isVariable() && parsed.variable() == variable) {
+                calculus = binding->calculusExpansion;
+            } else if (variable && parsed.contains(MathStructure(variable))) {
+                const bool substitute = saved.order < 0 && isCall(parsed, FUNCTION_ID_REPLACE) && parsed.size() == 4 &&
+                    (parsed[3].isZero() || parsed[3].isOne()) && parsed[0].isVariable() &&
+                    parsed[0].variable() == variable && symbolName(parsed[1]) == saved.variable;
+                if (!substitute) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Use the series or closed sum on its own line", QALC_STATUS_UNSUPPORTED);
+                }
+                const auto options = exactCalculus(eo);
+                if (usesConditionedBinding(request, parsed[2])) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Sum bounds need values without domain restrictions", QALC_STATUS_UNSUPPORTED);
+                }
+                if (!simpleConstant(parsed[2]) || indeterminate(parsed[2], options, true) || request.approximateInput) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Sum bounds must be whole numbers");
+                }
+                const auto upper = evaluated(parsed[2], options);
+                if (!exactInteger(upper) || upper.isApproximate()) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Sum bounds must be whole numbers");
+                }
+                if (oversizedExact(upper, 64)) {
+                    c->endTemporaryStopMessages(false);
+                    return fail("Closed sum bounds are limited to 64 bits", QALC_STATUS_SIZE_LIMIT);
+                }
+                const mpq_class n(upper.number().internalRational());
+                mpq_class total;
+                if (n >= saved.point) {
+                    for (auto coefficient = saved.coefficients.rbegin(); coefficient != saved.coefficients.rend(); ++coefficient) {
+                        total *= n;
+                        total += *coefficient;
+                    }
+                }
+                parsed.set(rationalNumber(total));
+                substitutedClosedSum = true;
+            }
+        }
+    }
+    if (calculus || taylorCall || sumCall) {
+        std::vector<CalculatorMessage> messages;
+        c->endTemporaryStopMessages(false, &messages);
+        if (!to.empty() || plotting)
+            return fail("Use the series or closed sum on its own line", QALC_STATUS_UNSUPPORTED);
+        if (!calculus) {
+            for (auto &issue : messages)
+                if (issue.type() == MESSAGE_ERROR || issue.type() == MESSAGE_WARNING) return fail(issue.message());
+            CalculusExpansion expansion;
+            if (sumCall) {
+                auto syntax = eo.parse_options;
+                syntax.preserve_format = true;
+                parsed = c->parse(from, syntax);
+            }
+            const auto failure = readCalculusExpansion(parsed, taylorCall, session, eo, expansion);
+            if (!session.running() || !runtimeFailure.message.empty()) return nullptr;
+            if (!failure.message.empty()) return fail(failure.message, failure.status);
+            calculus = std::make_shared<CalculusExpansion>(std::move(expansion));
+        }
+        const bool series = calculus->order >= 0;
+        std::string json, output;
+        po.short_multiplication = true;
+        po.min_exp = EXP_NONE;
+        if (series) {
+            output = renderSeries(*calculus, po, json);
+        } else {
+            const auto expanded = polynomialExpression(calculus->variable, calculus->coefficients);
+            const bool expandSum = preferred == PolynomialForm::expanded || expand || form == int(PolynomialForm::expanded);
+            output = renderClosedSum(*calculus, expandSum ? expanded : calculus->factored, po, json);
+            auto lower = rationalNumber(calculus->point).print(po);
+            const auto &name = calculus->variable;
+            auto condition = name + " ∈ ℤ, " + name + " ≥ " + lower;
+            request.conditions = {{ {}, condition, name, calculus->point.get_str(), true, true }};
+            if (note) *note = strdup(("0 for " + name + " < " + lower).c_str());
+            if (evidence) evidence->sameClosedSumForms = calculus->factored.equals(expanded);
+        }
+        if (evidence) {
+            evidence->kind = series ? "series" : "closed-sum";
+            evidence->coverage = series ? "complete" : "conditional";
+        }
+        if (output.size() > scalarDisplayLimit || json.size() > 60 * 1024)
+            return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
+        if (!session.running()) return nullptr;
+        if (tree) *tree = strdup(json.c_str());
+        if (value && !formatOnly) {
+            *value = new QalcValue;
+            (*value)->exact.setUndefined();
+            (*value)->calculusExpansion = std::move(calculus);
+        }
+        *flags = 0;
+        return strdup(output.c_str());
     }
     if (!request.percent_start.empty() && evaluated(c->parse(request.percent_start, eo.parse_options), eo).isZero()) {
         c->endTemporaryStopMessages(false);
@@ -11043,7 +11435,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         c->endTemporaryStopMessages(false);
         return nullptr;
     }
-    changed = request.formatted || (!undefined && !preserveSymbolic && normalizeCalls(c, prepared, eo)) || prunedRanges || changed;
+    changed = request.formatted || (!undefined && !preserveSymbolic && normalizeCalls(c, prepared, eo)) ||
+        prunedRanges || substitutedClosedSum || changed;
     if (guardedShift) changed = useBoundedShift(prepared, guardedShift) || guardedOperator || changed;
     if (eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES && !units.empty() &&
         std::any_of(angleFunctions.begin(), angleFunctions.end(), [&](int id) { return isCall(parsed, id); })) {
@@ -12611,7 +13004,7 @@ static int legacyOptions(const QalcEvalOptions &options, bool formatting, Evalua
         case QALC_FORM_COEFFICIENTS: evidence.coefficients = true; break;
         case QALC_FORM_VERTEX: evidence.preferred = PolynomialForm::vertex; break;
         case QALC_FORM_HORNER: evidence.preferred = PolynomialForm::horner; break;
-        case QALC_FORM_INTERVALS: break;
+        case QALC_FORM_SERIES: case QALC_FORM_INTERVALS: break;
         case QALC_FORM_INEQUALITY: evidence.inequalityView = true; break;
         case QALC_FORM_COLLECTED:
             evidence.preferred = PolynomialForm::collected;
@@ -12660,7 +13053,12 @@ static std::string conditionsJSON(const std::vector<polynomial::Condition> &cond
         quote(json, text);
         json += condition.vanished ? ",\"vanished\":true" : ",\"vanished\":false";
         json += ",\"predicate\":{\"kind\":";
-        if (condition.symbol.empty()) {
+        if (condition.integerLowerBound) {
+            json += "\"integerAtLeast\",\"symbol\":";
+            quote(json, condition.symbol);
+            json += ",\"value\":";
+            quote(json, condition.excluded);
+        } else if (condition.symbol.empty()) {
             json += "\"nonzero\",\"expression\":";
             quote(json, condition.expression);
         } else {
@@ -12714,6 +13112,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     quote(json, kind);
     if (evidence.affineSystem) json += ",\"affineSystem\":true";
     if (evidence.antiderivativePolynomial) json += ",\"antiderivativePolynomial\":true";
+    if (evidence.sameClosedSumForms) json += ",\"sameClosedSumForms\":true";
     if (characteristic) json += ",\"characteristicPolynomial\":true";
     if (!evidence.collectVariable.empty()) {
         json += ",\"collectVariable\":";

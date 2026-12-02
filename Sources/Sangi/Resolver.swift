@@ -17,7 +17,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case powerReduced = "power-reduced"
     case expandedLogs = "expanded-logs"
     case condensed
-    case denested
+    case denested, series
 
     var label: String { Words.byID[self]!.label }
 
@@ -63,6 +63,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .expandedLogs: QALC_FORM_EXPANDED_LOGS
         case .condensed: QALC_FORM_CONDENSED
         case .denested: QALC_FORM_DENESTED
+        case .series: QALC_FORM_SERIES
         case .coefficients: QALC_FORM_COEFFICIENTS
         case .vertex: QALC_FORM_VERTEX
         case .horner: QALC_FORM_HORNER
@@ -149,6 +150,8 @@ struct EvaluationInput: Sendable {
 enum ResultKind: String, Codable, Sendable {
     case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, antiderivative, other
     case bezout, congruence, list, tuple
+    case series
+    case closedSum = "closed-sum"
     case exactReal = "exact-real"
     case rationalExpression = "rational-expression"
 }
@@ -163,7 +166,7 @@ struct Producer: Sendable, Equatable {
 
 struct Condition: Codable, Sendable, Equatable {
     struct Predicate: Codable, Sendable, Equatable {
-        enum Kind: String, Codable, Sendable { case notEqual, nonzero }
+        enum Kind: String, Codable, Sendable { case notEqual, nonzero, integerAtLeast, integerBelow }
         let kind: Kind
         var symbol: String? = nil
         var value: String? = nil
@@ -172,6 +175,7 @@ struct Condition: Codable, Sendable, Equatable {
         var divisor: String? {
             switch kind {
             case .nonzero: expression
+            case .integerAtLeast, .integerBelow: nil
             case .notEqual:
                 if let symbol, let value { "'\(symbol)'-(\(value))" } else { nil }
             }
@@ -182,7 +186,12 @@ struct Condition: Codable, Sendable, Equatable {
     var vanished: Bool
     var predicate: Predicate
 
-    var spokenRestriction: String { text.replacingOccurrences(of: " ≠ ", with: " not equal to ") }
+    var spokenRestriction: String {
+        if predicate.kind == .integerAtLeast, let symbol = predicate.symbol, let bound = predicate.value {
+            return "\(symbol) is an integer and \(symbol) is at least \(bound)"
+        }
+        return text.replacingOccurrences(of: " ≠ ", with: " not equal to ")
+    }
 }
 
 struct Branch: Sendable, Equatable {
@@ -215,8 +224,15 @@ enum Coverage: Sendable, Equatable {
         switch native?.coverage {
         case .complete: return .complete
         case .conditional:
-            return .conditional([Branch(conditions: native?.conditions ?? [], text: answer)] +
-                                (native?.solveAlternatives ?? []).map { Branch(conditions: [], text: $0) })
+            let conditions = native?.conditions ?? []
+            let primary = Branch(conditions: conditions, text: answer)
+            if native?.kind == .closedSum, let predicate = conditions.first?.predicate,
+               let name = predicate.symbol, let lower = predicate.value {
+                let empty = Condition(text: "\(name) ∈ ℤ, \(name) < \(lower.replacingOccurrences(of: "-", with: "−"))",
+                                      vanished: false, predicate: .init(kind: .integerBelow, symbol: name, value: lower))
+                return .conditional([primary, Branch(conditions: [empty], text: "0")])
+            }
+            return .conditional([primary] + (native?.solveAlternatives ?? []).map { Branch(conditions: [], text: $0) })
         case .searched, .bracketed:
             guard let lower = native?.searchLower, let upper = native?.searchUpper else { return nil }
             return native?.coverage == .bracketed ? .bracketed(lower, upper) : .searched(lower, upper)
@@ -298,6 +314,9 @@ struct Resolution: Sendable {
     var intent: LineIntent { sourceAnswer.intent }
     var retainedRootErrorBound: String? { sourceAnswer.native?.retainedRootErrorBound }
     var slot: String? {
+        if sourceAnswer.native?.kind == .closedSum, let view {
+            return [Answer.conditionText(view.visibleConditions), sourceAnswer.note].compactMap { $0 }.joined(separator: "  ·  ")
+        }
         if let partialCofactorDigits { return "\(partialCofactorDigits)-digit unfactored cofactor" }
         if selected == .binaryWidth, let word = machineWord {
             let condition = sourceAnswer.conditionText
@@ -448,6 +467,8 @@ struct Resolver: Sendable {
     }
 
     static func exactChoice(for answer: Answer) -> AnswerForm {
+        if answer.native?.kind == .series { return .series }
+        if answer.native?.kind == .closedSum { return .factored }
         if answer.isRealSet { return .intervals }
         if answer.isAffineSystem { return .solutions }
         if answer.isCharacteristicPolynomial { return .expanded }
@@ -632,7 +653,8 @@ struct Resolver: Sendable {
                 shown = Self.render(source, as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if form == .latex, let tree = source.tree {
-                let latex = source.visibleConditions.isEmpty ? tree.latex : AnswerForm.conditionedLatex(tree.latex)
+                let latex = source.visibleConditions.isEmpty || source.native?.kind == .closedSum
+                    ? tree.latex : AnswerForm.conditionedLatex(tree.latex)
                 shown = Self.render(Answer(text: latex), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if form == .code, let code = source.tree?.code(language) {
@@ -919,6 +941,16 @@ struct Resolver: Sendable {
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
+        if exact.native?.kind == .series {
+            let row: [AnswerForm] = [.series, .latex]
+            return FormOffers(row: row, order: row)
+        }
+        if exact.native?.kind == .closedSum {
+            let order: [AnswerForm] = [.factored, .expanded, .latex]
+            return exact.native?.sameClosedSumForms == true
+                ? FormOffers(row: [.factored, .latex], equivalent: [.expanded], order: order)
+                : FormOffers(row: order, order: order)
+        }
         if exact.native?.kind == .antiderivative {
             let row: [AnswerForm] = [.exact, .latex]
             guard exact.native?.antiderivativePolynomial == true else { return FormOffers(row: row, order: row) }
@@ -1179,7 +1211,8 @@ struct Resolver: Sendable {
         if case .solutions = tree, form == .decimal {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
-        if (form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isNamedRewrite || form.isAngleScale || form.isPhaseView ||
+        if case .closedSum = tree, form != .latex, form != .code { return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text }
+        if (form == .series || form == .exact || form == .fraction || form == .coefficients || form.isAlgebra || form.isNamedRewrite || form.isAngleScale || form.isPhaseView ||
             form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF ||
             form == .intervals || form == .inequality),
             !text.hasPrefix("\"") {

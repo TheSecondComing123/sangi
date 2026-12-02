@@ -81,7 +81,7 @@ struct Reading: Equatable {
     var infoNote: String?
     var draftTarget = false
     var isDefiniteCalculus: Bool {
-        guard let call = expression.prefixMatch(of: /(?:sum|product|integral|integrate|limit|lim)\s*\(/.ignoresCase()),
+        guard let call = expression.prefixMatch(of: /(?:sum|product|integral|integrate|limit|lim|maclaurin)\s*\(/.ignoresCase()),
               let close = Self.closing(expression[expression.index(before: call.range.upperBound)...]),
               Self.trimmed(expression[expression.index(after: close)...]).isEmpty
         else { return false }
@@ -864,6 +864,14 @@ struct Reading: Equatable {
         }
         s = String(body)
         guard !s.isEmpty else { unfinished = !input.isEmpty; return }
+        if body.contains("O"), let remainder = Self.seriesRemainder(in: body) {
+            diagnostic = .issue("Use taylor(f, x, a, n) to compute a series", in: typed, on: remainder)
+            return
+        }
+        if body.contains("; 0 if "), body.firstMatch(of: /; 0 if .+ < -?[0-9]+  \([\p{L}_][\p{L}\p{Nd}_]* ∈ ℤ\)$/) != nil {
+            diagnostic = .issue("Use sum(f, k=a..b) to compute a closed sum", in: typed, on: body.indicesRange)
+            return
+        }
         let unavailableCalls = ["samplecov", "binompmf"]
         let lowerSource = s.lowercased()
         if s.contains("N") || unavailableCalls.contains(where: lowerSource.contains) {
@@ -1692,7 +1700,7 @@ struct Reading: Equatable {
         -> (source: String, clauses: [Range<String.Index>], issue: InputDiagnostic?, draft: Bool) {
         let phrase = source.prefixMatch(of: /[ΣΠ]\s*/)
             ?? source.prefixMatch(of: /(?:sum|product)\s+of\s+/.ignoresCase())
-        guard phrase != nil || source.firstMatch(of: /\b(?:sum|product|integral|integrate|limit|lim)\s*\(/.ignoresCase()) != nil
+        guard phrase != nil || source.firstMatch(of: /\b(?:sum|product|integral|integrate|limit|lim|maclaurin)\s*\(/.ignoresCase()) != nil
         else { return (String(source), [], nil, false) }
 
         struct Frame {
@@ -1715,7 +1723,7 @@ struct Reading: Equatable {
             let call = phrase.0.first == "Π" || phrase.0.lowercased().hasPrefix("product") ? "product" : "sum"
             stack.append(Frame(call: call, start: source.startIndex, argument: phrase.range.upperBound))
         }
-        let names = ["sum", "product", "integral", "integrate", "limit", "lim"]
+        let names = ["sum", "product", "integral", "integrate", "limit", "lim", "maclaurin"]
 
         func render(_ part: Substring, with edits: ArraySlice<Edit>) -> String {
             var text = ""
@@ -1737,7 +1745,11 @@ struct Reading: Equatable {
             func normalized(_ part: Substring) -> String { render(part, with: edits[firstChild...]) }
             func append(_ arguments: [String]) {
                 edits.removeSubrange(firstChild...)
-                let name = frame.call == "lim" ? "limit" : frame.call
+                let name = switch frame.call {
+                case "lim": "limit"
+                case "maclaurin": "taylor"
+                default: frame.call
+                }
                 edits.append(Edit(range: frame.start..<limit, text: "\(name)(\(arguments.joined(separator: ", ")))"))
             }
             func symbols(candidates: Set<String> = []) -> Set<String> {
@@ -1751,7 +1763,11 @@ struct Reading: Equatable {
                 return name
             }
             let finiteRange = frame.call == "sum" || frame.call == "product"
-            if frame.call == "limit" || frame.call == "lim" {
+            if frame.call == "maclaurin" {
+                if args.count == 3, args.allSatisfy({ !$0.isEmpty }) {
+                    append([normalized(args[0]), String(args[1]), "0", normalized(args[2])])
+                }
+            } else if frame.call == "limit" || frame.call == "lim" {
                 guard args.allSatisfy({ !$0.isEmpty }) else { return }
                 if args.count == 2 { append(args.map(normalized)); return }
                 guard (3...4).contains(args.count) else { return }
@@ -1988,7 +2004,7 @@ struct Reading: Equatable {
             "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
             "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
             "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
-            "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable),
+            "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable), "series": (1, .calculusVariable),
             "sum": (3, .sumIndex), "product": (3, .sumIndex),
             "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
         ]
@@ -1997,7 +2013,7 @@ struct Reading: Equatable {
         if simplify && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|domain|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|domain|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|series|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
         else { return scopes }
         struct Frame {
             let call: String
@@ -2131,6 +2147,20 @@ struct Reading: Equatable {
     }
 
     static func isForm(_ word: Substring) -> Bool { Words.target(word) != nil }
+
+    private static func seriesRemainder(in source: Substring) -> Range<String.Index>? {
+        var depth = 0
+        var previous: Substring?
+        var candidate: Range<String.Index>?
+        for token in source.matches(of: Self.token) where !token.0.allSatisfy(\.isWhitespace) {
+            if let candidate, token.0 == "(" { return candidate }
+            candidate = depth == 0 && token.0 == "O" && (previous == nil || previous == "+") ? token.range : nil
+            if ["(", "[", "{"].contains(token.0) { depth += 1 }
+            if [")", "]", "}"].contains(token.0) { depth -= 1 }
+            previous = token.0
+        }
+        return nil
+    }
 
     private static func isTopLevelEnd(_ source: Substring) -> Bool {
         var depth = 0

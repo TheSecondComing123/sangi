@@ -145,6 +145,8 @@ indirect enum MathNode: Codable, Equatable, Sendable {
     case integerResult(IntegerResult)
     case interval(String, lower: MathNode, upper: MathNode, closedLower: Bool, closedUpper: Bool)
     case realSet(RealSetNotation)
+    case bigO(MathNode)
+    case closedSum(variable: String, lower: String, formula: MathNode)
     case solutions(String, approximate: Bool, [MathNode], compact: MathNode? = nil)
     case plusMinus(MathNode?, MathNode)
     case solutionSet(String, complex: Bool, excluding: [MathNode], restricted: Bool)
@@ -215,6 +217,10 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         case ("interval", 2) where rest.count == 5:
             self = .interval(string, lower: children[0], upper: children[1], closedLower: rest[3] as? Bool == true,
                              closedUpper: rest[4] as? Bool == true)
+        case ("big-o", 1): self = .bigO(children[0])
+        case ("closed-sum", 1):
+            guard rest.count == 3, let lower = rest[1] as? String else { return nil }
+            self = .closedSum(variable: string, lower: lower, formula: children[0])
         case ("real-set", _) where rest.count >= 3:
             guard let variable = rest[0] as? String, let domain = rest[1] as? Bool,
                   let inequality = rest[2] as? Bool else { return nil }

@@ -228,6 +228,7 @@ enum Bench {
                 return "0x" + chunks.joined()
             }.joined(separator: ",")
         }.joined(separator: ";") + "]"
+        let sumBody = (1...16).map { "(2^464+\($0 * $0 + 1))*k^\($0)" }.joined(separator: "+")
         let probes: [(String, String)] = [
             ("poly-nodes", "expand(x^2" + String(repeating: "+x", count: 508) + ")"),
             ("poly-depth", "expand(\(nested))"),
@@ -258,6 +259,8 @@ enum Bench {
             ("linear-solve-elimination", "linsolve(\(denseMatrix),[" + Array(repeating: "0", count: 32).joined(separator: ",") + "])"),
             ("dataset", "total([" + Array(repeating: "1", count: 4096).joined(separator: ",") + "])"),
             ("finite-sum", "sum(x,1,10000,x)"),
+            ("taylor-order-32", "taylor(exp(x+2*x^2+3*x^3)*cos(4*x+x^2)/(1-(x+3*x^2)/7),x,0,32)"),
+            ("closed-sum-degree-16", "sum(\(sumBody),k=1..n)"),
             ("quadrature", "integral(exp(-x^2),0,1)"),
         ]
         _ = await engine.evaluate("0")
@@ -272,7 +275,8 @@ enum Bench {
                 answer.message == "Answer is too large to display"
             let interpolationLimited = name == "poly-interpolation" && nativeTime > 0 &&
                 answer.message == "Interpolation exceeds the exact algebra size limit"
-            if (name == "adjacent-prime-proof" || name == "indexed-prime-cap" || modularMatrixPower), nativeTime == 0 {
+            let calculus = name == "taylor-order-32" || name == "closed-sum-degree-16"
+            if (name == "adjacent-prime-proof" || name == "indexed-prime-cap" || modularMatrixPower || calculus), nativeTime == 0 {
                 throw Failure(description: "\(name) did not run in the FLINT worker")
             }
             guard displayLimited || interpolationLimited || !answer.isError && !answer.stopped && !answer.isBusy && !answer.text.isEmpty else {

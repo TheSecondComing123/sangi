@@ -110,16 +110,15 @@ import Testing
     #expect(unknown.status.validity == .unsupported && unknown.view == nil)
 }
 
-@Test func symbolicBoundsParseBeforeTierGate() async {
-    let sources = ["sum(k^2,k,1,n)", "sum(k^2,a,b,k)", "sum(k^2,k=1..n)", "product(k,a,b,k)"]
+@Test func otherSymbolicBoundsStillReportUnsupported() async {
     let resolver = Resolver()
-    for source in sources {
+    for source in ["sum(k^2,a,b,k)", "sum(k^2,k=1..(n+1))", "product(k,a,b,k)"] {
         let result = await resolver.evaluate(EvaluationInput(source))
         #expect(result.status.validity == .unsupported, Comment(rawValue: source))
         #expect(result.status.info?.code == "symbolic-bound")
     }
-    #expect(Reading(sources[0]).expression == "sum(k^2, 1, n, k)")
-    #expect(Reading(sources[1]).expression == "sum(k^2,a,b,k)")
+    #expect(Reading("sum(k^2,k,1,n)").expression == "sum(k^2, 1, n, k)")
+    #expect(Reading("sum(k^2,a,b,k)").expression == "sum(k^2,a,b,k)")
 }
 
 @Test func quadratureEstimateKeepsNonCertifiedStatus() async {

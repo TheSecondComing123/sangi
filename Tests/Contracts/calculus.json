@@ -372,34 +372,6 @@
     }
   },
   {
-    "id": "sum-new-symbolic",
-    "source": "sum(k^2,k,1,n)",
-    "request": {},
-    "cliExit": 1,
-    "expected": {
-      "kind": "other",
-      "requestedForm": null,
-      "selectedForm": null,
-      "selectedBy": "canonical",
-      "rowForms": [],
-      "answer": null,
-      "copy": null,
-      "slot": null,
-      "retainedFidelity": null,
-      "displayFidelity": null,
-      "conditions": [],
-      "visibleConditions": [],
-      "status": {
-        "validity": "unsupported",
-        "request": "completed",
-        "coverage": null,
-        "code": "symbolic-bound",
-        "message": "Finite sums need numeric bounds",
-        "action": "Use binder clause"
-      }
-    }
-  },
-  {
     "id": "sum-legacy-symbolic",
     "source": "sum(k^2,a,b,k)",
     "request": {},

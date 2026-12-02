@@ -28,6 +28,7 @@ struct Expression {
 struct Condition {
     std::string expression, text, symbol, excluded;
     bool vanished = true;
+    bool integerLowerBound = false;
 };
 
 struct HornerStep {
@@ -94,4 +95,16 @@ struct Interpolation {
 
 // The bridge supplies bounded, nonempty points with distinct abscissas.
 Interpolation interpolate(const std::vector<Point> &points);
+
+constexpr unsigned taylorOrderLimit = 32;
+constexpr unsigned closedSumDegreeLimit = 16;
+struct CalculusPolynomial {
+    enum class Status { ok, nonanalytic, unsupported, tooLarge } status = Status::ok;
+    std::vector<mpq_class> coefficients; // Ascending powers.
+    std::string factored; // For a closed sum only.
+};
+
+CalculusPolynomial taylor(const Expression &expression, const mpq_class &center, unsigned order);
+CalculusPolynomial closedSum(const Expression &expression, const mpz_class &lower);
+bool matchesClosedSum(const Expression &factored, const std::vector<mpq_class> &coefficients, const mpq_class &lower);
 }

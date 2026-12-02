@@ -10,7 +10,7 @@ enum AnswerForm: Int, CaseIterable {
     case radians, degrees, turns, rectangular, polar, exponential
     case rref, basis, residues, solutions, augmentedRREF
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
-    case expandedTrig, powerReduced, expandedLogs, condensed, denested
+    case expandedTrig, powerReduced, expandedLogs, condensed, denested, series
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -21,7 +21,7 @@ enum AnswerForm: Int, CaseIterable {
          .combined, .factored, .expanded, .partialFractions, .longDivision, .octal, .roman, .fraction,
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
-         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested][rawValue]
+         .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series][rawValue]
     }
 
     var title: String { id.label }
@@ -52,8 +52,9 @@ enum AnswerForm: Int, CaseIterable {
     }
 
     static func conditionSuffix(_ conditions: [Condition], form: FormID) -> String {
-        guard !conditions.isEmpty, form != .code else { return "" }
-        let text = conditions.map(\.text).joined(separator: ", ")
+        let restrictions = conditions.filter { $0.predicate.kind != .integerAtLeast }
+        guard !restrictions.isEmpty, form != .code else { return "" }
+        let text = restrictions.map(\.text).joined(separator: ", ")
         if form == .latex {
             let tex = text.replacingOccurrences(of: "≠", with: #"\neq"#)
                 .replacingOccurrences(of: "−", with: "-")
@@ -150,6 +151,10 @@ extension MathNode {
         case .interval(let name, let lower, let upper, let closedLower, let closedUpper):
             return lower.latex + (closedLower ? " \\le " : " < ") + name
                 + (closedUpper ? " \\le " : " < ") + upper.latex
+        case .bigO(let term): return #"\mathrm{O}\left("# + term.latex + #"\right)"#
+        case .closedSum(let name, let lower, let formula):
+            return #"\begin{cases} "# + formula.latex + " & " + name + #" \ge "# + lower +
+                #" \\ 0 & "# + name + " < " + lower + #" \end{cases} \quad "# + name + #" \in \mathbb{Z}"#
         case .realSet(let set):
             return set.elements.map { element in
                 switch element {
@@ -332,6 +337,8 @@ extension MathNode {
             let left = closedLower ? " less than or equal to " : " less than "
             let right = closedUpper ? " less than or equal to " : " less than "
             return lower.spoken + left + name + right + upper.spoken
+        case .bigO(let term): return "big O of " + term.spoken
+        case .closedSum(_, _, let formula): return formula.spoken
         case .realSet(let set): return set.spoken
         case .solutions(let name, let approximate, let roots, _):
             return name + (approximate ? " approximately " : " equals ") + roots.map(\.spokenListEntry).joined(separator: " or ")
@@ -652,6 +659,13 @@ extension MathNode {
             guard !style.isCode, let low = lower.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols), let high = upper.source(style, quoteAlgebraSymbols: quoteAlgebraSymbols) else { return nil }
             let included = style == .unicode ? " ≤ " : " <= "
             return low + (closedLower ? included : " < ") + name + (closedUpper ? included : " < ") + high
+        case .bigO(let term):
+            guard !style.isCode, let argument = operand(term, wrap: false) else { return nil }
+            return "O(" + argument + ")"
+        case .closedSum(let name, let lower, let formula):
+            guard !style.isCode, let expression = operand(formula, wrap: false) else { return nil }
+            let mark = style == .unicode ? "≥" : ">="
+            return "\(expression) if \(name) \(mark) \(lower); 0 if \(name) < \(lower)  (\(name) ∈ ℤ)"
         case .realSet(let set):
             guard !style.isCode else { return nil }
             let unicode = style == .unicode

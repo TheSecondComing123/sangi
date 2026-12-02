@@ -1012,6 +1012,251 @@ Limit rationalLimit(const Expression &expression, const std::string &variable,
     }
 }
 
+namespace {
+using CalculusStatus = CalculusPolynomial::Status;
+
+struct Scalar {
+    fmpq_t value;
+    explicit Scalar(const mpq_class &q = 0) {
+        fmpq_init(value);
+        fmpq_set_mpq(value, q.get_mpq_t());
+    }
+    ~Scalar() { fmpq_clear(value); }
+};
+
+mpq_class coefficient(const Univariate &poly, slong degree) {
+    Scalar q;
+    fmpq_poly_get_coeff_fmpq(q.value, poly.value, degree);
+    mpq_class result;
+    fmpq_get_mpq(result.get_mpq_t(), q.value);
+    return result;
+}
+
+void setCoefficient(Univariate &poly, slong degree, const mpq_class &value) {
+    const Scalar q(value);
+    fmpq_poly_set_coeff_fmpq(poly.value, degree, q.value);
+}
+
+void calculusSize(const Univariate &poly, slong length, unsigned bits = 4096) {
+    if (fmpq_poly_length(poly.value) > length || fmpz_bits(fmpq_poly_denref(poly.value)) > bits)
+        throw CalculusStatus::tooLarge;
+    for (slong i = 0; i < fmpq_poly_length(poly.value); ++i)
+        if (fmpz_bits(fmpq_poly_numref(poly.value) + i) > bits) throw CalculusStatus::tooLarge;
+}
+
+// Every successful node is analytic in a neighborhood of the centre. Check
+// authored divisors before any cancellation, even in terms that truncate to 0.
+class CalculusReader {
+    const mpq_class &center;
+    const slong length;
+    const bool series;
+
+    void multiply(Univariate &out, const Univariate &a, const Univariate &b) const {
+        if (series) fmpq_poly_mullow(out.value, a.value, b.value, length);
+        else fmpq_poly_mul(out.value, a.value, b.value);
+        calculusSize(out, length);
+    }
+
+    void divide(Univariate &out, const Univariate &numerator, const Univariate &denominator) const {
+        const auto constant = coefficient(denominator, 0);
+        if (!series && fmpq_poly_degree(denominator.value) > 0) throw CalculusStatus::unsupported;
+        if (constant == 0) throw CalculusStatus::nonanalytic;
+        if (fmpq_poly_degree(denominator.value) <= 0) {
+            const Scalar scale(constant);
+            fmpq_poly_scalar_div_fmpq(out.value, numerator.value, scale.value);
+        } else {
+            calculusSize(denominator, length, 256);
+            fmpq_poly_div_series(out.value, numerator.value, denominator.value, length);
+        }
+    }
+
+    void analytic(Univariate &out, Univariate &arg, const std::string &name) const {
+        if (!series) throw CalculusStatus::unsupported;
+        const auto seed = coefficient(arg, 0);
+        if ((name == "ln" && seed <= 0) || (name == "sqrt" && seed < 0)) throw CalculusStatus::nonanalytic;
+        if (name == "sqrt" && seed == 0) {
+            if (coefficient(arg, 1) != 0) throw CalculusStatus::nonanalytic;
+            // A truncated radicand can hide the first nonzero power.
+            throw CalculusStatus::unsupported;
+        }
+        calculusSize(arg, length, 256);
+        if (name == "sqrt") {
+            const auto n = seed.get_num(), d = seed.get_den();
+            if (!mpz_perfect_square_p(n.get_mpz_t()) || !mpz_perfect_square_p(d.get_mpz_t()))
+                throw CalculusStatus::unsupported;
+            mpz_class rootN, rootD;
+            mpz_sqrt(rootN.get_mpz_t(), n.get_mpz_t());
+            mpz_sqrt(rootD.get_mpz_t(), d.get_mpz_t());
+            const Scalar unit(seed), root(mpq_class(rootN, rootD));
+            fmpq_poly_scalar_div_fmpq(arg.value, arg.value, unit.value);
+            fmpq_poly_sqrt_series(out.value, arg.value, length);
+            fmpq_poly_scalar_mul_fmpq(out.value, out.value, root.value);
+            return;
+        }
+        if (name == "ln") {
+            if (seed != 1) throw CalculusStatus::unsupported;
+            fmpq_poly_log_series(out.value, arg.value, length);
+            return;
+        }
+        if (seed != 0) throw CalculusStatus::unsupported;
+        if (name == "exp") fmpq_poly_exp_series(out.value, arg.value, length);
+        else if (name == "sin") fmpq_poly_sin_series(out.value, arg.value, length);
+        else if (name == "cos") fmpq_poly_cos_series(out.value, arg.value, length);
+        else if (name == "tan") fmpq_poly_tan_series(out.value, arg.value, length);
+        else throw CalculusStatus::unsupported;
+    }
+
+public:
+    CalculusReader(const mpq_class &center, slong length, bool series) : center(center), length(length), series(series) {}
+
+    void read(Univariate &out, const Expression &expr) const {
+        switch (expr.operation) {
+            case 'n': setCoefficient(out, 0, mpq_class(expr.atom)); break;
+            case 'v':
+                setCoefficient(out, 0, center);
+                if (length > 1) fmpq_poly_set_coeff_si(out.value, 1, 1);
+                break;
+            case 'r':
+                for (size_t i = 1; i < expr.children.size(); ++i) {
+                    Univariate guard;
+                    read(guard, expr.children[i]);
+                    if (!series && fmpq_poly_degree(guard.value) > 0) throw CalculusStatus::unsupported;
+                    if (coefficient(guard, 0) == 0) throw CalculusStatus::nonanalytic;
+                }
+                read(out, expr.children[0]);
+                break;
+            case 'f': {
+                Univariate arg;
+                read(arg, expr.children[0]);
+                analytic(out, arg, expr.atom);
+                break;
+            }
+            case '^': {
+                Univariate base;
+                read(base, expr.children[0]);
+                if (expr.children[1].operation != 'n') throw CalculusStatus::unsupported;
+                const mpq_class power(expr.children[1].atom);
+                if (power == mpq_class(1, 2)) {
+                    analytic(out, base, "sqrt");
+                    break;
+                }
+                if (power.get_den() != 1) throw CalculusStatus::unsupported;
+                if (power < -128 || power > 128) throw CalculusStatus::tooLarge;
+                const auto n = power.get_num().get_si();
+                if (n < 0) {
+                    Univariate one, reciprocal;
+                    fmpq_poly_one(one.value);
+                    divide(reciprocal, one, base);
+                    calculusSize(reciprocal, length);
+                    fmpq_poly_swap(base.value, reciprocal.value);
+                }
+                if (!n && !series && fmpq_poly_degree(base.value) > 0) throw CalculusStatus::unsupported;
+                if (!n && coefficient(base, 0) == 0) throw CalculusStatus::nonanalytic;
+                fmpq_poly_one(out.value);
+                for (auto count = std::abs(n); count > 0;) {
+                    if (count % 2) multiply(out, out, base);
+                    count /= 2;
+                    if (count) multiply(base, base, base);
+                }
+                break;
+            }
+            case '-':
+                read(out, expr.children[0]);
+                fmpq_poly_neg(out.value, out.value);
+                break;
+            case '+': case '*': case '/':
+                read(out, expr.children[0]);
+                for (size_t i = 1; i < expr.children.size(); ++i) {
+                    Univariate other;
+                    read(other, expr.children[i]);
+                    if (expr.operation == '+') fmpq_poly_add(out.value, out.value, other.value);
+                    else if (expr.operation == '*') multiply(out, out, other);
+                    else divide(out, out, other);
+                    calculusSize(out, length);
+                }
+                break;
+            default: throw CalculusStatus::unsupported;
+        }
+        calculusSize(out, length);
+    }
+};
+
+std::vector<mpq_class> calculusCoefficients(const Univariate &poly) {
+    std::vector<mpq_class> coefficients;
+    for (slong i = 0; i < fmpq_poly_length(poly.value); ++i) coefficients.push_back(coefficient(poly, i));
+    return coefficients;
+}
+}
+
+CalculusPolynomial taylor(const Expression &expression, const mpq_class &center, unsigned order) {
+    try {
+        Univariate poly;
+        CalculusReader(center, order + 1, true).read(poly, expression);
+        return {CalculusStatus::ok, calculusCoefficients(poly)};
+    } catch (CalculusStatus status) { return {status}; }
+}
+
+CalculusPolynomial closedSum(const Expression &expression, const mpz_class &lower) {
+    try {
+        Univariate body, remaining, antidifference;
+        CalculusReader(0, closedSumDegreeLimit + 1, false).read(body, expression);
+        fmpq_poly_set(remaining.value, body.value);
+
+        // In F(n) − F(n−1), n^m contributes m*n^(m−1). Eliminate
+        // one leading coefficient at a time, then set F(lower−1) = 0.
+        for (slong degree = fmpq_poly_degree(body.value); degree >= 0; --degree) {
+            const auto term = mpq_class(coefficient(remaining, degree) / (degree + 1));
+            setCoefficient(antidifference, degree + 1, term);
+            unsigned long binomial = 1;
+            for (slong j = 0; j <= degree; ++j) {
+                auto next = coefficient(remaining, j);
+                if ((degree - j) % 2) next += binomial * term;
+                else next -= binomial * term;
+                setCoefficient(remaining, j, next);
+                binomial = binomial * (degree + 1 - j) / (j + 1);
+            }
+        }
+
+        Scalar at(mpq_class(lower - 1)), offset;
+        fmpq_poly_evaluate_fmpq(offset.value, antidifference.value, at.value);
+        fmpq_neg(offset.value, offset.value);
+        fmpq_poly_set_coeff_fmpq(antidifference.value, 0, offset.value);
+        calculusSize(antidifference, closedSumDegreeLimit + 2, 512);
+
+        Univariate shifted, shift;
+        fmpq_poly_set_coeff_si(shift.value, 0, -1);
+        fmpq_poly_set_coeff_si(shift.value, 1, 1);
+        fmpq_poly_compose(shifted.value, antidifference.value, shift.value);
+        fmpq_poly_sub(shifted.value, antidifference.value, shifted.value);
+        if (!fmpq_poly_equal(shifted.value, body.value)) return {CalculusStatus::unsupported};
+
+        auto coefficients = calculusCoefficients(antidifference);
+        Expression polynomial{'+', {}, {}};
+        const Expression variable{'v', "x", {}};
+        for (size_t i = 0; i < coefficients.size(); ++i) {
+            if (coefficients[i] == 0) continue;
+            Expression number{'n', coefficients[i].get_str(), {}};
+            if (!i) polynomial.children.push_back(std::move(number));
+            else polynomial.children.push_back({'*', {}, {std::move(number),
+                {'^', {}, {variable, {'n', std::to_string(i), {}}}}}});
+        }
+        if (polynomial.children.empty()) return {CalculusStatus::ok, {}, "0"};
+        const auto factored = evaluate({polynomial}, {"x"}, Form::factored);
+        if (factored.display.empty()) return {CalculusStatus::unsupported};
+        return {CalculusStatus::ok, std::move(coefficients), factored.display};
+    } catch (CalculusStatus status) { return {status}; }
+}
+
+bool matchesClosedSum(const Expression &factored, const std::vector<mpq_class> &coefficients, const mpq_class &lower) {
+    try {
+        Univariate poly;
+        CalculusReader(0, closedSumDegreeLimit + 2, false).read(poly, factored);
+        Scalar anchor(mpq_class(lower - 1)), evaluated;
+        fmpq_poly_evaluate_fmpq(evaluated.value, poly.value, anchor.value);
+        return fmpq_is_zero(evaluated.value) && calculusCoefficients(poly) == coefficients;
+    } catch (CalculusStatus) { return false; }
+}
+
 Interpolation interpolate(const std::vector<Point> &points) {
     struct Coordinates {
         std::array<fmpq, interpolationPointLimit> x, y;
