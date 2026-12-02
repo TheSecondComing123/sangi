@@ -10,9 +10,11 @@ struct LibraryEntry: Sendable {
     let description: String
     let example: String
     let lastArgumentNote: String?
+    let optionalArgument: String?
     let previewForm: AnswerForm
 
-    init(_ signature: String, _ description: String, _ example: String, note: String? = nil, name: String? = nil,
+    init(_ signature: String, _ description: String, _ example: String, note: String? = nil, optionalArgument: String? = nil,
+         name: String? = nil,
          id: String? = nil, aliases: [String] = [], operand: Operand? = nil, shipped: Bool = true,
          previewForm: AnswerForm = .exact) {
         let parts = signature.split(separator: " ").map(String.init)
@@ -25,6 +27,7 @@ struct LibraryEntry: Sendable {
         self.description = description
         self.example = example
         lastArgumentNote = note
+        self.optionalArgument = optionalArgument
         self.previewForm = previewForm
     }
 
@@ -52,6 +55,9 @@ struct LibraryEntry: Sendable {
         .init("e", "Euler’s number", "ln(e)"),
         .init("solve equation x", "solve an equation for a variable", "solve(x^2 = 4, x)"),
         .init("diff f x order", "differentiate with respect to a variable", "diff(x^3, x, 2)"),
+        .init("limit f x a", "limit as x approaches a, optionally from the left or right",
+              "limit(sin(x)/x, x, 0)", note: "is the approach point · then optionally left or right",
+              optionalArgument: Words.limitDirections.keys.sorted().joined(separator: " or "), aliases: ["lim"]),
         .init("sum f k=a..b", "add terms over a finite range", "sum(k^2, k=1..10)"),
         .init("product f k=a..b", "multiply terms over a finite range", "product(k, k=1..5)"),
         .init("expand f", "multiply out an expression", "expand((x+1)^3)"),
@@ -148,6 +154,7 @@ struct LibraryEntry: Sendable {
         .init("idivrem a b", "truncated quotient and remainder", "idivrem(-17, 5)", previewForm: .tuple),
         .init("iroot n k", "floor of the kth root", "iroot(28, 3)", note: "is a positive whole number"),
         .init("issquare n", "test for a perfect square", "issquare(36)"),
+        .init("integrate f x", "antiderivative with respect to x", "integrate(x^2, x)"),
         .init("interpolate points x", "polynomial through points", "interpolate([0,1;1,2;2,5], x)", note: "defaults to x"),
         .init("domain f x", "real domain of a rational expression", "domain((x^2-1)/(x-1),x)", previewForm: .intervals),
         .init("condense f", "combine logs with the same valid base", "condense(ln(2)+ln(3))"),

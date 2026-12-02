@@ -759,6 +759,50 @@ public:
         if (names.empty()) names.push_back("x");
     }
 
+    Limit limit(const Expression &expression, const std::optional<mpq_class> &point, int direction) {
+        using Kind = Limit::Kind;
+        guardZeroPowers = true;
+        const auto quotient = read(expression);
+        if (zero(quotient)) return {Kind::finite};
+        Univariate numerator, denominator;
+        univariate(numerator, quotient.num());
+        univariate(denominator, quotient.den());
+        Univariate translation;
+        if (point && *point != 0) {
+            fmpq_t constant;
+            fmpq_init(constant);
+            fmpq_set_mpq(constant, point->get_mpq_t());
+            fmpq_poly_set_coeff_fmpq(translation.value, 0, constant);
+            fmpq_clear(constant);
+            fmpq_poly_set_coeff_si(translation.value, 1, 1);
+            fmpq_poly_compose(numerator.value, numerator.value, translation.value);
+            fmpq_poly_compose(denominator.value, denominator.value, translation.value);
+        }
+        auto leading = [&](const Univariate &p) {
+            slong index = fmpq_poly_degree(p.value);
+            if (point) {
+                // The polynomial is nonzero. Find the first nonzero Taylor coefficient.
+                index = 0;
+                while (fmpz_is_zero(fmpq_poly_numref(p.value) + index)) ++index;
+            }
+            fmpq_t native;
+            fmpq_init(native);
+            fmpq_poly_get_coeff_fmpq(native, p.value, index);
+            mpq_class coefficient;
+            fmpq_get_mpq(coefficient.get_mpq_t(), native);
+            fmpq_clear(native);
+            return std::pair{index, coefficient};
+        };
+        const auto [n, a] = leading(numerator);
+        const auto [d, b] = leading(denominator);
+        if (n == d) return {Kind::finite, a / b};
+        if (point ? n > d : n < d) return {Kind::finite};
+        const bool odd = (n - d) % 2 != 0;
+        if (point && direction == 0 && odd) return {Kind::differentSides};
+        const bool negative = ((a < 0) != (b < 0)) != (direction < 0 && odd);
+        return {negative ? Kind::negativeInfinity : Kind::positiveInfinity};
+    }
+
     RealSet signChart(const Expression &expression, Relation relation) {
         guardZeroPowers = true;
         const auto value = read(expression);
@@ -949,6 +993,22 @@ RealSet realSet(const Expression &expression, const std::vector<std::string> &va
     } catch (const std::runtime_error &error) {
         const std::string message(error.what());
         return {message == "Division by zero" || message == "Undefined" ? Status::nowhereDefined : Status::tooLarge};
+    }
+}
+
+Limit rationalLimit(const Expression &expression, const std::string &variable,
+                    const std::optional<mpq_class> &point, int direction) {
+    using Kind = Limit::Kind;
+    const std::vector variables{variable};
+    try {
+        // Limits only need reduced polynomials. The small degree bound also
+        // uses the guard path that avoids factoring the authored denominators.
+        return Algebra(variables, realSetDegreeLimit).limit(expression, point, direction);
+    } catch (const UnsupportedExponent &) {
+        return {Kind::tooLarge};
+    } catch (const std::runtime_error &error) {
+        const std::string_view message(error.what());
+        return {message == "Division by zero" || message == "Undefined" ? Kind::nowhereDefined : Kind::tooLarge};
     }
 }
 

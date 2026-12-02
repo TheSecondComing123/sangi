@@ -278,6 +278,9 @@ extension MathNode {
             if name == "RootOf", args.count == 2 {
                 return "real root " + args[1].spoken + " of " + args[0].spoken + ", in increasing order"
             }
+            if name == "∫", args.count == 2 {
+                return "the antiderivative of \(args[0].spoken), with respect to \(args[1].spoken)"
+            }
             if name == "∫", args.count == 4 {
                 return "the integral from \(args[0].spoken) to \(args[1].spoken) of \(args[2].spoken), with respect to \(args[3].spoken)"
             }
@@ -438,6 +441,7 @@ extension MathNode {
     }
 
     private static func texNumber(_ text: String) -> String {
+        if text.hasSuffix("∞") { return text.replacingOccurrences(of: "∞", with: #"\infty"#) }
         guard let (value, exponent) = scientificParts(text) else { return text }
         return "\(value) \\times 10^{\(exponent)}"
     }
@@ -490,6 +494,9 @@ extension MathNode {
             }
             return n
         case .variable(let v):
+            if !style.isCode, v == "C" || v.wholeMatch(of: /C_[0-9]+/) != nil {
+                return "'\(v)'"
+            }
             if angleArgument, v.wholeMatch(of: Reading.name) != nil,
                !Reading.nativeSymbols.contains(v), !Reading.constants.contains(v) {
                 return "'\(v)'"

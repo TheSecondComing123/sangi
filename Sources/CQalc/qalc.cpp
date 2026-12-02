@@ -205,6 +205,7 @@ struct QalcValue {
     bool coefficientVector = false;
     std::shared_ptr<const RealSetValue> realSet;
     std::shared_ptr<const RealSetWork> realSetWork;
+    bool antiderivative = false;
 };
 
 struct EvaluationEvidence {
@@ -229,6 +230,7 @@ struct EvaluationEvidence {
     bool roundDecimal = false;
     bool roundedToZero = false;
     bool affineSystem = false, augmentedRREF = false;
+    bool antiderivativePolynomial = false;
     bool coefficients = false;
     bool inequalityView = false;
     QalcFormID numberForm = QALC_FORM_EXACT;
@@ -539,7 +541,7 @@ static MathFunction *symbolicTrig(int id, AngleNotation angle) {
 
 // The display structure as nested JSON arrays: [tag, children…] or [tag, "text"].
 static void write(std::string &out, const MathStructure &m, const PrintOptions &po, bool complexRadians = false,
-                  bool formalSymbols = false) {
+                  bool formalSymbols = false, bool primitiveSymbols = false) {
     auto leaf = [&](const char *tag, const std::string &text) {
         out += "[\""; out += tag; out += "\","; quote(out, text); out += ']';
     };
@@ -547,16 +549,20 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         out += "[\""; out += tag; out += '"';
         if (name) { out += ','; quote(out, *name); }
         if (angle) { out += ','; quote(out, angle); }
-        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po, complexRadians, formalSymbols); }
+        for (size_t i = 0; i < m.size(); i++) { out += ','; write(out, m[i], po, complexRadians, formalSymbols, primitiveSymbols); }
         out += ']';
+    };
+    const auto formal = [&](const std::string &name) {
+        return formalSymbols || (primitiveSymbols && name != "x" && name != "y" && name != "z");
     };
     switch (m.type()) {
         case STRUCT_NUMBER: leaf(po.base == BASE_DECIMAL ? "n" : "x", m.number().print(po)); break;
-        case STRUCT_VARIABLE:
-            leaf(formalSymbols && !m.variable()->isKnown() ? "formal-variable" : "v",
-                 m.variable()->preferredDisplayName(true, true).name);
+        case STRUCT_VARIABLE: {
+            const auto &name = m.variable()->preferredDisplayName(true, true).name;
+            leaf(formal(name) && !m.variable()->isKnown() ? "formal-variable" : "v", name);
             break;
-        case STRUCT_SYMBOLIC: leaf(formalSymbols ? "formal-variable" : "v", m.symbol()); break;
+        }
+        case STRUCT_SYMBOLIC: leaf(formal(m.symbol()) ? "formal-variable" : "v", m.symbol()); break;
         case STRUCT_UNIT: {
             const auto name = m.print(po);
             leaf("u", name == "tr" ? "turn" : name);
@@ -568,7 +574,7 @@ static void write(std::string &out, const MathStructure &m, const PrintOptions &
         case STRUCT_POWER: node("^"); break;
         case STRUCT_NEGATE: node("-"); break;
         case STRUCT_VECTOR: node("["); break;
-        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po, complexRadians, formalSymbols); out += ']'; break;
+        case STRUCT_INVERSE: out += "[\"/\",[\"n\",\"1\"],"; write(out, m[0], po, complexRadians, formalSymbols, primitiveSymbols); out += ']'; break;
         case STRUCT_FUNCTION: {
             std::string name = m.function()->preferredDisplayName(true, true).name;
             const char *angle = nullptr;
@@ -1160,6 +1166,7 @@ struct RealSetWork {
 static MathStructure evaluated(const MathStructure &m, const EvaluationOptions &eo);
 static bool simpleConstant(const MathStructure &m);
 static std::string symbolName(const MathStructure &m);
+static bool containsAlgebraSymbol(const MathStructure &m, const std::string &name);
 
 static bool polynomialVariable(const std::string &name) {
     return name.size() == 1 && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'));
@@ -1168,11 +1175,12 @@ constexpr const char *inferPolynomialVariable = "SangiInferPolynomialVariable";
 
 struct PolynomialSyntax {
     Calculator *calculator;
-    const QalcRequest &request;
+    const QalcRequest *request;
     const EvaluationOptions &options;
     std::set<std::string> variables;
     unsigned nodes = 0;
     bool tooLarge = false;
+    std::string limitVariable;
 
     std::optional<Expression> constantPower(const Expression &base, const Expression &exponent) {
         if (base.operation != 'n' || exponent.operation != 'n') return {};
@@ -1235,7 +1243,11 @@ struct PolynomialSyntax {
             return Expression{'n', mpq_class(value).get_str(), {}};
         }
         if (m.isVariable() && m.variable()->isKnown()) {
-            for (const auto &[name, bound] : request.bindings) {
+            if (!request) {
+                if (!m.variable()->isBuiltin()) return read(static_cast<KnownVariable *>(m.variable())->get(), depth + 1);
+                return {};
+            }
+            for (const auto &[name, bound] : request->bindings) {
                 if (m.variable()->referenceName() != name) continue;
                 return retained(*bound, depth);
             }
@@ -1243,7 +1255,7 @@ struct PolynomialSyntax {
         }
         if (m.isVariable() || m.isSymbolic()) {
             const std::string name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
-            if (!polynomialVariable(name)) return {};
+            if (!polynomialVariable(name) && (limitVariable.empty() || name != limitVariable)) return {};
             variables.insert(name);
             if (variables.size() > 4) { tooLarge = true; return {}; }
             return Expression{'v', name, {}};
@@ -1847,6 +1859,8 @@ static MathStructure integralEndpoint(const MathStructure &, const EvaluationOpt
 static RuntimeFailure integralDomain(const MathStructure &, const MathStructure &, const MathStructure &,
                                      const MathStructure &, const EvaluationOptions &);
 static std::optional<MathStructure> inferredIntegralVariable(const MathStructure &);
+static int checkedAntiderivative(MathStructure &, const MathStructure &, const MathStructure &, const EvaluationOptions &);
+static int checkedLimit(MathStructure &, const MathStructure &, const EvaluationOptions &);
 
 static const char *admissionLimit(const MathStructure &m, const EvaluationOptions &eo, bool inputs = true) {
     if (m.isMatrix()) {
@@ -2204,11 +2218,14 @@ public:
             this->setArgumentDefinition(2, new Argument("", false, false));
             this->setArgumentDefinition(3, new Argument("", false, false));
         }
+        if constexpr (std::is_same_v<Builtin, LimitFunction>)
+            this->setArgumentDefinition(2, new Argument("", false, false));
     }
     ExpressionItem *copy() const override { return new BoundedFunction(this); }
 
     int calculate(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) override {
         if (!runtimeFailure.message.empty()) return 0;
+        if constexpr (std::is_same_v<Builtin, LimitFunction>) return checkedLimit(result, arguments, eo);
         if constexpr (std::is_same_v<Builtin, SumFunction> || std::is_same_v<Builtin, ProductFunction>) {
             constexpr bool product = std::is_same_v<Builtin, ProductFunction>;
             auto exact = eo;
@@ -2269,6 +2286,19 @@ public:
             return 1;
         }
         if constexpr (std::is_same_v<Builtin, IntegrateFunction>) {
+            if (arguments[2].isUndefined()) {
+                if (arguments[1].isSymbolic() || (arguments[1].isVariable() && !arguments[1].variable()->isKnown()))
+                    return checkedAntiderivative(result, arguments[0], arguments[1], eo);
+                if (arguments[1].isUndefined()) {
+                    const auto variable = arguments[3].isUndefined() ? inferredIntegralVariable(arguments[0])
+                                                                    : std::optional(arguments[3]);
+                    if (!variable) {
+                        runtimeFailure = {"Choose the variable of integration", QALC_STATUS_UNSUPPORTED};
+                        return 0;
+                    }
+                    return checkedAntiderivative(result, arguments[0], *variable, eo);
+                }
+            }
             if (!arguments[1].isUndefined() && !arguments[2].isUndefined()) {
                 const auto variable = arguments[3].isUndefined() ? inferredIntegralVariable(arguments[0])
                                                                 : std::optional(arguments[3]);
@@ -2546,6 +2576,7 @@ static void installBoundedFunctions(Calculator *c) {
     BoundedFunction<SumFunction>::install(c, FUNCTION_ID_SUM);
     BoundedFunction<ProductFunction>::install(c, FUNCTION_ID_PRODUCT);
     BoundedFunction<IntegrateFunction>::install(c, FUNCTION_ID_INTEGRATE);
+    BoundedFunction<LimitFunction>::install(c, FUNCTION_ID_LIMIT);
     BoundedFunction<IdentityMatrixFunction>::install(c, FUNCTION_ID_IDENTITY);
     BoundedFunction<MatrixFunction>::install(c, FUNCTION_ID_MATRIX);
     BoundedFunction<GenerateVectorFunction>::install(c, FUNCTION_ID_GENERATE_VECTOR);
@@ -5350,7 +5381,9 @@ private:
                 // Avoid argument reduction and exponent work on huge inputs.
                 if (!withinBudget(second.value)) return false;
                 if (variable && arb_contains_zero(out) && !arb_is_positive(second.value)) return false;
-                if (variable && arb_is_exact(second.value) && arf_cmp_d(arb_midref(second.value), 0.5) == 0 &&
+                if (exactInteger(m[1]) && m[1].number().isPositive() && !m[1].number().isGreaterThan(4096))
+                    arb_pow_ui(out, out, m[1].number().uintValue(), precision);
+                else if (variable && arb_is_exact(second.value) && arf_cmp_d(arb_midref(second.value), 0.5) == 0 &&
                     !arb_is_nonnegative(out) && nonnegative(m[0])) arb_sqrtpos(out, out, precision);
                 else arb_pow(out, out, second.value, precision);
             } else {
@@ -7341,6 +7374,11 @@ class ValueSnapshot {
         return !s.empty() && s.size() <= 128 && s.find_first_of(" \t\n\r") == std::string::npos;
     }
 
+    static bool integrationConstantName(const std::string &name) {
+        return name == "C" || (name.size() > 2 && name.compare(0, 2, "C_") == 0 &&
+            std::all_of(name.begin() + 2, name.end(), [](char digit) { return digit >= '0' && digit <= '9'; }));
+    }
+
     static bool integerText(const std::string &s) {
         const auto start = !s.empty() && s.front() == '-' ? 1u : 0u;
         return s.size() > start && std::all_of(s.begin() + start, s.end(), [](unsigned char c) {
@@ -7464,7 +7502,9 @@ class ValueSnapshot {
         if (m.isVariable() || m.isSymbolic()) {
             const auto &name = m.isSymbolic() ? m.symbol() : m.variable()->referenceName();
             if (!atom(name)) return false;
-            if (!m.isSymbolic() && m.variable()->isKnown()) {
+            if (m.isVariable() && !m.variable()->isKnown() && integrationConstantName(name)) {
+                out << "k " << name << ' ';
+            } else if (!m.isSymbolic() && m.variable()->isKnown()) {
                 if (!domainCanEvaluate(m)) return false;
                 out << "c " << name << ' ';
             } else out << (m.isSymbolic() ? "s " : "v ") << name << ' ';
@@ -7513,10 +7553,17 @@ class ValueSnapshot {
             m.set(number);
             return true;
         }
-        if (tag == 's' || tag == 'v' || tag == 'c' || tag == 'u' || tag == 'a') {
+        if (tag == 's' || tag == 'v' || tag == 'c' || tag == 'k' || tag == 'u' || tag == 'a') {
             std::string name;
             if (!(in >> name) || !atom(name)) return false;
             if (tag == 's') { m.set(name, false, true); return true; }
+            if (tag == 'k') {
+                if (!integrationConstantName(name)) return false;
+                auto *constant = name == "C" ? c->getVariableById(VARIABLE_ID_C) : new UnknownVariable("", name);
+                m.set(constant);
+                if (name != "C") constant->destroy();
+                return true;
+            }
             if (tag == 'v') {
                 auto *variable = c->getActiveVariable(name);
                 if (variable && !variable->isKnown()) m.set(variable);
@@ -7624,6 +7671,7 @@ public:
         else if (value.integerForm == IntegerForm::boolean) out << "integer-predicate ";
         else if (const auto *form = integerFormName(value.integerForm)) out << form << ' ';
         else if (value.coefficientVector) out << "coefficient-vector ";
+        else if (value.antiderivative) out << "antiderivative ";
         else if (!value.collectVariable.empty()) out << "algebra-collected " << value.collectVariable << ' ';
         else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
         if (!writeNode(out, value.exact, 0) || out.tellp() > maxBytes) return {};
@@ -7733,6 +7781,7 @@ public:
                 return {};
         }
         else if (kind == "coefficient-vector") value.coefficientVector = true;
+        else if (kind == "antiderivative") value.antiderivative = true;
         else if (kind == "boolean") value.boolean = true;
         else if (kind == "integer-predicate") {
             value.boolean = true;
@@ -7913,6 +7962,366 @@ static std::optional<MathStructure> inferredIntegralVariable(const MathStructure
     };
     if (!visit(visit, body)) return std::nullopt;
     return variable.value_or(MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X)));
+}
+
+// Keep the symbolic proof in the real scalar grammar. Reject unbounded
+// exponents and unknown calls before asking the calculator to transform them.
+static bool calculusTree(const MathStructure &m, const MathStructure &variable, bool smooth,
+                         bool angle = false, unsigned powerBudget = 64) {
+    auto *c = CALCULATOR;
+    if (c->aborted() || m.isApproximate()) return false;
+    if (m.equals(variable) || m.isSymbolic()) return true;
+    if (m.isNumber()) return m.number().isReal() && !m.isInfinity();
+    if (m.isVariable()) {
+        if (!m.variable()->isKnown() || m.variable()->id() == VARIABLE_ID_PI || m.variable()->id() == VARIABLE_ID_E)
+            return true;
+        if (m.variable()->isBuiltin()) return false;
+        const auto &bound = static_cast<KnownVariable *>(m.variable())->get();
+        return bound.isNumber() && !oversizedExact(bound, 4096) && calculusTree(bound, variable, smooth, angle, powerBudget);
+    }
+    if (m.isUnit()) return angle && !m.prefix() && m.unit() == c->getRadUnit();
+    if (m.isPower()) {
+        const auto &exponent = m[1];
+        const bool exponential = m[0].isVariable() && m[0].variable()->id() == VARIABLE_ID_E;
+        if (!exponential) {
+            if (!exactInteger(exponent) || exponent.number().isLessThan(-static_cast<int>(powerBudget)) ||
+                exponent.number().isGreaterThan(powerBudget)) return false;
+            const auto magnitude = std::abs(exponent.number().intValue());
+            if (magnitude > 1) powerBudget /= magnitude;
+        }
+    } else if (m.isFunction()) {
+        if (m.size() != 1) return false;
+        switch (m.function()->id()) {
+            case FUNCTION_ID_SIN: case FUNCTION_ID_COS: case FUNCTION_ID_TAN:
+                angle = true;
+                break;
+            case FUNCTION_ID_EXP: case FUNCTION_ID_LOG: case FUNCTION_ID_ATAN:
+            case FUNCTION_ID_SINH: case FUNCTION_ID_COSH: case FUNCTION_ID_TANH:
+                break;
+            case FUNCTION_ID_ABS:
+                if (smooth) return false;
+                break;
+            default: return false;
+        }
+    } else if (!guarded_rewrite::arithmetic(m)) return false;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (!calculusTree(m[i], variable, smooth, angle, powerBudget)) return false;
+    return true;
+}
+
+static EvaluationOptions exactCalculus(EvaluationOptions options) {
+    options.approximation = APPROXIMATION_EXACT;
+    options.auto_post_conversion = POST_CONVERSION_NONE;
+    options.assume_denominators_nonzero = false;
+    return options;
+}
+
+static void retainCalculusRadians(Calculator *c, MathStructure &m) {
+    for (size_t i = 0; i < m.size(); ++i) {
+        retainCalculusRadians(c, m[i]);
+        m.childUpdated(i + 1);
+    }
+    if (!m.isFunction() || m.size() != 1 || !isForwardTrig(m.function()->id())) return;
+    auto argument = m[0];
+    if (takeAngle(c, argument, false) == AngleNotation::radians)
+        m.set(symbolicTrig(m.function()->id(), AngleNotation::radians), &argument, nullptr);
+}
+
+static bool antiderivativeCall(const MathStructure &m) {
+    if (!isCall(m, FUNCTION_ID_INTEGRATE) || !m.size() || (m.size() > 2 && !m[2].isUndefined())) return false;
+    return m.size() == 1 || m[1].isUndefined() || m[1].isSymbolic() ||
+        (m[1].isVariable() && !m[1].variable()->isKnown());
+}
+
+static bool containsAntiderivative(const MathStructure &m) {
+    if (antiderivativeCall(m)) return true;
+    for (size_t i = 0; i < m.size(); ++i)
+        if (containsAntiderivative(m[i])) return true;
+    return false;
+}
+
+static int checkedAntiderivative(MathStructure &result, const MathStructure &body, const MathStructure &variable,
+                                 const EvaluationOptions &eo) {
+    auto *c = CALCULATOR;
+    auto unsupported = [] {
+        runtimeFailure = {"Couldn't verify this antiderivative", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    };
+    if (!guarded_rewrite::fits(c, body)) {
+        runtimeFailure = {"Antiderivative exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    if (!calculusTree(body, variable, false)) return unsupported();
+
+    auto options = exactCalculus(eo);
+    auto *unknown = new UnknownVariable("", symbolName(variable));
+    auto *assumptions = new Assumptions;
+    assumptions->setType(ASSUMPTION_TYPE_REAL);
+    unknown->setAssumptions(assumptions);
+    const MathStructure real(unknown);
+    unknown->destroy();
+    auto source = body;
+    source.replace(variable, real);
+    applyAngleDefaults(c, source, false);
+    auto algebra = options;
+    algebra.calculate_functions = false;
+
+    std::vector<MathStructure> guards;
+    auto rememberPoles = [&](auto &&visit, const MathStructure &m) -> bool {
+        if (c->aborted()) return false;
+        if (const auto *denominator = divisor(m)) {
+            auto guard = evaluated(*denominator, algebra);
+            if (guard.isZero() || guard.isUndefined() || guards.size() == 32) return false;
+            guards.push_back(std::move(guard));
+        }
+        for (size_t i = 0; i < m.size(); ++i)
+            if (!visit(visit, m[i])) return false;
+        return true;
+    };
+    if (!rememberPoles(rememberPoles, source)) return unsupported();
+    auto nonzero = [&](auto &&prove, const MathStructure &m) -> bool {
+        const auto normalized = evaluated(m, algebra);
+        if (normalized.representsNonZero()) return true;
+        if (normalized.isPower() && exactInteger(normalized[1])) return prove(prove, normalized[0]);
+        if (normalized.isMultiplication()) {
+            for (size_t i = 0; i < normalized.size(); ++i)
+                if (!prove(prove, normalized[i])) return false;
+            return true;
+        }
+        return std::any_of(guards.begin(), guards.end(), [&](const auto &guard) {
+            if (normalized.equals(guard)) return true;
+            MathStructure quotient;
+            if (!normalized.isRationalPolynomial() || !guard.isRationalPolynomial() ||
+                !MathStructure::polynomialQuotient(guard, normalized, real, quotient, algebra)) return false;
+            // libqalculate can return a quotient even with a nonzero remainder.
+            quotient.multiply(normalized);
+            quotient.subtract(guard);
+            const auto remainder = evaluated(quotient, algebra);
+            return remainder.isZero() && !remainder.isApproximate();
+        });
+    };
+    // Certify where the original and the candidate are real and smooth.
+    // For ln|u|, a nonzero u also proves (ln|u|)' = u'/u.
+    auto onDomain = [&](auto &&visit, MathStructure &m, bool derivative) -> bool {
+        if (c->aborted()) return false;
+        if (const auto *denominator = divisor(m); denominator && !nonzero(nonzero, *denominator)) return false;
+        if (m.isPower() && m[1].isZero() && !nonzero(nonzero, m[0])) return false;
+        if (isCall(m, FUNCTION_ID_TAN)) return false;
+        if (isCall(m, FUNCTION_ID_LOG)) {
+            if (isCall(m[0], FUNCTION_ID_ABS)) {
+                if (!nonzero(nonzero, m[0][0]) || !visit(visit, m[0][0], derivative)) return false;
+                if (derivative) {
+                    auto magnitude = m[0][0];
+                    m.setChild(magnitude, 1);
+                }
+                return true;
+            }
+            if (!evaluated(m[0], algebra).representsPositive()) return false;
+        }
+        if (derivative && isCall(m, FUNCTION_ID_ABS) && !nonzero(nonzero, m[0])) return false;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (!visit(visit, m[i], derivative)) return false;
+            m.childUpdated(i + 1);
+        }
+        return true;
+    };
+    if (!onDomain(onDomain, source, false)) return unsupported();
+
+    c->beginTemporaryStopMessages();
+    result = source;
+    result.eval(options);
+    const bool integrated = !result.isUndefined() && !result.isInfinity() &&
+        result.integrate(real, options, true, 1, false, true, 3) > 0 &&
+        guarded_rewrite::fits(c, result) && result.containsFunctionId(FUNCTION_ID_INTEGRATE, true) == 0;
+    if (integrated) result.eval(options);
+    auto derivative = result;
+    bool verified = integrated && guarded_rewrite::fits(c, result) && calculusTree(result, real, false) &&
+        onDomain(onDomain, derivative, true);
+    if (verified) {
+        applyAngleDefaults(c, derivative, false);
+        verified = derivative.differentiate(real, options);
+        if (verified) {
+            derivative.replace(MathStructure(c->getRadUnit()), MathStructure(1));
+            auto integrand = source;
+            integrand.replace(MathStructure(c->getRadUnit()), MathStructure(1));
+            derivative.subtract(integrand);
+            // All divisors in the proof are valid on the authored components.
+            options.assume_denominators_nonzero = true;
+            options.warn_about_denominators_assumed_nonzero = false;
+            derivative.eval(options);
+            verified = derivative.isZero() && !derivative.isApproximate();
+        }
+    }
+    c->endTemporaryStopMessages(false);
+    if (c->aborted()) return 0;
+    if (!verified) return unsupported();
+    result.replace(real, variable);
+    // The symbol denotes an arbitrary constant independently on each
+    // connected component. Keep it distinct from every authored parameter.
+    std::string name = "C";
+    for (unsigned suffix = 1; symbolName(variable) == name || containsAlgebraSymbol(body, name) ||
+         (c->getActiveVariable(name) && c->getActiveVariable(name)->isKnown()); ++suffix)
+        name = "C_" + std::to_string(suffix);
+    auto *fresh = name == "C" ? c->getVariableById(VARIABLE_ID_C) : new UnknownVariable("", name);
+    const MathStructure constant(fresh);
+    if (name != "C") fresh->destroy();
+    if (result.isZero()) result = constant;
+    else result.add(constant);
+    retainCalculusRadians(c, result);
+    return 1;
+}
+
+static int checkedLimit(MathStructure &result, const MathStructure &arguments, const EvaluationOptions &eo) {
+    auto *c = CALCULATOR;
+    const auto unsupported = [] {
+        runtimeFailure = {"Couldn't find this limit", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    };
+    const auto &body = arguments[0], &variable = arguments[2];
+    const auto name = symbolName(variable);
+    const auto options = exactCalculus(eo);
+    if (name.empty()) {
+        runtimeFailure = {"Choose the variable for this limit"};
+        return 0;
+    }
+    if (!guarded_rewrite::fits(c, body) || !guarded_rewrite::fits(c, arguments[1])) {
+        runtimeFailure = {"Limit exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    const auto &side = arguments[3];
+    if (!exactInteger(side) || side.number().isLessThan(-1) || side.number().isGreaterThan(1)) {
+        runtimeFailure = {"Use left or right for the limit direction"};
+        return 0;
+    }
+    auto point = arguments[1];
+    const auto infinitySyntax = [](const MathStructure &m) {
+        if (m.isInfinity()) return true;
+        if (!m.isVariable() || !m.variable()->isKnown()) return false;
+        const auto &name = m.variable()->referenceName();
+        return m.variable()->id() == VARIABLE_ID_PLUS_INFINITY || m.variable()->id() == VARIABLE_ID_MINUS_INFINITY ||
+            name == "∞" || name == "infinity" || name == "inf" || name == "plus_infinity" || name == "minus_infinity";
+    };
+    const bool negatedInfinity = (point.isNegate() && infinitySyntax(point[0])) ||
+        point.isMultiplication() && point.size() == 2 &&
+        ((point[0].isMinusOne() && infinitySyntax(point[1])) || (infinitySyntax(point[0]) && point[1].isMinusOne()));
+    if (!infinitySyntax(point) && !negatedInfinity && !calculusTree(point, variable, false)) return unsupported();
+    point = evaluated(point, options);
+    const bool infinite = point.isInfinity();
+    if (point.containsUnknowns() || point.isApproximate() || (!infinite && !point.representsReal()) ||
+        point.contains(variable) || hasUnit(point)) return unsupported();
+    int direction = side.number().intValue();
+    if (infinite) {
+        if (direction != 0) {
+            runtimeFailure = {"Left and right need a finite limit point"};
+            return 0;
+        }
+        direction = point.number().isMinusInfinity() ? -1 : 1;
+    }
+    if (infinite || (point.isNumber() && point.number().isRational())) {
+        PolynomialSyntax syntax{c, nullptr, options};
+        syntax.limitVariable = name;
+        const auto expression = syntax.read(body);
+        if (expression && hasIntegerPowers(*expression) &&
+            (syntax.variables.empty() || syntax.variables == std::set<std::string>{name})) {
+            constexpr auto degree = polynomial::realSetDegreeLimit;
+            if (oversizedExact(point, 256) || !PolynomialAdmission({name}, 2 * degree, degree).accepts(*expression)) {
+                runtimeFailure = {"Limit exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
+                return 0;
+            }
+            const auto at = infinite ? std::nullopt : std::optional(mpq_class(point.number().internalRational()));
+            const auto limit = polynomial::rationalLimit(*expression, name, at, direction);
+            using Kind = polynomial::Limit::Kind;
+            switch (limit.kind) {
+                case Kind::finite: result.set(rationalNumber(limit.value)); return 1;
+                case Kind::positiveInfinity: case Kind::negativeInfinity: {
+                    Number infinity;
+                    if (limit.kind == Kind::negativeInfinity) infinity.setMinusInfinity();
+                    else infinity.setPlusInfinity();
+                    result.set(infinity);
+                    return 1;
+                }
+                case Kind::differentSides:
+                    runtimeFailure = {"Limit does not exist", QALC_STATUS_LIMIT_DNE, "complete"};
+                    return 0;
+                case Kind::nowhereDefined: return unsupported();
+                case Kind::tooLarge:
+                    runtimeFailure = {"Limit exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
+                    return 0;
+            }
+        }
+    }
+    if (infinite || direction != 0) return unsupported();
+
+    // libqalculate describes its general limit routine as unreliable. Use
+    // its exact point values only after enclosing a real open neighborhood.
+    const bool degrees = eo.parse_options.angle_unit == ANGLE_UNIT_DEGREES;
+    ComparisonEnclosure::Ball center;
+    if (!ComparisonEnclosure(c).bound(point, center.value)) return unsupported();
+    auto continuous = [&](const MathStructure &m) {
+        for (int radius : {-4, -12, -24, -48}) {
+            ComparisonEnclosure::Ball neighborhood;
+            arb_set(neighborhood.value, center.value);
+            arb_add_error_2exp_si(neighborhood.value, radius);
+            if (ComparisonEnclosure(c, variable, degrees, neighborhood.value).encloses(m)) return true;
+        }
+        return false;
+    };
+    auto atPoint = [&](MathStructure m) {
+        m.replace(variable, point);
+        m.eval(options);
+        return m;
+    };
+    auto accept = [&](const MathStructure &m) {
+        if (m.isUndefined() || m.isApproximate() || m.isInfinity() || m.containsUnknowns() ||
+            !ComparisonEnclosure(c, variable, degrees).encloses(m)) return false;
+        result = m;
+        retainCalculusRadians(c, result);
+        return true;
+    };
+    if (continuous(body) && accept(atPoint(body))) return 1;
+
+    // Taylor's theorem on two smooth terms proves a quotient limit from the
+    // first nonzero denominator derivative. Accept only a bounded order.
+    MathStructure numerator(1), denominator(1);
+    auto splitQuotient = [&](auto &&split, const MathStructure &m) -> void {
+        if (m.isDivision()) {
+            numerator.multiply(m[0]);
+            denominator.multiply(m[1]);
+        } else if (m.isInverse()) denominator.multiply(m[0]);
+        else if (m.isPower() && exactInteger(m[1]) && m[1].number().isNegative() && !m[1].number().isLessThan(-16)) {
+            auto factor = m[0];
+            if (!m[1].isMinusOne()) factor.raise(MathStructure(-m[1].number().intValue()));
+            denominator.multiply(factor);
+        }
+        else if (m.isMultiplication())
+            for (size_t i = 0; i < m.size(); ++i) split(split, m[i]);
+        else numerator.multiply(m);
+    };
+    splitQuotient(splitQuotient, body);
+    // Exact radian differentiation includes its chain factor. Other angles
+    // keep their existing explicit unsupported path for this proof.
+    if (denominator.isOne() || (degrees && containsForwardTrig(body)) ||
+        !calculusTree(numerator, variable, true) || !calculusTree(denominator, variable, true) ||
+        !continuous(numerator) || !continuous(denominator) ||
+        !atPoint(numerator).isZero() || !atPoint(denominator).isZero()) return unsupported();
+    auto differentiate = [&](MathStructure &m) {
+        applyAngleDefaults(c, m, false);
+        if (!m.differentiate(variable, options) || !guarded_rewrite::fits(c, m)) return false;
+        m.replace(MathStructure(c->getRadUnit()), MathStructure(1));
+        m.eval(options);
+        return guarded_rewrite::fits(c, m);
+    };
+    for (unsigned order = 1; order <= 4; ++order) {
+        if (!differentiate(numerator) || !differentiate(denominator)) return unsupported();
+        const auto slope = atPoint(denominator);
+        auto ratio = atPoint(numerator);
+        if (slope.representsNonZero()) {
+            ratio.divide(slope);
+            return accept(evaluated(ratio, options)) ? 1 : unsupported();
+        }
+        if (!slope.isZero() || !ratio.isZero()) break;
+    }
+    return unsupported();
 }
 
 // Use an exact local model for proved improper power integrals. Interval
@@ -9648,6 +10057,16 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         syntax.preserve_format = from.rfind("sangiAffine(", 0) == 0 || from.rfind("nsolve(", 0) == 0;
         c->parse(&parsed, from, syntax);
     }
+    bool antiderivative = formatOnly ? request.formatted->antiderivative : antiderivativeCall(parsed);
+    if (!formatOnly && parsed.isVariable() && parsed.variable()->isKnown()) {
+        for (const auto &[name, binding] : request.bindings)
+            if (parsed.variable()->referenceName() == name) antiderivative = binding->antiderivative;
+    }
+    const bool limitCall = !formatOnly && isCall(parsed, FUNCTION_ID_LIMIT);
+    if (antiderivative && formatOnly && evidence->rewriteView == QALC_FORM_EXPANDED) {
+        evidence->rewriteView = QALC_FORM_EXACT;
+        expand = true;
+    }
     if (expand && evidence && units.empty() &&
         (guarded_rewrite::readLog(parsed) || guarded_rewrite::functionID(parsed) == FUNCTION_ID_SIN ||
          guarded_rewrite::functionID(parsed) == FUNCTION_ID_COS)) expand = false;
@@ -9791,7 +10210,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 c->endTemporaryStopMessages(false);
                 return fail(unsupported, QALC_STATUS_UNSUPPORTED);
             }
-            PolynomialSyntax syntax{c, request, eo};
+            PolynomialSyntax syntax{c, &request, eo};
             auto lhs = syntax.read(domainCall ? authored[0] : authored[0][0]);
             auto rhs = inequalityCall ? syntax.read(authored[0][1]) : std::nullopt;
             if (lhs && rhs) *lhs = {'+', {}, {std::move(*lhs), {'-', {}, {std::move(*rhs)}}}};
@@ -10040,7 +10459,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool solveEquality = isCall(parsed, FUNCTION_ID_SOLVE) && parsed.size() >= 2 &&
         parsed[0].isComparison() && parsed[0].comparisonType() == COMPARISON_EQUALS;
     const bool retainedAlgebra = request.formatted && request.formatted->algebra;
-    if ((!request.formatted || retainedAlgebra) && to.empty() && (!factor_field || solveEquality || polynomialCommand(parsed) == PolynomialForm::zeros) &&
+    if (!antiderivative && (!request.formatted || retainedAlgebra) && to.empty() && (!factor_field || solveEquality || polynomialCommand(parsed) == PolynomialForm::zeros) &&
         (form == 0 || (form >= int(PolynomialForm::combined) && form <= int(PolynomialForm::division)))) {
         const auto command = polynomialCommand(parsed);
         const bool zerosCommand = command == PolynomialForm::zeros;
@@ -10071,7 +10490,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 parsed = c->parse(from, symbols);
                 reuseInterpolation(parsed);
             }
-            PolynomialSyntax syntax{c, request, eo};
+            PolynomialSyntax syntax{c, &request, eo};
             std::vector<Expression> arguments;
             std::string collectVariable = evidence ? evidence->collectVariable : std::string();
             if (!retainedAlgebra && collectVariable.empty() && parsed.isVariable() && parsed.variable()->isKnown()) {
@@ -10331,6 +10750,34 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 }
             }
             if (trySymbolForm) parsed = original;
+        }
+    }
+    if (!formatOnly && !antiderivative && parsed.containsFunctionId(FUNCTION_ID_INTEGRATE, true) > 0 &&
+        containsAntiderivative(parsed)) {
+        c->endTemporaryStopMessages(false);
+        return fail("Use an antiderivative as a whole-line command", QALC_STATUS_UNSUPPORTED);
+    }
+    const QalcValue *boundPrimitive = nullptr;
+    if (!formatOnly) {
+        const bool substitutes = parsed.containsFunctionId(FUNCTION_ID_REPLACE, true) > 0;
+        for (const auto &[name, binding] : request.bindings) {
+            if (!binding->antiderivative) continue;
+            auto *variable = c->getActiveVariable(name);
+            if (!variable || !parsed.contains(MathStructure(variable))) continue;
+            // Distinct families and separate points can use independent
+            // constants. The displayed C cannot prove a cancellation.
+            auto hasRepeatedUse = [&](auto &&visit, const MathStructure &m, unsigned &uses) -> bool {
+                if (m.isVariable() && m.variable() == variable && ++uses > 1) return true;
+                for (size_t i = 0; i < m.size(); ++i)
+                    if (visit(visit, m[i], uses)) return true;
+                return false;
+            };
+            unsigned uses = 0;
+            if ((boundPrimitive && boundPrimitive != binding) || (substitutes && hasRepeatedUse(hasRepeatedUse, parsed, uses))) {
+                c->endTemporaryStopMessages(false);
+                return fail("Use one antiderivative value at a time", QALC_STATUS_UNSUPPORTED);
+            }
+            boundPrimitive = binding;
         }
     }
     RetainedDomain domain(c, request, eo, simplify, solveEquality);
@@ -10793,7 +11240,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (!runtimeFailure.message.empty()) {
             if (name == "crt" && runtimeFailure.coverage && units.empty())
                 runtimeFailure.status = QALC_STATUS_OK;
-            else runtimeFailure.coverage = nullptr;
+            else if (runtimeFailure.status != QALC_STATUS_LIMIT_DNE) runtimeFailure.coverage = nullptr;
             return nullptr;
         }
         if (units.empty() && result.isVector()) {
@@ -10825,7 +11272,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         restoreDerivativeAngles(c, result, exactAngles, derivativeAngles);
     }
     const bool exactSymbolic = result.containsUnknowns() && containsPreservedCall(result);
-    if (!preserveSymbolic && !exactSymbolic && (!angleDerivative || !result.containsUnknowns()) &&
+    if (!preserveSymbolic && !exactSymbolic && !limitCall && !antiderivative && (!angleDerivative || !result.containsUnknowns()) &&
         !integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         if (evidence) beforeApproximation = result;
         c->clearMessages();
@@ -11246,7 +11693,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
     const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
-    bool real = !boolean && result.representsReal() && !result.containsUnknowns();
+    bool real = !boolean && !result.containsUnknowns() && (result.representsReal() || (limitCall && !result.isInfinity()));
     if (!formatOnly && !boolean && !real && !result.isVector() && !result.containsUnknowns()) {
         MathStructure normalized;
         // A nonzero quadratic norm proves the reciprocal is real even when
@@ -11260,6 +11707,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     }
     std::string sanity_warning;
+    if (boundPrimitive && result.containsUnknowns() && !isCall(parsed, FUNCTION_ID_DIFFERENTIATE))
+        antiderivative = true;
     if (request.approximateInput) result.setApproximate(true, true);
     const MathStructure exact = result;
     if (evidence && !preview && units.empty() && !boolean && !compare && solve_variable.empty()) {
@@ -11720,7 +12169,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     const bool precise_display = result.isApproximate() && (integral_error >= 0 || searched);
     if (precise_display) c->setPrecision(integral_error >= 0 ? 12 : 10);
     MathStructure display(result);
-    if (exactSymbolicCalls) displayAngles(c, display);
+    if (exactSymbolicCalls && !antiderivative && !limitCall) displayAngles(c, display);
     std::string exactAngle;
     const bool normalizedRadical = form == 0 && po.base == BASE_DECIMAL && solve_variable.empty() &&
         radicalDisplay(result, display, po, canonical || rationalize);
@@ -11740,7 +12189,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         display[0].format(po);
         display.childUpdated(1);
     }
-    if (exactSymbolicCalls) groupAngleScale(c, display);
+    if (exactSymbolicCalls && !antiderivative && !limitCall) groupAngleScale(c, display);
     PrintOptions text_options = po;
     if (nestedCharacteristic || resolvedInterpolation) text_options.allow_non_usable = true;
     if (form == 0 && po.base == BASE_DECIMAL && !result.isApproximate() && !hasUnit(result))
@@ -11807,7 +12256,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             result_note = "Ambient dimension " + std::to_string(basisDimension);
         }
     }
-    if (result.isMatrix() && answer.size() > scalarDisplayLimit)
+    if ((result.isMatrix() || antiderivative) && answer.size() > scalarDisplayLimit)
         return fail("Answer is too large to display", QALC_STATUS_SIZE_LIMIT);
     if (integral_error >= 0 && (form == 0 || form == 1)) result_note = integrationError(integral_error, answer);
     if (form == 5 && result.isNumber() && result.number().isReal() && !result.number().isInfinite()) {
@@ -11832,6 +12281,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         answer.replace(answer.size() - 2, 2, "turn");
     const bool base_mark = po.base != BASE_DECIMAL && (form == 0 || form == 8) && original_integer && !answer.empty();
     if (base_mark) answer = markedBase(answer, po.base);
+    if (limitCall && exactSymbolicCalls && real && !result.isNumber()) result_flags |= 128;
     if (canonical && !retainRewriteSource && !exactSymbolicCalls && !(result_flags & 2) && form == 0 && !result.isApproximate() && !approx) {
         c->beginTemporaryStopMessages();
         PrintOptions decimal = po;
@@ -11941,7 +12391,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             json = boolean || base_mark ? "[\"x\"," : "[\"n\",";
             quote(json, answer);
             json += ']';
-        } else write(json, display, po, false, nestedCharacteristic || resolvedInterpolation);
+        } else write(json, display, po, antiderivative || limitCall, nestedCharacteristic || resolvedInterpolation, antiderivative);
     }
     if (!json.empty() && matrixForm == MatrixForm::rref) json = "[\"rref\"," + json + ']';
     if (!json.empty() && matrixForm == MatrixForm::basis)
@@ -11984,9 +12434,14 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->matrixForm = matrixForm;
         retained->basisDimension = basisDimension;
         retained->spectrumEstimate = spectrumEstimate;
+        retained->antiderivative = antiderivative;
         *value = retained;
     }
     if (evidence) {
+        if (antiderivative) {
+            evidence->kind = "antiderivative";
+            evidence->antiderivativePolynomial = !exact.containsType(STRUCT_FUNCTION) && exact.isRationalPolynomial();
+        }
         evidence->solveAlternatives = solveAlternatives;
         evidence->periodParameter = periodParameter;
         if (normalTail) evidence->normalTail = normalTailText(c, *normalTail, po);
@@ -12039,7 +12494,7 @@ static char *runEvaluation(QalcRequest *request, const char *expression, int for
                 *evidence = {};
                 evidence->status = request->status;
                 evidence->coverage = runtimeFailure.coverage;
-                if (runtimeFailure.coverage) evidence->kind = "congruence";
+                if (runtimeFailure.coverage && runtimeFailure.status == QALC_STATUS_OK) evidence->kind = "congruence";
             }
             if (message) *message = strdup(runtimeFailure.message.c_str());
         }
@@ -12258,6 +12713,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     std::string json = "{\"kind\":";
     quote(json, kind);
     if (evidence.affineSystem) json += ",\"affineSystem\":true";
+    if (evidence.antiderivativePolynomial) json += ",\"antiderivativePolynomial\":true";
     if (characteristic) json += ",\"characteristicPolynomial\":true";
     if (!evidence.collectVariable.empty()) {
         json += ",\"collectVariable\":";

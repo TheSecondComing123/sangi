@@ -52,7 +52,7 @@ struct MathTests {
         ("factorial(-1)", "Factorial is undefined here"), ("gamma(0)", "Gamma is undefined here"),
         ("7 mod 0", "Can't take mod 0"), ("7 % 0", "Can't take mod 0"),
         ("tan 90°", "tan is undefined at this angle"), ("zeta(1)", "zeta is undefined at 1"),
-        ("limit(1/x,x,0)", "Couldn't find this limit"), ("solve x=x+1", "No real solutions"),
+        ("limit(1/x,x,0)", "Limit does not exist"), ("solve x=x+1", "No real solutions"),
         ("solve x=x", "x ∈ ℝ"), ("f(x)=x^2", "Can't define functions yet"),
         ("20 °C + 10 °F", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),
         ("20 °C + 10 K", "Can’t add absolute temperatures. Subtract them, or add a temperature difference"),

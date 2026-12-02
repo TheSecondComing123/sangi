@@ -81,11 +81,11 @@ struct Reading: Equatable {
     var infoNote: String?
     var draftTarget = false
     var isDefiniteCalculus: Bool {
-        guard let call = expression.prefixMatch(of: /(?:sum|product|integral|integrate)\s*\(/.ignoresCase()),
+        guard let call = expression.prefixMatch(of: /(?:sum|product|integral|integrate|limit|lim)\s*\(/.ignoresCase()),
               let close = Self.closing(expression[expression.index(before: call.range.upperBound)...]),
               Self.trimmed(expression[expression.index(after: close)...]).isEmpty
         else { return false }
-        return Self.split(expression[call.range.upperBound..<close], on: ",").count >= 3
+        return call.0.lowercased().hasPrefix("lim") || Self.split(expression[call.range.upperBound..<close], on: ",").count >= 3
     }
     enum ScalarNotation: Equatable, Sendable {
         case none, exact, scientific, decimal
@@ -171,6 +171,10 @@ struct Reading: Equatable {
 
     static var integralBounds: Regex<(Substring, Substring, Substring, Substring)> {
         /^(?:∫\s*|(?:int|integral|integrate)\s+)(\S+?)\s*\.\.\s*(\S+)\s+(.+)/.ignoresCase()
+    }
+
+    static var antiderivative: Regex<(Substring, Substring, Substring)> {
+        /(?:∫\s*|(?:integrate|integral|int)\s+)(.+?)\s+d(\p{L})/.ignoresCase()
     }
 
     static func differential(_ source: Substring) -> (integrand: Substring, variable: Substring) {
@@ -882,7 +886,7 @@ struct Reading: Equatable {
                 .offset(by: body.startIndex.utf16Offset(in: typed))
             return
         }
-        if s.prefixMatch(of: /lim(?:it)?\b/.ignoresCase()) != nil,
+        if s.prefixMatch(of: /lim(?:it)?\b(?!\s*\()/.ignoresCase()) != nil,
            s.firstMatch(of: /->|→|\bas\b/) != nil {
             diagnostic = .issue("Write limit(f, x, a)", in: typed)
             return
@@ -1256,6 +1260,8 @@ struct Reading: Equatable {
             let declared = variable.isEmpty ? "" : ", " + variable
             s = "integrate(\(integrand), \(bounds.1), \(bounds.2)\(declared))"
             s = Self.calculusSyntax(s[...], in: s, variables: variables, isFunction: isFunction, valueKind: valueKind).source
+        } else if let integral = s.wholeMatch(of: Self.antiderivative) {
+            s = "integrate(\(integral.1), \(integral.2))"
         } else if let rest = s.hasPrefix("∫") ? s.dropFirst().trimmingCharacters(in: .whitespaces)
             : Self.verb(/integrate|integral/, in: s) ?? Self.verb(/int/, in: s, parens: false) {
             if s.prefixMatch(of: /int\s/.ignoresCase()) != nil,
@@ -1477,9 +1483,6 @@ struct Reading: Equatable {
             usesCommonLog = true
             return "log10"
         }
-        if let m = expression.wholeMatch(of: /lim(?:it)?\s*\((.+),\s*(\p{L})\s*,\s*([^,]+)\)/.ignoresCase()) {
-            expression = "limit(\(m.1), \(m.3), \(m.2))"
-        }
         if usesCommonLog { logReading = "log₁₀" }
         if !math.implicitMultiplication,
            let issue = InputDiagnostic.implicitMultiplication(in: expression, typed: typed, variables: variables,
@@ -1689,7 +1692,7 @@ struct Reading: Equatable {
         -> (source: String, clauses: [Range<String.Index>], issue: InputDiagnostic?, draft: Bool) {
         let phrase = source.prefixMatch(of: /[ΣΠ]\s*/)
             ?? source.prefixMatch(of: /(?:sum|product)\s+of\s+/.ignoresCase())
-        guard phrase != nil || source.firstMatch(of: /\b(?:sum|product|integral|integrate)\s*\(/.ignoresCase()) != nil
+        guard phrase != nil || source.firstMatch(of: /\b(?:sum|product|integral|integrate|limit|lim)\s*\(/.ignoresCase()) != nil
         else { return (String(source), [], nil, false) }
 
         struct Frame {
@@ -1712,7 +1715,7 @@ struct Reading: Equatable {
             let call = phrase.0.first == "Π" || phrase.0.lowercased().hasPrefix("product") ? "product" : "sum"
             stack.append(Frame(call: call, start: source.startIndex, argument: phrase.range.upperBound))
         }
-        let names = ["sum", "product", "integral", "integrate"]
+        let names = ["sum", "product", "integral", "integrate", "limit", "lim"]
 
         func render(_ part: Substring, with edits: ArraySlice<Edit>) -> String {
             var text = ""
@@ -1734,7 +1737,8 @@ struct Reading: Equatable {
             func normalized(_ part: Substring) -> String { render(part, with: edits[firstChild...]) }
             func append(_ arguments: [String]) {
                 edits.removeSubrange(firstChild...)
-                edits.append(Edit(range: frame.start..<limit, text: "\(frame.call)(\(arguments.joined(separator: ", ")))"))
+                let name = frame.call == "lim" ? "limit" : frame.call
+                edits.append(Edit(range: frame.start..<limit, text: "\(name)(\(arguments.joined(separator: ", ")))"))
             }
             func symbols(candidates: Set<String> = []) -> Set<String> {
                 freeCalculusSymbols(in: normalized(args[0]), candidates: candidates, variables: variables,
@@ -1747,7 +1751,28 @@ struct Reading: Equatable {
                 return name
             }
             let finiteRange = frame.call == "sum" || frame.call == "product"
-            if finiteRange, args.count == 2 {
+            if frame.call == "limit" || frame.call == "lim" {
+                guard args.allSatisfy({ !$0.isEmpty }) else { return }
+                if args.count == 2 { append(args.map(normalized)); return }
+                guard (3...4).contains(args.count) else { return }
+                var ordered = args.map(normalized)
+                // Keep the native point-first spelling when only the last operand can bind.
+                if binder(args[1]) != nil { ordered.swapAt(1, 2) }
+                if args.count == 4 {
+                    let side = args[3].lowercased()
+                    if let direction = Words.limitDirections[side] {
+                        ordered[3] = direction
+                    } else if !["-1", "−1", "0", "1", "+1"].contains(side) {
+                        if open, Words.limitDirections.keys.contains(where: { $0.hasPrefix(side) }) {
+                            draft = true
+                            return
+                        }
+                        issue = .issue("Use left or right for the limit direction", in: input, on: args[3].indicesRange)
+                        return
+                    }
+                }
+                append(ordered)
+            } else if finiteRange, args.count == 2 {
                 let clause = split(args[1], on: "=")
                 if clause.count == 2, let bounds = rangeBounds(clause[1]),
                    binder(clause[0]) != nil, !args[0].isEmpty {
@@ -1990,7 +2015,9 @@ struct Reading: Equatable {
             guard let signature = calls[frame.call] else { return }
             frame.addArgument(ending: end, in: source)
             let operand = frame.arguments[0]
-            let declaration = frame.arguments.indices.contains(signature.index) ? frame.arguments[signature.index] : nil
+            let binderIndex = ["integrate", "integral"].contains(frame.call) && frame.arguments.count == 2
+                ? 1 : signature.index
+            let declaration = frame.arguments.indices.contains(binderIndex) ? frame.arguments[binderIndex] : nil
             if frame.call == "sangiaffine", let declaration {
                 scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter))
                 for token in source[declaration].matches(of: Self.token) {

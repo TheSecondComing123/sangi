@@ -208,6 +208,7 @@ final class FlintHold: @unchecked Sendable {
 }
 
 struct NativeResultMetadata: Decodable, Sendable {
+    var antiderivativePolynomial: Bool?
     struct RewriteOffers: OptionSet, Decodable, Sendable {
         let rawValue: Int
         static let trig = Self(rawValue: 1)

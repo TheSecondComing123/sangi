@@ -33,7 +33,10 @@ struct ArgumentHint: Equatable {
     let index: Int
     var showOverloads = false
 
-    var argument: String { entry.arguments[min(index, entry.arguments.count - 1)] }
+    var argument: String {
+        if index == entry.arguments.count, let optional = entry.optionalArgument { return optional }
+        return entry.arguments[min(index, entry.arguments.count - 1)]
+    }
     var note: String? { index == entry.arguments.count - 1 ? entry.lastArgumentNote : nil }
     var label: String {
         if showOverloads { return LibraryEntry.inverseCompletions.map(\.template).joined(separator: " · ") }

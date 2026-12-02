@@ -202,6 +202,8 @@ struct SpokenLabel: View {
                 var arguments = [parse(integral.1), parse(integral.2), parse(integrand)]
                 if let differential { arguments.append(.variable(differential)) }
                 return [.function("∫", arguments)]
+            } else if let integral = math.wholeMatch(of: Reading.antiderivative) {
+                return [.function("∫", [parse(integral.1), .variable(String(integral.2))])]
             }
             return nil
         }

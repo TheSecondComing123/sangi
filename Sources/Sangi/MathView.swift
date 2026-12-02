@@ -108,18 +108,18 @@ struct MathView: View {
             }
             return AnyView(row(views))
         case .function(let name, let args, _):
-            if inputLayout, name == "∫", args.count == 3 || args.count == 4 {
-                var parts = [
-                    AnyView(glyph("∫", s * 1.3).foregroundStyle(functionInk)),
-                    axisAligned(VStack(spacing: 0) {
+            if inputLayout, name == "∫", (2...4).contains(args.count) {
+                var parts = [AnyView(glyph("∫", s * 1.3).foregroundStyle(functionInk))]
+                if args.count >= 3 {
+                    parts.append(axisAligned(VStack(spacing: 0) {
                         render(args[1], s * Theme.scriptScale)
                         render(args[0], s * Theme.scriptScale)
-                    }.padding(.trailing, 6), size: s * 1.3),
-                    render(args[2], s),
-                ]
-                if args.count == 4 {
+                    }.padding(.trailing, 6), size: s * 1.3))
+                }
+                parts.append(render(args[args.count == 2 ? 0 : 2], s))
+                if args.count != 3, let variable = args.last {
                     parts.append(AnyView(glyph("d", s).foregroundStyle(functionInk).padding(.leading, 6)))
-                    parts.append(render(args[3], s))
+                    parts.append(render(variable, s))
                 }
                 return AnyView(row(parts))
             }
@@ -133,6 +133,9 @@ struct MathView: View {
             }
             if name == "√" || name == "sqrt", args.count == 1 { return radical(args[0], s) }
             if name == "abs", args.count == 1 { return AnyView(row([glyph("|", s), render(args[0], s), glyph("|", s)])) }
+            if !inputLayout, name == "ln", args.count == 1, case .function("abs", _, _) = args[0] {
+                return AnyView(row([functionHead(name, s), render(args[0], s)]))
+            }
             if !inputLayout, name == "ln", args.count == 1, case .variable = args[0] {
                 return AnyView(row([AnyView(functionHead(name, s).padding(.trailing, s * Theme.binarySpace)), render(args[0], s)]))
             }

@@ -26,6 +26,7 @@ struct FormWord: Sendable {
 }
 
 enum Words {
+    static let limitDirections = ["left": "-1", "right": "1"]
     static let connectors: Set<String> = ["as", "in", "to", "into", "->", "→"]
     static let arrows: Set<String> = ["->", "→"]
     static let polynomialProducerVariables = ["charpoly": "λ", "interpolate": "x"]

@@ -169,7 +169,8 @@ enum EvaluationCLI {
             "answer": nullable(answer), "copy": nullable(view?.copyText),
             "slot": nullable(resolution?.slot),
             "retainedFidelity": nullable(status.validity == .valid && status.request == .completed &&
-                status.info?.code != "undecidable-comparison" ? metadata?.retainedFidelity.rawValue : nil),
+                !["undecidable-comparison", "limit-does-not-exist"].contains(status.info?.code)
+                ? metadata?.retainedFidelity.rawValue : nil),
             "displayFidelity": nullable(view?.displayFidelity.rawValue),
             "conditions": conditions((metadata?.conditions ?? []).map { condition in
                 var condition = condition

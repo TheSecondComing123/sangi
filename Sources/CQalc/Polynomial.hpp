@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gmpxx.h>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,6 +74,16 @@ struct RealSet {
 };
 
 RealSet realSet(const Expression &expression, const std::vector<std::string> &variables, Relation relation);
+
+struct Limit {
+    enum class Kind { finite, positiveInfinity, negativeInfinity, differentSides, nowhereDefined, tooLarge } kind;
+    mpq_class value = 0;
+};
+
+// An absent point denotes either infinity. Direction is -1 from the left
+// (or at negative infinity), 1 from the right, and 0 for both finite sides.
+Limit rationalLimit(const Expression &expression, const std::string &variable,
+                    const std::optional<mpq_class> &point, int direction);
 
 constexpr size_t interpolationPointLimit = 32;
 using Point = std::pair<mpq_class, mpq_class>;

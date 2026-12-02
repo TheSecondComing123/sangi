@@ -195,7 +195,7 @@ gamma(0)	exact	! Gamma is undefined here
 7 % 0	exact	! Can't take mod 0
 tan 90°	exact	! tan is undefined at this angle
 zeta(1)	exact	! zeta is undefined at 1
-limit(1/x,x,0)	exact	! Couldn't find this limit
+limit(1/x,x,0)	exact	! Limit does not exist
 solve x=x+1	exact	! No real solutions
 solve x=x	exact	x ∈ ℝ
 f(x)=x^2	exact	! Can't define functions yet
@@ -493,3 +493,9 @@ expand sin(2x)	exact	2 sin(x) cos(x)
 cos(x)^4-sin(x)^4 as power-reduced	exact	cos(2x)
 condense(ln(2)+ln(3))	exact	ln(6)
 sqrt(5+2sqrt(6)) as denested	denested	√3 + √2
+
+# v1.2 calculus
+limit(sin(x)/x, x, 0)	exact	1
+limit(1/x, x, 0, right)	exact	+∞
+integrate(x^2, x)	exact	x³ ∕ 3 + C
+∫ 1/x dx	exact	ln(|x|) + C

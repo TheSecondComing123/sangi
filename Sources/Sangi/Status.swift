@@ -24,6 +24,13 @@ enum Status: Equatable {
 
     static let complexAction = "Show complex solutions"
 
+    static func mathematicalOutcome(_ answer: Answer) -> StatusInfo? {
+        if answer.nativeStatus == QALC_STATUS_LIMIT_DNE {
+            return StatusInfo(code: "limit-does-not-exist", message: "Limit does not exist")
+        }
+        return solveOutcome(answer)
+    }
+
     static func solveOutcome(_ answer: Answer) -> StatusInfo? {
         guard answer.native?.kind == .solutions, let message = answer.message else { return nil }
         if answer.nativeStatus == QALC_STATUS_SEARCH_MISS {
@@ -68,7 +75,12 @@ enum Status: Equatable {
             return .warning(AttributedString("\(operand) isn’t prime"))
         }
         if message == "mod needs a modulus" { return .error(markdown("`mod` needs a modulus")) }
-        if message.hasPrefix("Diverges at ") { return .info(AttributedString(message)) }
+        if message.hasPrefix("Diverges at ") || message == "Limit does not exist" { return .info(AttributedString(message)) }
+        if message == "Couldn't find this limit" || message == "Couldn't verify this antiderivative" ||
+            message == "Use an antiderivative as a whole-line command" ||
+            message == "Use one antiderivative value at a time" {
+            return .error(AttributedString(message))
+        }
         if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition ") || message.hasPrefix("Prime factors: "))) ||
             message == "No supported rewrite found" || message == "Symbolic trig calculus in degrees isn't supported yet" {
             return .info(AttributedString(message))

@@ -1,0 +1,212 @@
+[
+  {
+    "id": "antiderivative",
+    "source": "∫ 1/x dx",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "antiderivative",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "ln(|x|) + C",
+      "copy": "ln(abs(x)) + 'C'  (x ≠ 0)",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          },
+          "text": "x ≠ 0",
+          "vanished": true
+        }
+      ],
+      "visibleConditions": [
+        {
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          },
+          "text": "x ≠ 0",
+          "vanished": true
+        }
+      ],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit",
+    "source": "limit(sin(x)/x, x, 0)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "integer",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "1",
+      "copy": "1",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit-right",
+    "source": "limit(1/x, x, 0, right)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "+∞",
+      "copy": "inf",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit-left",
+    "source": "limit(1/x,x,0,left)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "selectedForm": "exact",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "−∞",
+      "copy": "-inf",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit-two-sided",
+    "source": "limit(1/x,x,0)",
+    "request": {},
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": "limit-does-not-exist",
+        "message": "Limit does not exist",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit-sqrt-left",
+    "source": "limit(sqrt(x),x,0,left)",
+    "request": {},
+    "cliExit": 1,
+    "expected": {
+      "kind": "other",
+      "selectedForm": null,
+      "rowForms": [],
+      "answer": null,
+      "copy": null,
+      "retainedFidelity": null,
+      "displayFidelity": null,
+      "conditions": [],
+      "status": {
+        "validity": "unsupported",
+        "request": "completed",
+        "coverage": null,
+        "code": "unsupported",
+        "message": "Couldn't find this limit",
+        "action": null
+      }
+    }
+  },
+  {
+    "id": "limit-right-latex",
+    "source": "limit(1/x,x,0,right)",
+    "request": {
+      "form": "latex"
+    },
+    "cliExit": 0,
+    "expected": {
+      "kind": "other",
+      "selectedForm": "latex",
+      "rowForms": [
+        "exact",
+        "latex"
+      ],
+      "answer": "+\\infty",
+      "copy": "+\\infty",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "visibleConditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "coverage": "complete",
+        "code": null,
+        "message": null,
+        "action": null
+      }
+    }
+  }
+]

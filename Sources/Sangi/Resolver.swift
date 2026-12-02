@@ -147,7 +147,7 @@ struct EvaluationInput: Sendable {
 }
 
 enum ResultKind: String, Codable, Sendable {
-    case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, other
+    case integer, rational, complex, polynomial, boolean, angle, quantity, matrix, solutions, antiderivative, other
     case bezout, congruence, list, tuple
     case exactReal = "exact-real"
     case rationalExpression = "rational-expression"
@@ -366,7 +366,8 @@ struct Resolution: Sendable {
         guard let view else { return nil }
         let text = view.form == .decimal && view.text.hasPrefix("≈ ") ? String(view.text.dropFirst(2)) : view.text
         return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
-                             caretIsXOR: input.math.caretIsXOR, algebra: sourceAnswer.isPolynomial,
+                             caretIsXOR: input.math.caretIsXOR,
+                             algebra: sourceAnswer.isPolynomial || sourceAnswer.native?.kind == .antiderivative,
                              conditions: view.visibleConditions, approximation: sourceAnswer.isEstimate ||
                                 (sourceAnswer.native?.normalTail != nil && view.displayFidelity != .exact),
                              searchRange: sourceAnswer.searchRange, bracket: sourceAnswer.bracketScope,
@@ -735,7 +736,8 @@ struct Resolver: Sendable {
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
                             copyText: copy(answer.text, tree: tree, form: form, style: input.copyStyle,
-                                           caretIsXOR: input.math.caretIsXOR, algebra: original.isPolynomial,
+                                           caretIsXOR: input.math.caretIsXOR,
+                                           algebra: original.isPolynomial || original.native?.kind == .antiderivative,
                                            conditions: conditions, approximation: original.isEstimate ||
                                                (original.native?.normalTail != nil && fidelity != .exact),
                                            searchRange: original.searchRange, bracket: original.bracketScope,
@@ -782,7 +784,7 @@ struct Resolver: Sendable {
     private static func status(for answer: Answer) -> ResultStatus {
         let message = answer.message
         let info: StatusInfo?
-        if let outcome = Status.solveOutcome(answer) { return ResultStatus(info: outcome) }
+        if let outcome = Status.mathematicalOutcome(answer) { return ResultStatus(info: outcome) }
         if answer.diagnostic?.code == "integral-variable" {
             return ResultStatus(validity: .unsupported,
                                 info: StatusInfo(code: "integral-variable", message: message ?? "Choose the variable of integration"))
@@ -917,6 +919,13 @@ struct Resolver: Sendable {
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
+        if exact.native?.kind == .antiderivative {
+            let row: [AnswerForm] = [.exact, .latex]
+            guard exact.native?.antiderivativePolynomial == true else { return FormOffers(row: row, order: row) }
+            // The verified polynomial already arrives expanded. Factoring is computed on demand.
+            return FormOffers(row: row, named: [.factors], equivalent: [.expanded],
+                              order: [.exact, .factors, .expanded, .latex], deferred: [.factors])
+        }
         if exact.isCharacteristicPolynomial {
             let row: [AnswerForm] = [.expanded, .coefficients, .latex]
             return FormOffers(row: row, order: row)

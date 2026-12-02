@@ -1520,7 +1520,7 @@ final class BarModel {
                 restoreDraftPlot(for: expression)
                 return await say(nil)
             }
-            if let outcome = Status.solveOutcome(exact) {
+            if let outcome = Status.mathematicalOutcome(exact) {
                 submitWhenEvaluated = false
                 clear()
                 lastGood = nil

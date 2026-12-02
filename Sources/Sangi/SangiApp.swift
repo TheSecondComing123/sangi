@@ -50,7 +50,7 @@ enum SangiEntry {
         let engine = Engine()
         for expression in expressions {
             let answer = await engine.evaluateLegacyCLI(expression)
-            if let outcome = Status.solveOutcome(answer) {
+            if let outcome = Status.mathematicalOutcome(answer) {
                 print(outcome.message)
                 continue
             }
