@@ -45,7 +45,7 @@ FLINT $flint_version — LGPL-3.0-or-later
 
 Corresponding source, dependency archives, and build scripts are in
 Sangi-$version-source.tar.gz alongside the app download at
-https://github.com/alanthebagel/sangi/releases/tag/v$version
+https://github.com/TheSecondComing123/sangi/releases/tag/v$version
 EOF
 
 plutil -lint "$app/Contents/Info.plist"
