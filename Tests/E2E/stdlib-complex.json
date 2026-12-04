@@ -39,7 +39,7 @@
   {"expect":{"answer":"−1 − i","form":"Rectangular","approximate":false}},
   {"key":"cmd-a"},
   {"paste":"0 as polar"},
-  {"expect":{"answer":"0","form":"Exact","forms":["Exact","Hex","Binary","Factored","More ▾"],"moreForms":["Octal"],"statusKind":"warning","status":"Polar needs a nonzero complex number","canCopy":true}},
+  {"expect":{"answer":"0","form":"Exact","forms":["Exact","LaTeX"],"moreForms":[],"statusKind":"warning","status":"Polar needs a nonzero complex number","canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0"}}
 ]

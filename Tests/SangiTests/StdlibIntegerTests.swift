@@ -206,7 +206,7 @@ import Testing
     }
     for source in ["0 & 1", "0 | 1", "xor(3,2)", "1<<0"] {
         let result = await resolver.evaluate(EvaluationInput(source))
-        #expect(result.metadata.kind == .integer && result.rowForms == [.exact, .hex, .binary, .factored],
+        #expect(result.metadata.kind == .integer && result.rowForms == [.exact, .latex],
                 Comment(rawValue: source))
     }
 }

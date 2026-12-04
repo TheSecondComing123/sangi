@@ -258,6 +258,7 @@ struct NativeResultMetadata: Decodable, Sendable {
     var conditions: [Condition]
     struct Offers: Decodable, Sendable {
         let integer, hasUnits, isReal, canFactor, hasDistinctDecimal, isAlgebra: Bool
+        let derivedInteger: Bool?
         let algebraForms: [FormID]
         let algebraForm: FormID?
         let equivalentAlgebra, deferredAlgebra: Int
@@ -1009,8 +1010,11 @@ final class Engine: Sendable {
                     } else if reading.contextualForm != nil, let effectiveForm {
                         AnswerForm(idOrLegacyAlias: effectiveForm.rawValue)
                     } else { typed }
-                    let spans = reading.wordSpans.map {
+                    var spans = reading.wordSpans.map {
                         Reading.WordSpan(range: NSRange(location: $0.range.location + offset, length: $0.range.length), kind: $0.kind)
+                    }
+                    if case .assign(let name, _) = intent, let range = expression.range(of: name), range.upperBound.utf16Offset(in: expression) <= offset {
+                        spans.append(Reading.WordSpan(range: NSRange(range, in: expression), kind: .symbol))
                     }
                     let resultNote = (metadata?.note ?? note.map { String(cString: $0) } ?? reading.infoNote).map { restoreSymbols($0) }
                     let fidelity: Fidelity = metadata?.retainedFidelity ?? (resultNote?.hasPrefix("estimated error < ") == true
@@ -1301,7 +1305,7 @@ final class Engine: Sendable {
         let conversion = Reading.conversions(in: expression).first?.lowerBound
         let tokens = expression.matches(of: Reading.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
         var scope = ScopeRegion.Cursor(scopes)
-        var unitContext = Reading.UnitContext()
+        var unitContext = Reading.UnitContext(cellSeparators: Reading.matrixSpaces(in: expression))
         var locals: [String.Index: String] = [:]
         var cursor = expression.startIndex
         bound.source.reserveCapacity(expression.utf8.count)

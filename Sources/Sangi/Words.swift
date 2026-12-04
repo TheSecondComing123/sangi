@@ -55,6 +55,14 @@ struct FormWord: Sendable {
 
 enum Words {
     static let limitDirections = ["left": "-1", "right": "1"]
+
+    static func limitDirection(_ spelling: String) -> String? {
+        switch spelling {
+        case "-", "−": "-1"
+        case "+": "1"
+        default: limitDirections[spelling]
+        }
+    }
     static let connectors: Set<String> = ["as", "in", "to", "into", "->", "→"]
     static let arrows: Set<String> = ["->", "→"]
     static let polynomialProducerVariables = ["charpoly": "λ", "interpolate": "x"]
@@ -261,6 +269,7 @@ enum Words {
         let forms: [FormWord]
         let machineWord: MachineWord?
         var id: FormID? { forms.first?.id }
+        var unavailable: String? { ["continued fraction", "cf"].contains(key) ? "Continued fraction" : nil }
         var baseTitle: String? {
             if key == "duodecimal" { return "Base 12" }
             if key.hasPrefix("base ") || key.hasPrefix("radix ") { return "Base " + key.split(separator: " ", maxSplits: 1)[1] }
@@ -309,7 +318,7 @@ enum Words {
                 else { bySpelling[key] ?? [] }
             let base = key.hasPrefix("base ") || key.hasPrefix("radix ") || key == "duodecimal" || legacyBases[key] != nil
             guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || key == "rounded" ||
-                    Rewrite(spelling: key) != nil else { return nil }
+                    ["continued fraction", "cf"].contains(key) || Rewrite(spelling: key) != nil else { return nil }
             return Target(phrase: phrase, filler: filler, key: key,
                           forms: forms.isEmpty && base ? [byID[.base]!] : forms, machineWord: word)
         }

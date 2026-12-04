@@ -9,9 +9,7 @@
       "selectedForm": "exact",
       "rowForms": [
         "exact",
-        "hex",
-        "binary",
-        "factored"
+        "latex"
       ],
       "answer": "1",
       "copy": "1",

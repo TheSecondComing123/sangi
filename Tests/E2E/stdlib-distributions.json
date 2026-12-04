@@ -45,7 +45,7 @@
   {"expect":{"clipboard":"11/64","clipboardPayload":true}},
   {"key":"cmd-a"},
   {"paste":"poissonpmf(0,0)"},
-  {"expect":{"answer":"1","form":"Exact","forms":["Exact","Hex","Binary","Factored","More ▾"],"approximate":false,"status":null}},
+  {"expect":{"answer":"1","form":"Exact","forms":["Exact","LaTeX"],"approximate":false,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1","clipboardPayload":true}},
   {"key":"cmd-a"},

@@ -11,6 +11,7 @@ struct RecentEntry: Codable, Identifiable {
     let approximate: Bool
     let tree: MathNode?
     let logReading: String?
+    let wordSpans: [Reading.WordSpan]?
     let retained: ResultClipboard.Payload?
     let pastedValues: [BarModel.PastedValue]?
     let usesRepetendGrammar: Bool?
@@ -41,6 +42,7 @@ struct RecentEntry: Codable, Identifiable {
         approximate = answer.approximate
         tree = answer.tree
         logReading = answer.logReading
+        wordSpans = answer.wordSpans.isEmpty ? nil : answer.wordSpans
         self.retained = retained
         self.pastedValues = pastedValues
         usesRepetendGrammar = true
@@ -1217,7 +1219,7 @@ final class BarModel {
     /// Recent keeps what you saw: 255 to hex keeps 0xFF.
     private var shownAnswer: Answer {
         if let summary = answerTooLarge { return Answer(text: summary) }
-        return Answer(text: answer, approximate: approximate, tree: tree, logReading: logReading)
+        return Answer(text: answer, approximate: approximate, tree: tree, logReading: logReading, wordSpans: wordSpans)
     }
 
     private func keepAndClear(_ answer: Answer) {

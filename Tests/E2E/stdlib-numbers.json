@@ -131,7 +131,7 @@
 
   {"key":"cmd-a"},
   {"paste":"sgn(-3)"},
-  {"expect":{"input":"sgn(-3)","answer":"−1","form":"Exact","forms":["Exact","Hex","Binary","Factored","More ▾"],"approximate":false,"status":null}},
+  {"expect":{"input":"sgn(-3)","answer":"−1","form":"Exact","forms":["Exact","LaTeX"],"approximate":false,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"-1"}},
 

@@ -226,9 +226,7 @@
       "selectedBy": "fallback",
       "rowForms": [
         "exact",
-        "hex",
-        "binary",
-        "factored"
+        "latex"
       ],
       "answer": "0",
       "copy": "0",

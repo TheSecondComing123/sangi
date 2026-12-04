@@ -152,7 +152,7 @@ struct SpokenLabel: View {
         case .number(let text): text.contains("¯") || text.firstMatch(of: /[eE][+−-]?\d+$/) != nil || MathView.grouped(text) != text
         case .variable(let name): MathView.mathItalic(name) != name
         case .text(let text): binary.values.contains(text)
-        case .parens(.multiply(let items)): items.contains(where: isFormatted)
+        case .multiply(let items), .parens(.multiply(let items)): items.contains(where: isFormatted)
         default: false
         }
     }
@@ -172,14 +172,19 @@ struct SpokenLabel: View {
             return
         }
         let read = Reading.numbers(Reading.normalizedCharacters(source), display: true).0
-        func tokens(in text: Substring) -> [String] {
-            text.matches(of: Reading.token).map { caretIsXOR && $0.0 == "^" ? "xor" : String($0.0) }
+        func tokenize(_ text: Substring, with symbols: [String.Index: MathNode]) -> Parser {
+            let matches = text.matches(of: Reading.token)
+            let tokens = matches.map { caretIsXOR && $0.0 == "^" ? "xor" : String($0.0) }
+            let annotations = Dictionary(uniqueKeysWithValues: matches.enumerated().compactMap { index, match in
+                symbols[match.range.lowerBound].map { (index, $0) }
+            })
+            return Parser(tokens: tokens, logReading: logReading, variables: variables, annotations: annotations)
         }
-        func parse(_ text: Substring) -> MathNode {
-            let tokens = tokens(in: text)
-            return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices))
-        }
-        func calculus(_ math: String) -> [MathNode]? {
+        func calculus(_ math: Substring, symbols: [String.Index: MathNode] = [:]) -> [MathNode]? {
+            func parse(_ text: Substring) -> MathNode {
+                let parser = tokenize(text, with: symbols)
+                return .multiply(parser.sequence(parser.tokens.indices))
+            }
             if let derivative = math.wholeMatch(of: Reading.derivative)?.output, let operand = derivative.4 {
                 let (_, superscript, ordinaryVariable, partialVariable, _, evaluationPoint) = derivative
                 let symbol = partialVariable == nil ? "d" : "∂"
@@ -211,41 +216,63 @@ struct SpokenLabel: View {
             var words: [String] = []
             var annotations: [Int: MathNode] = [:]
             var start = source.startIndex
+            let symbols = Dictionary(wordSpans.compactMap { span -> (String.Index, Reading.WordSpan.Kind)? in
+                guard span.kind == .symbol || span.kind == .authoredUnit, let range = Range(span.range, in: source)
+                else { return nil }
+                return (range.lowerBound, span.kind)
+            }, uniquingKeysWith: { first, _ in first })
+            func append(_ parser: Parser) {
+                for (index, node) in parser.annotations { annotations[words.count + index] = node }
+                words += parser.tokens
+            }
             func appendMath(_ math: Substring) {
                 let display = Reading.numbers(Reading.normalizedCharacters(String(math)), display: true).0
+                var displaySymbols: [String.Index: MathNode] = [:]
+                if !symbols.isEmpty {
+                    // Formatting numbers can change offsets but preserves the
+                    // identifier sequence within this math segment.
+                    let names = math.matches(of: Reading.token).filter { $0.0.wholeMatch(of: Reading.name) != nil }
+                    let normalized = display.matches(of: Reading.token).filter { $0.0.wholeMatch(of: Reading.name) != nil }
+                    for (original, token) in zip(names, normalized) {
+                        guard original.0 == token.0, let kind = symbols[original.range.lowerBound] else { continue }
+                        displaySymbols[token.range.lowerBound] = kind == .symbol ? .variable(String(token.0)) : .unit(String(token.0))
+                    }
+                }
                 let head = Reading.trimmed(display[...])
                 if head.prefixMatch(of: /(?:d[¹²³⁴⁵⁶⁷⁸⁹]*\/d|∂\/∂|∫|int\b|integral\b|integrate\b)/.ignoresCase()) != nil {
                     let cut = Reading.conversions(in: display).first?.lowerBound ?? display.endIndex
                     let operand = Reading.trimmed(display[..<cut])
-                    if let structure = calculus(String(operand)) {
-                        words += tokens(in: display[..<operand.startIndex])
+                    if let structure = calculus(operand, symbols: displaySymbols) {
+                        append(tokenize(display[..<operand.startIndex], with: displaySymbols))
                         annotations[words.count] = .multiply(structure)
                         words.append(String(operand))
-                        words += tokens(in: display[operand.endIndex...])
+                        append(tokenize(display[operand.endIndex...], with: displaySymbols))
                         return
                     }
                 }
-                words += tokens(in: display[...])
+                append(tokenize(display[...], with: displaySymbols))
             }
             for span in wordSpans.sorted(by: { $0.range.location < $1.range.location }) {
-                guard let range = Range(span.range, in: source), range.lowerBound >= start else { continue }
+                guard span.kind != .symbol, span.kind != .authoredUnit,
+                      let range = Range(span.range, in: source), range.lowerBound >= start else { continue }
                 appendMath(source[start..<range.lowerBound])
                 let word = String(source[range])
                 annotations[words.count] = switch span.kind {
                 case .formWord: .formWord(word)
                 case .filler: .filler(word)
                 case .temporal: .temporal(word, CivilDate(iso: word[...])?.spoken ?? FixedInstant.speech(word))
+                case .symbol, .authoredUnit: nil
                 }
                 words.append(word)
                 start = range.upperBound
             }
             appendMath(source[start...])
             nodes = Parser(tokens: words, logReading: logReading, variables: variables, annotations: annotations).sequence(words.indices)
-        } else if let structure = calculus(read) {
+        } else if let structure = calculus(read[...]) {
             nodes = structure
         } else {
-            let tokens = tokens(in: read[...])
-            nodes = Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices)
+            let parser = tokenize(read[...], with: [:])
+            nodes = parser.sequence(parser.tokens.indices)
         }
         hasRepetend = Reading.mayContainRepetend(read) && read.matches(of: Reading.token).contains {
             Reading.repetendParts($0.0) != nil
@@ -399,6 +426,12 @@ struct SpokenLabel: View {
 
         private func matrix(_ range: Range<Int>, depth: Int) -> [MathNode]? {
             let contents = tokens[range].joined()
+            var cellAnnotations: [String.Index: MathNode] = [:]
+            var position = contents.startIndex
+            for index in range {
+                if let annotation = annotations[index] { cellAnnotations[position] = annotation }
+                position = contents.index(position, offsetBy: tokens[index].count)
+            }
             var rows: [MathNode] = []
             let nested = Reading.split(contents[...], on: ",")
             let slices = nested.count > 1 && nested.allSatisfy({ $0.first == "[" && $0.last == "]" })
@@ -412,8 +445,13 @@ struct SpokenLabel: View {
                 else { return nil }
                 width = cells.count
                 rows.append(.vector(cells.map {
-                    let tokens = $0.matches(of: Reading.token).map { String($0.0) }
-                    return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables).sequence(tokens.indices, depth: depth))
+                    let matches = $0.matches(of: Reading.token)
+                    let tokens = matches.map { String($0.0) }
+                    let annotations = Dictionary(uniqueKeysWithValues: matches.enumerated().compactMap { index, match in
+                        cellAnnotations[match.range.lowerBound].map { (index, $0) }
+                    })
+                    return .multiply(Parser(tokens: tokens, logReading: logReading, variables: variables,
+                                            annotations: annotations).sequence(tokens.indices, depth: depth))
                 }))
             }
             return rows

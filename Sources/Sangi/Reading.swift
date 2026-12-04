@@ -68,8 +68,8 @@ struct ScopeRegion: Equatable {
 /// Verbs at the front (factor 360, solve x^2 = 4, ∫ 0..1 x^2), targets at the end (255 in hex, 5 ft in cm,
 /// 100 C to F), and words libqalculate would otherwise split into units (gcd 12 18, 15% of 80, 5 choose 2).
 struct Reading: Equatable {
-    struct WordSpan: Equatable, Sendable {
-        enum Kind: Sendable { case filler, formWord, temporal }
+    struct WordSpan: Equatable, Codable, Sendable {
+        enum Kind: String, Codable, Sendable { case filler, formWord, temporal, symbol, authoredUnit }
         var range: NSRange
         let kind: Kind
     }
@@ -1025,6 +1025,10 @@ struct Reading: Equatable {
         func apply(_ target: Words.Target, clause: Range<String.Index>) {
             wordSpans.append(span(target.phrase, .formWord))
             wordSpans += target.filler.map { span($0, .filler) }
+            if let unavailable = target.unavailable {
+                diagnostic = .issue("\(unavailable) is not available yet", in: typed, error: false)
+                return
+            }
             baseTitle = target.baseTitle
             codeLanguage = target.key == "python" ? .python : nil
             primeAlias = Words.primeFactorAliases.contains(target.key)
@@ -1546,7 +1550,7 @@ struct Reading: Equatable {
         if baseTitle != nil, let baseTarget { s += " to " + baseTarget.lowercased() }
         s = Self.matrixPhrases(s, isMatrix: matrixBindings.contains)
         let source = Self.rewriteNativeGroups(Self.rewriteCalls(s)).replacing(Self.token) {
-            if $0.0.lowercased() == "inf" && !variables.contains(String($0.0)) { return "∞" }
+            if ["inf", "infinity"].contains($0.0.lowercased()), !variables.contains(String($0.0)) { return "∞" }
             if let start = $0.0.prefixMatch(of: /0[bBoO](?=\.)/) {
                 return String(start.0) + "0" + $0.0[start.range.upperBound...]
             }
@@ -1585,12 +1589,50 @@ struct Reading: Equatable {
             }
         }
         authoredAngles = Self.angleTokens(validateXOR ? expression.matches(of: Self.token) : operators)
+        let contextualLine = unitTargets == 0 && !expression.isEmpty && !formConflict &&
+            (collectVariable != nil || [form?.id, externalForm].compactMap { $0 }.contains { $0.isAlgebra || $0.isNamedRewrite } ||
+             rewrite != nil || expand || factor)
         scopes = Self.scopeRegions(in: expression, plot: !plotLabels.isEmpty, rootTarget: rootTarget,
-                                   simplify: rewrite == .simplify)
-        if unitTargets == 0, !expression.isEmpty, !formConflict,
-           collectVariable != nil || form?.id.isPolynomialView == true || externalForm?.isPolynomialView == true {
+                                   contextualLine: contextualLine)
+        if contextualLine, let collectVariable {
             scopes.append(ScopeRegion(range: expression.startIndex..<expression.endIndex, binder: collectVariable,
                                       kind: .freeParameter))
+        }
+        if typed.utf16.count <= Self.previewLimit {
+            var displayScopes = Self.scopeRegions(in: typed, authored: true)
+            if contextualLine || explicitSolve || (solving && authoredSource.prefixMatch(of: /(?:solve|nsolve|linsolve)\s*\(/.ignoresCase()) == nil)
+                || Words.subjectPrefix(in: authoredSource) != nil || authoredRelations.target != nil
+                || authoredSource.wholeMatch(of: Self.derivative) != nil
+                || authoredSource.wholeMatch(of: Self.antiderivative) != nil
+                || authoredSource.wholeMatch(of: Self.integralBounds) != nil
+                || authoredSource.prefixMatch(of: /(?:differentiate|derivative of|collect|integrate|integral)\s+/.ignoresCase()) != nil {
+                displayScopes.append(ScopeRegion(range: authoredSource.indicesRange, binder: nil, kind: .freeParameter))
+            }
+            if !plotLabels.isEmpty, let command = authoredSource.prefixMatch(of: /plot\s*/.ignoresCase()) {
+                var curves = Self.trimmed(authoredSource[command.range.upperBound...])
+                if curves.first == "(" { curves = Self.ungroup(curves) }
+                for curve in Self.split(curves, on: ",") where !curve.isEmpty {
+                    displayScopes.append(ScopeRegion(range: curve.indicesRange, binder: Self.plotVariable(in: curve),
+                                                     kind: .calculusVariable))
+                }
+            }
+            if !displayScopes.isEmpty {
+                var scope = ScopeRegion.Cursor(displayScopes)
+                var units = UnitContext(cellSeparators: Self.matrixSpaces(in: typed))
+                let tokens = authoredSource.matches(of: Self.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
+                let displayUnits = Self.displayUnitSymbols
+                for (index, token) in tokens.enumerated() {
+                    scope.advance(to: token.range.lowerBound)
+                    let name = String(token.0)
+                    let contextual = scope.contextual > 0
+                    let unit = units.consume(tokens, at: index, contextual: contextual, valueKind: valueKind)
+                    let binder = scope.binders[name]?.isEmpty == false
+                    if contextual || binder, displayUnits.contains(name), !Self.constants.contains(name.lowercased()),
+                       binder || !Self.functionApplication(tokens, at: index, contextual: true, isFunction: isFunction) {
+                        wordSpans.append(span(token.0, unit ? .authoredUnit : .symbol))
+                    }
+                }
+            }
         }
     }
 
@@ -1684,7 +1726,8 @@ struct Reading: Equatable {
     static let infixWords: Set<String> = ["mod", "modulo", "rem", "xor", "and", "or", "nand", "nor",
                                           "times", "div", "choose", "perm", "plus", "minus"]
 
-    static let constants: Set<String> = ["π", "pi", "e", "i", "∞", "inf", "true", "false"]
+    static let constants: Set<String> = ["π", "pi", "e", "i", "∞", "inf", "infinity", "true", "false"]
+    private static let displayUnitSymbols = Set(UnitChoice.choices.map(\.symbol)).union(["C", "F"])
     static let nativeSymbols: Set<String> = ["x", "y", "z"]
 
     static func bareSymbol(_ word: Substring) -> String? {
@@ -1739,12 +1782,16 @@ struct Reading: Equatable {
 
     struct UnitContext {
         private var active = false
+        let cellSeparators: Set<String.Index>
+
+        init(cellSeparators: Set<String.Index> = []) { self.cellSeparators = cellSeparators }
 
         mutating func consume(_ tokens: [Regex<Substring>.Match], at i: Int, contextual: Bool,
                               valueKind: (String) -> Int32) -> Bool {
             let token = tokens[i]
             let word = token.0
             let previous = i > 0 ? tokens[i - 1] : nil
+            if let previous, cellSeparators.contains(previous.range.upperBound) { active = false; return false }
             let numberBefore = previous?.0.first?.isNumber == true
             let spaced = previous.map { $0.range.upperBound < token.range.lowerBound } == true
             let unitLink = previous.map { ["/", "∕", "*", "·", "⋅", "×"].contains($0.0) } == true
@@ -1845,7 +1892,7 @@ struct Reading: Equatable {
                 if binder(args[1]) != nil { ordered.swapAt(1, 2) }
                 if args.count == 4 {
                     let side = args[3].lowercased()
-                    if let direction = Words.limitDirections[side] {
+                    if let direction = Words.limitDirection(side) {
                         ordered[3] = direction
                     } else if !["-1", "−1", "0", "1", "+1"].contains(side) {
                         if open, Words.limitDirections.keys.contains(where: { $0.hasPrefix(side) }) {
@@ -2063,45 +2110,90 @@ struct Reading: Equatable {
         return names
     }
 
+    private static let contextualSignatures: [String: (index: Int, kind: ScopeRegion.Kind)] = [
+        "solve": (1, .solveTarget), "nsolve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
+        "domain": (1, .solveTarget),
+        "simplify": (-1, .freeParameter), "factor": (-1, .freeParameter),
+        "expand": (-1, .freeParameter), "together": (-1, .freeParameter), "cancel": (-1, .freeParameter),
+        "apart": (-1, .freeParameter),
+        "coeff": (2, .freeParameter), "lcoeff": (1, .freeParameter), "tcoeff": (1, .freeParameter),
+        "degree": (1, .freeParameter), "ldegree": (1, .freeParameter),
+        "punit": (1, .freeParameter), "primpart": (1, .freeParameter), "content": (1, .freeParameter),
+        "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
+        "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
+        "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable), "series": (1, .calculusVariable),
+        "sum": (3, .sumIndex), "product": (3, .sumIndex), "genvector": (4, .calculusVariable),
+        "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
+    ]
+
+    // List constructors and matrix/vector operators read their operands
+    // as algebra. A single-cell list is rewritten to vector(...) before
+    // native binding, so it must have the same scope as the brackets.
+    private static let contextualCalls: Set<String> = [
+        "vector", "matrix", "det", "determinant", "permanent", "inv", "inverse", "modinv",
+        "transpose", "conjtranspose", "adj", "adjoint", "cofactor", "rref", "rank", "rk",
+        "nullspace", "null", "kernel", "eig", "eigenvalues", "eigvals", "trace", "linsolve",
+        "dot", "cross", "norm", "magnitude", "length", "kron", "kronecker",
+        "row", "column", "rows", "columns", "element", "elements", "dimension",
+        "mergevectors", "matrix2vector", "vertcat", "horzcat", "reshape", "flip", "circshift",
+        "entrywise", "distance", "dist", "hypot", "divrem", "quotient", "remainder", "gcd", "lcm",
+        "rationalize", "rationalise", "condense", "denest",
+    ]
+
     /// The calculator's current call signatures. A binder covers the first operand and its own
     /// declaration. Bounds, derivative order and evaluation point stay in the enclosing scope.
     private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
-                                     simplify: Bool = false) -> [ScopeRegion] {
-        let calls: [String: (index: Int, kind: ScopeRegion.Kind)] = [
-            "solve": (1, .solveTarget), "nsolve": (1, .solveTarget), "sangiaffine": (1, .solveTarget),
-            "domain": (1, .solveTarget),
-            "det": (-1, .freeParameter), "simplify": (-1, .freeParameter),
-            "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
-            "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
-            "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable), "series": (1, .calculusVariable),
-            "sum": (3, .sumIndex), "product": (3, .sumIndex),
-            "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
-        ]
+                                     contextualLine: Bool = false, authored: Bool = false) -> [ScopeRegion] {
+        let calls = contextualSignatures
         guard !plot else { return [ScopeRegion(range: source.startIndex..<source.endIndex, binder: "x", kind: .calculusVariable)] }
         var scopes: [ScopeRegion] = []
-        if simplify && !source.isEmpty {
+        if contextualLine && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        guard source.firstMatch(of: /\b(?:solve|nsolve|sangiaffine|domain|det|simplify|coefficients|collect|diff|integral|integrate|lim|limit|taylor|series|sum|product|zeros|roots|replace)\s*\(/.ignoresCase()) != nil
+        let lower = source.lowercased()
+        guard source.contains("[") || source.contains("(") &&
+            (calls.keys.contains(where: lower.contains) || contextualCalls.contains(where: lower.contains) ||
+             authored && Words.polynomialProducerVariables.keys.contains(where: lower.contains))
         else { return scopes }
         struct Frame {
             let call: String
             var start: String.Index
+            let contextualStart: String.Index?
             var arguments: [Range<String.Index>] = []
 
             mutating func addArgument(ending end: String.Index, in source: String) {
-                if !call.isEmpty, arguments.count < 4 {
+                if !call.isEmpty, arguments.count < 5 {
                     arguments.append(Reading.trimmed(source[start..<end]).indicesRange)
                 }
             }
         }
         var stack: [Frame] = []
         func close(_ frame: inout Frame, at end: String.Index) {
+            if let start = frame.contextualStart, start < end {
+                scopes.append(ScopeRegion(range: start..<end, binder: nil, kind: .freeParameter))
+            }
+            if let signature = Words.polynomialProducerVariables[frame.call], authored {
+                frame.addArgument(ending: end, in: source)
+                let index = signature == "λ" ? 1 : 2
+                if frame.arguments.indices.contains(index), let binder = bareSymbol(source[frame.arguments[index]]) {
+                    scopes.append(ScopeRegion(range: frame.arguments[index], binder: binder, kind: .freeParameter))
+                }
+                return
+            }
             guard let signature = calls[frame.call] else { return }
             frame.addArgument(ending: end, in: source)
             let operand = frame.arguments[0]
-            let binderIndex = ["integrate", "integral"].contains(frame.call) && frame.arguments.count == 2
-                ? 1 : signature.index
+            var binderIndex = signature.index
+            if ["integrate", "integral"].contains(frame.call), frame.arguments.count == 2 { binderIndex = 1 }
+            if authored, ["lim", "limit"].contains(frame.call), frame.arguments.count >= 3,
+               bareSymbol(source[frame.arguments[1]]) != nil,
+               !constants.contains(source[frame.arguments[1]].lowercased()) { binderIndex = 1 }
+            if authored, signature.kind == .sumIndex, frame.arguments.count == 4,
+               bareSymbol(source[frame.arguments[1]]) != nil,
+               !constants.contains(source[frame.arguments[1]].lowercased()),
+               bareSymbol(source[frame.arguments[3]]) == nil || constants.contains(source[frame.arguments[3]].lowercased()) {
+                binderIndex = 1
+            }
             let declaration = frame.arguments.indices.contains(binderIndex) ? frame.arguments[binderIndex] : nil
             if frame.call == "sangiaffine", let declaration {
                 scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter))
@@ -2117,13 +2209,13 @@ struct Reading: Equatable {
                 ?? (declaration == nil && signature.kind != .freeParameter ? "x" : nil)
             if !operand.isEmpty { scopes.append(ScopeRegion(range: operand, binder: nil, kind: .freeParameter)) }
             if signature.kind == .sumIndex {
-                for range in frame.arguments.dropFirst().prefix(2) where !range.isEmpty {
+                for (index, range) in frame.arguments.enumerated() where index > 0 && index != binderIndex && !range.isEmpty {
                     scopes.append(ScopeRegion(range: range, binder: nil, kind: .freeParameter))
                 }
             }
             if let binder {
                 let eliminates = signature.kind == .sumIndex || signature.kind == .solveTarget
-                    || ["lim", "limit"].contains(frame.call)
+                    || ["lim", "limit", "genvector"].contains(frame.call)
                     || ["integrate", "integral"].contains(frame.call) && frame.arguments.count >= 3
                         && !frame.arguments[1].isEmpty && !frame.arguments[2].isEmpty
                     || frame.call == "diff" && frame.arguments.count == 4 && !frame.arguments[3].isEmpty
@@ -2141,7 +2233,9 @@ struct Reading: Equatable {
             switch match.0 {
             case "(", "[", "{":
                 let name = previous.lowercased()
-                stack.append(Frame(call: match.0 == "(" && calls[name] != nil ? name : "", start: match.range.upperBound))
+                let contextual = match.0 == "[" || match.0 == "(" && contextualCalls.contains(name)
+                stack.append(Frame(call: match.0 == "(" && (calls[name] != nil || authored && Words.polynomialProducerVariables[name] != nil) ? name : "",
+                                   start: match.range.upperBound, contextualStart: contextual ? match.range.upperBound : nil))
             case ",", ";":
                 if let i = stack.indices.last {
                     stack[i].addArgument(ending: match.range.lowerBound, in: source)

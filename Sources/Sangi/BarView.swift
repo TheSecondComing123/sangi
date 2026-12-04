@@ -402,7 +402,9 @@ struct BarView: View {
         let candidate = shortInput && model.isAppending && (wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
         let held = !searching && model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
-        let visible = candidate && previewFits && rawWidth <= fieldWidth
+        // A committed form can shorten substantially when its source is typeset.
+        let hasFormSuffix = wave == nil && rawTail.isEmpty && wordSpans.contains { $0.kind == .formWord }
+        let visible = candidate && previewFits && (hasFormSuffix || rawWidth <= fieldWidth)
         #if DEBUG
         let drawCaret = focus == .input || E2E.measuresCaret
         #else
@@ -451,7 +453,7 @@ struct BarView: View {
                             }
                         }
                         .fixedSize()
-                        .frame(minWidth: rawWidth, alignment: .leading)
+                        .frame(minWidth: hasFormSuffix ? nil : rawWidth, alignment: .leading)
                         Color.clear.frame(width: 0, height: 0)
                     }
                     .transaction { $0.animation = nil; $0.disablesAnimations = true }
@@ -625,7 +627,8 @@ struct BarView: View {
                         HStack(spacing: buttonSize * Theme.relationSpace) {
                             if let answer, !answer.isError, !answer.text.isEmpty {
                                 ViewThatFits(in: .horizontal) {
-                                    InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true)
+                                    InputMath(source: source, size: buttonSize, logReading: answer.logReading, compact: true,
+                                              wordSpans: answer.wordSpans)
                                     Text(source).lineLimit(2).e2eGlyph(source)
                                 }
                                 Text(answer.approximate ? "≈" : "=").e2eGlyph(answer.approximate ? "≈" : "=").accessibilityHidden(true)
@@ -795,7 +798,8 @@ struct BarView: View {
         } label: {
             HStack(spacing: 16) {
                 ViewThatFits {
-                    InputMath(source: row.input, size: bodySize, logReading: row.logReading, compact: true)
+                    InputMath(source: row.input, size: bodySize, logReading: row.logReading, compact: true,
+                              wordSpans: row.wordSpans ?? [])
                     Text(row.input).e2eGlyph(row.input)
                 }
                 .foregroundStyle(selected ? Theme.ink : Theme.ink3)
@@ -830,7 +834,7 @@ struct BarView: View {
         }
         .buttonStyle(ParkedButtonStyle())
         .accessibilityLabel { _ in
-            SpokenLabel { InputSyntax(row.input, logReading: row.logReading).spoken + ", " + row.spoken }
+            SpokenLabel { InputSyntax(row.input, logReading: row.logReading, wordSpans: row.wordSpans ?? []).spoken + ", " + row.spoken }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

@@ -246,6 +246,7 @@ struct QalcValue {
     PairedScalar pairedScalar = PairedScalar::none;
     bool certifiedSpectrum = false;
     std::shared_ptr<const MathStructure> spectrumEnclosures;
+    bool derivedInteger = false;
 };
 
 struct EvaluationEvidence {
@@ -267,6 +268,7 @@ struct EvaluationEvidence {
     PairedScalar pairedScalar = PairedScalar::none;
     bool conversion = false;
     bool authoredConstant = false;
+    bool derivedInteger = false;
     bool authoredUncertainty = false;
     bool roundDecimal = false;
     bool roundedToZero = false;
@@ -1715,6 +1717,147 @@ static thread_local bool usedSpectrumEstimate;
 static thread_local DistributionResult usedDistribution;
 static thread_local bool usedPairedScalar;
 
+static const MathStructure *divisor(const MathStructure &);
+static bool indeterminate(const MathStructure &, const EvaluationOptions &, bool);
+static const char *admissionLimit(const MathStructure &, const EvaluationOptions &, bool);
+
+static bool seriesTermDefined(const MathStructure &term, const MathStructure &index, const Number &start,
+                              const EvaluationOptions &eo) {
+    if (CALCULATOR->aborted()) return false;
+    const MathStructure *denominator = divisor(term);
+    if (term.isPower()) {
+        const auto exponent = exactInteger(term[1]) ? MathStructure(term[1]) : evaluated(term[1], eo);
+        if (exactInteger(exponent)) {
+            if (!exponent.number().isPositive()) denominator = &term[0];
+        } else {
+            // A variable exponent is safe here only for a nonzero
+            // rational base and the integer index or its negation.
+            const auto base = evaluated(term[0], eo);
+            if (!base.isNumber() || !base.number().isRational() || base.isZero() ||
+                (exponent != index && !(exponent.isMultiplication() && exponent.size() == 2 &&
+                                        exponent[0].isMinusOne() && exponent[1] == index))) return false;
+        }
+    }
+    if (denominator) {
+        if (*denominator == index) {
+            if (!start.isPositive()) return false;
+        } else if (denominator->isPower() && (*denominator)[0] == index) {
+            if (!start.isPositive() || !exactInteger(evaluated((*denominator)[1], eo))) return false;
+        } else if (denominator->isPower() && (*denominator)[1] == index && simpleConstant((*denominator)[0])) {
+            const auto base = evaluated((*denominator)[0], eo);
+            if (!base.isNumber() || !base.number().isRational() || base.isZero()) return false;
+        } else if (isCall(*denominator, FUNCTION_ID_FACTORIAL) && denominator->size() == 1 && (*denominator)[0] == index) {
+            if (start.isNegative()) return false;
+        } else if (simpleConstant(*denominator)) {
+            const auto value = evaluated(*denominator, eo);
+            if (!value.isNumber() || !value.number().isRational() || value.isZero()) return false;
+        } else return false;
+    }
+    if (term.isFunction() &&
+        !(isCall(term, FUNCTION_ID_FACTORIAL) && term.size() == 1 && term[0] == index && !start.isNegative())) return false;
+    for (size_t i = 0; i < term.size(); ++i)
+        if (!seriesTermDefined(term[i], index, start, eo)) return false;
+    return true;
+}
+
+// These identities apply to complete infinite tails, with an exact integer
+// start. A bounded omitted prefix is evaluated exactly when needed.
+static int infiniteSum(MathStructure &result, const MathStructure &body, const MathStructure &index,
+                       const MathStructure &from, const EvaluationOptions &eo) {
+    auto *c = CALCULATOR;
+    const auto unsupported = [] {
+        runtimeFailure = {"No supported closed form for this series", QALC_STATUS_UNSUPPORTED};
+        return 0;
+    };
+    const auto divergent = [] {
+        runtimeFailure = {"Series diverges", QALC_STATUS_DIVERGENT, "complete"};
+        return 0;
+    };
+    if (from.isApproximate() || body.isApproximate() || !runtimeFailure.message.empty()) return unsupported();
+
+    if (const auto *limit = admissionLimit(body, eo, true)) {
+        runtimeFailure = {limit, QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    if (!seriesTermDefined(body, index, from.number(), eo) || indeterminate(body, eo, true)) return unsupported();
+    auto term = evaluated(body, eo);
+    if (c->aborted() || !runtimeFailure.message.empty()) return 0;
+    if (term.isApproximate()) return unsupported();
+    Number coefficient(1), ratio(1);
+    int reciprocalPower = 0;
+    bool factorial = false, geometric = false;
+    const size_t count = term.isMultiplication() ? term.size() : 1;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &factor = term.isMultiplication() ? term[i] : term;
+        if (factor.isNumber() && factor.number().isRational()) {
+            coefficient *= factor.number();
+        } else if (!geometric && factor.isPower() && factor[1] == index &&
+                   factor[0].isNumber() && factor[0].number().isRational()) {
+            geometric = true;
+            ratio = factor[0].number();
+        } else if (!reciprocalPower && !factorial && factor.isPower() && exactInteger(factor[1]) &&
+                   factor[1].number().isNegative()) {
+            if (factor[0] == index) {
+                if (factor[1].number().isLessThan(-12)) return unsupported();
+                reciprocalPower = -factor[1].number().intValue();
+            } else if (factor[1].isMinusOne() && isCall(factor[0], FUNCTION_ID_FACTORIAL) &&
+                       factor[0].size() == 1 && factor[0][0] == index) {
+                factorial = true;
+            } else return unsupported();
+        } else return unsupported();
+    }
+
+    if (term.isZero()) {
+        // Evaluation may have cancelled a divisor of the index.
+        if (body.contains(index)) return unsupported();
+        result.set(0);
+        return 1;
+    }
+    if (oversizedExact(MathStructure(ratio), 128) || oversizedExact(MathStructure(coefficient), 128)) {
+        runtimeFailure = {"Series coefficients exceed the calculation limit", QALC_STATUS_SIZE_LIMIT};
+        return 0;
+    }
+    if (ratio.isZero() || (factorial && from.number().isNegative()) ||
+        (reciprocalPower && !from.number().isPositive())) return unsupported();
+    if (reciprocalPower) {
+        if (geometric) return unsupported();
+        if (reciprocalPower == 1) return divergent();
+        // Euler's evaluations of zeta at the admitted positive even integers.
+        static constexpr std::pair<long, long> multiples[] = {
+            {1, 6}, {1, 90}, {1, 945}, {1, 9450}, {1, 93555}, {691, 638512875},
+        };
+        if (reciprocalPower % 2 || from.number().isGreaterThan(129)) return unsupported();
+        const auto [n, d] = multiples[reciprocalPower / 2 - 1];
+        result.set(c->getVariableById(VARIABLE_ID_PI));
+        result.raise(Number(reciprocalPower));
+        result.multiply(Number(n, d));
+        for (long k = 1; k < from.number().intValue(); ++k) {
+            Number omitted(k);
+            omitted.raise(Number(-reciprocalPower));
+            result.subtract(omitted);
+        }
+    } else if (factorial) {
+        if (from.number().isGreaterThan(128)) return unsupported();
+        result.set(c->getVariableById(VARIABLE_ID_E));
+        if (!ratio.isOne()) result.raise(ratio);
+        Number omitted(1);
+        for (long k = 0; k < from.number().intValue(); ++k) {
+            result.subtract(omitted);
+            omitted *= ratio;
+            omitted /= Number(k + 1);
+        }
+    } else {
+        if (!ratio.isLessThan(1) || !ratio.isGreaterThan(-1)) return divergent();
+        if (from.number().isLessThan(-128) || from.number().isGreaterThan(128)) return unsupported();
+        Number first(ratio);
+        first.raise(from.number());
+        result.set(first / (Number(1) - ratio));
+    }
+    if (!coefficient.isOne()) result.multiply(coefficient);
+    result.eval(eo);
+    return c->aborted() ? 0 : 1;
+}
+
 struct InterpolationDataScope {
     static thread_local bool active;
     InterpolationDataScope() { active = true; }
@@ -2059,6 +2202,53 @@ static bool vectorOperand(const MathStructure &value) {
     for (size_t i = 0; i < value.size(); ++i)
         if (value[i].isVector()) return false;
     return true;
+}
+
+static bool symbolicIntegerSource(const MathStructure &source, const QalcRequest &request,
+                                  std::vector<MathStructure> &binders) {
+    if (std::find(binders.begin(), binders.end(), source) != binders.end()) return false;
+    if (source.isSymbolic() || (source.isNumber() && source.number().isComplex())) return true;
+    if (source.isVariable()) {
+        if (!source.variable()->isKnown()) return true;
+        const auto &name = source.variable()->referenceName();
+        for (const auto &[alias, retained] : request.bindings)
+            if (alias == name) return retained->derivedInteger || (!retained->exact.isNumber() || !retained->exact.number().isRational());
+        return true;
+    }
+    if (source.isFunction()) {
+        const int id = source.function()->id();
+        if ((id >= FUNCTION_ID_SIN && id <= FUNCTION_ID_ATAN2) ||
+            (id >= FUNCTION_ID_ZETA && id <= FUNCTION_ID_POLYLOG) ||
+            (id >= FUNCTION_ID_LOGINT && id <= FUNCTION_ID_INCOMPLETE_BETA)) return true;
+        const auto &name = source.function()->referenceName();
+        if (name == "log10" || name == "log2" || name == "sec" || name == "csc" || name == "cot" ||
+            name == "asec" || name == "acsc" || name == "acot" || name == "sech" || name == "csch" || name == "coth") return true;
+        switch (id) {
+            case FUNCTION_ID_CIS: case FUNCTION_ID_EXP: case FUNCTION_ID_LOG: case FUNCTION_ID_LOGN:
+            case FUNCTION_ID_LAMBERT_W: case FUNCTION_ID_ERFINV: return true;
+            case FUNCTION_ID_BIN: case FUNCTION_ID_OCT: case FUNCTION_ID_HEX: case FUNCTION_ID_BASE:
+                return false; // Their digit operands are text, not math symbols.
+            case FUNCTION_ID_DEGREE: case FUNCTION_ID_L_DEGREE:
+                return false; // A degree is a count, not a simplified expression.
+            case FUNCTION_ID_COEFF: case FUNCTION_ID_L_COEFF: case FUNCTION_ID_T_COEFF:
+            case FUNCTION_ID_SUM: case FUNCTION_ID_PRODUCT: {
+                size_t binder = 1;
+                if (isCall(source, FUNCTION_ID_COEFF)) binder = 2;
+                if (isCall(source, FUNCTION_ID_SUM) || isCall(source, FUNCTION_ID_PRODUCT)) binder = 3;
+                binders.push_back(source.size() > binder ? source[binder] : MathStructure(shared()->getVariableById(VARIABLE_ID_X)));
+                const bool symbolicOperand = source.size() && symbolicIntegerSource(source[0], request, binders);
+                binders.pop_back();
+                if (symbolicOperand) return true;
+                for (size_t i = 1; i < source.size(); ++i)
+                    if (i != binder && symbolicIntegerSource(source[i], request, binders)) return true;
+                return false;
+            }
+            default: break;
+        }
+    }
+    for (size_t i = 0; i < source.size(); ++i)
+        if (symbolicIntegerSource(source[i], request, binders)) return true;
+    return false;
 }
 
 static bool authoredUncertainty(const MathStructure &parsed);
@@ -2651,6 +2841,12 @@ public:
             exact.approximation = APPROXIMATION_EXACT;
             const auto from = evaluated(arguments[1], exact), to = evaluated(arguments[2], exact);
             if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
+            const auto index = arguments[3].isUndefined() ? MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X))
+                                                         : arguments[3];
+            if constexpr (!product) {
+                if (exactInteger(from) && to.isNumber() && to.number().isPlusInfinity())
+                    return infiniteSum(result, arguments[0], index, from, exact);
+            }
             if (!exactInteger(from) || !exactInteger(to)) {
                 if (from.containsUnknowns() || to.containsUnknowns() || symbolic(from) || symbolic(to))
                     runtimeFailure = {product ? "Finite products need numeric bounds" : "Finite sums need numeric bounds",
@@ -2666,8 +2862,6 @@ public:
                 result.set(product ? 1 : 0);
                 return 1;
             }
-            const auto index = arguments[3].isUndefined() ? MathStructure(CALCULATOR->getVariableById(VARIABLE_ID_X))
-                                                         : arguments[3];
             result.set(product ? 1 : 0);
             for (Number i = from.number(); i.isLessThanOrEqualTo(to.number()); i += 1) {
                 if (CALCULATOR->aborted() || !runtimeFailure.message.empty()) return 0;
@@ -4448,15 +4642,13 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
         }
         return 1;
     }
-    if (eig && (upper || lower)) {
-        if (numeric) {
-            result.clearVector();
-            for (size_t i = 0; i < rows; ++i) result.addChild(a[i][i]);
-            approximate |= session && session->owner().approximateInput;
-            usedSpectrumEstimate |= approximate;
-            if (estimate) *estimate = approximate;
-            return 1;
-        }
+    if (eig && (upper || lower) && (numeric || !approximate && !hasUnit(a) && a.containsUnknowns())) {
+        result.clearVector();
+        for (size_t i = 0; i < rows; ++i) result.addChild(a[i][i]);
+        approximate |= session && session->owner().approximateInput;
+        usedSpectrumEstimate |= approximate;
+        if (estimate) *estimate = approximate;
+        return 1;
     }
     if (eig && certifiedSpectrum && rational && !usedSpectrumEstimate && !session->owner().approximateInput &&
         rows <= linear::spectrumDegreeLimit &&
@@ -4512,9 +4704,38 @@ static int calculateMatrix(linear::Operation operation, MathStructure &result, c
             if (CALCULATOR->aborted()) return 0;
             return calculateSpectrum(result, a, {}, options, estimate);
         }
-        if (inverse && rows <= 3 && a.invertMatrix(eo)) {
-            result = std::move(a);
-            return 1;
+        if (inverse && rows <= 3) {
+            MathStructure determinant;
+            a.determinant(determinant, eo);
+            if (determinant.isZero()) {
+                runtimeFailure = {"Matrix has no inverse", QALC_STATUS_UNDEFINED};
+                return 0;
+            }
+            if (determinant.isUndefined() || CALCULATOR->aborted()) return 0;
+            result.clearVector();
+            for (size_t row = 0; row < rows; ++row) {
+                MathStructure entries;
+                entries.clearVector();
+                for (size_t column = 0; column < columns; ++column) {
+                    MathStructure cofactor(1);
+                    if (rows > 1) {
+                        MathStructure minor;
+                        minor.clearVector();
+                        for (size_t r = 0; r < rows; ++r) if (r != column) {
+                            MathStructure cells;
+                            cells.clearVector();
+                            for (size_t c = 0; c < columns; ++c) if (c != row) cells.addChild(a[r][c]);
+                            minor.addChild(cells);
+                        }
+                        minor.determinant(cofactor, eo);
+                    }
+                    if ((row + column) % 2 && !cofactor.isZero()) cofactor.negate();
+                    if (!cofactor.isZero() && !determinant.isOne()) cofactor.divide(determinant);
+                    entries.addChild(cofactor);
+                }
+                result.addChild(entries);
+            }
+            return !CALCULATOR->aborted();
         }
         runtimeFailure = {determinant ? "Symbolic determinants are limited to 3×3"
             : charpoly ? "Characteristic polynomial needs exact rational entries"
@@ -8922,7 +9143,8 @@ public:
         else if (value.pairedScalar == PairedScalar::geometry) out << "paired-geometry ";
         else if (value.pairedScalar == PairedScalar::statistics) out << "paired-statistics ";
         else if (value.pairedScalar == PairedScalar::derived) out << "paired-derived ";
-        else out << (value.algebra ? "algebra " : value.boolean ? "boolean " : "value ");
+        else out << (value.algebra ? "algebra " : value.boolean ? "boolean " :
+                     value.derivedInteger ? "derived-integer " : "value ");
         const auto &exact = value.spectrumEnclosures ? *value.spectrumEnclosures : value.exact;
         if (!writeNode(out, exact, 0) || out.tellp() > maxBytes) return {};
         return out.str();
@@ -9097,6 +9319,7 @@ public:
             if (!(in >> value.integralError) || !std::isfinite(value.integralError) || value.integralError < 0) return {};
         }
         else if (kind == "boolean") value.boolean = true;
+        else if (kind == "derived-integer") value.derivedInteger = true;
         else if (kind == "integer-predicate") {
             value.boolean = true;
             value.integerForm = IntegerForm::boolean;
@@ -9164,6 +9387,7 @@ public:
                 value.spectrumEnclosures = std::make_shared<MathStructure>(value.exact);
         } else if (!readNode(in, shared(), value.exact, 0)) return {};
         if (value.boolean && !value.exact.isZero() && !value.exact.isOne()) return {};
+        if (value.derivedInteger && !exactInteger(value.exact)) return {};
         if (!value.solutionVariable.empty() && !value.exact.isVector()) return {};
         const auto &exact = value.exact;
         if (value.pairedScalar != PairedScalar::none && (exact.containsUnknowns() || !exact.representsReal(true) ||
@@ -9554,19 +9778,22 @@ static int checkedLimit(MathStructure &result, const MathStructure &arguments, c
         }
         direction = point.number().isMinusInfinity() ? -1 : 1;
     }
-    if (infinite || (point.isNumber() && point.number().isRational())) {
+    auto rationalLimit = [&](const MathStructure &operand) -> std::optional<polynomial::Limit> {
+        if (!infinite && (!point.isNumber() || !point.number().isRational())) return {};
         PolynomialSyntax syntax{c, nullptr, options};
         syntax.limitVariable = name;
-        const auto expression = syntax.read(body);
-        if (expression && hasIntegerPowers(*expression) &&
-            (syntax.variables.empty() || syntax.variables == std::set<std::string>{name})) {
-            constexpr auto degree = polynomial::realSetDegreeLimit;
-            if (oversizedExact(point, 256) || !PolynomialAdmission({name}, 2 * degree, degree).accepts(*expression)) {
-                runtimeFailure = {"Limit exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
-                return 0;
-            }
-            const auto at = infinite ? std::nullopt : std::optional(mpq_class(point.number().internalRational()));
-            const auto limit = polynomial::rationalLimit(*expression, name, at, direction);
+        const auto expression = syntax.read(operand);
+        if (!expression || !hasIntegerPowers(*expression) ||
+            (!syntax.variables.empty() && syntax.variables != std::set<std::string>{name})) return {};
+        constexpr auto degree = polynomial::realSetDegreeLimit;
+        if (oversizedExact(point, 256) || !PolynomialAdmission({name}, 2 * degree, degree).accepts(*expression))
+            return polynomial::Limit{polynomial::Limit::Kind::tooLarge};
+        const auto at = infinite ? std::nullopt : std::optional(mpq_class(point.number().internalRational()));
+        return polynomial::rationalLimit(*expression, name, at, direction);
+    };
+    if (infinite || (point.isNumber() && point.number().isRational())) {
+        if (const auto answer = rationalLimit(body)) {
+            const auto &limit = *answer;
             using Kind = polynomial::Limit::Kind;
             switch (limit.kind) {
                 case Kind::finite: result.set(rationalNumber(limit.value)); return 1;
@@ -9584,6 +9811,26 @@ static int checkedLimit(MathStructure &result, const MathStructure &arguments, c
                 case Kind::tooLarge:
                     runtimeFailure = {"Limit exceeds the calculation size limit", QALC_STATUS_SIZE_LIMIT};
                     return 0;
+            }
+        }
+    }
+    // For u -> 0 the base 1+u is eventually positive, and
+    // log(1+u)/u tends to 1. Thus (1+u)^v tends to exp(lim(u*v)).
+    if (body.isPower() && body.size() == 2) {
+        auto increment = body[0];
+        increment.subtract(MathStructure(1));
+        using Kind = polynomial::Limit::Kind;
+        const auto small = rationalLimit(increment);
+        if (small && small->kind == Kind::finite && small->value == 0) {
+            increment.multiply(body[1]);
+            const auto exponent = rationalLimit(increment);
+            if (exponent && exponent->kind == Kind::finite) {
+                if (exponent->value == 0) result.set(1);
+                else {
+                    result.set(c->getVariableById(VARIABLE_ID_E));
+                    if (exponent->value != 1) result.raise(rationalNumber(exponent->value));
+                }
+                return 1;
             }
         }
     }
@@ -10330,12 +10577,18 @@ static std::optional<MathStructure> denestedRadical(const MathStructure &value) 
         if (const auto exact = rationalSquareRoot(radicand)) return MathStructure(rationalNumber(*exact));
         MathStructure root(rationalNumber(radicand));
         root.raise(Number(1, 2));
+        auto exact = EvaluationOptions{};
+        exact.approximation = APPROXIMATION_EXACT;
+        root.eval(exact);
         return root;
     };
     auto result = termRoot(u);
     auto other = termRoot(v);
     if (term.coefficient < 0) other.negate();
-    result.add(other);
+    if (other.isNumber() && term.coefficient > 0 && !result.isNumber()) {
+        other.add(result);
+        result = std::move(other);
+    } else result.add(other);
     if (scale != 1) result.multiply(rationalNumber(scale));
     return result;
 }
@@ -10649,6 +10902,69 @@ class RetainedDomain {
         } else add(conditions, makeCondition(m));
     }
 
+    // Resolve small matrix expressions without speculatively running arbitrary
+    // callbacks. This happens before a surrounding substitution can erase
+    // a restriction.
+    std::optional<MathStructure> inverseOperand(const MathStructure &m, unsigned depth = 0) {
+        if (depth > 8 || calculator->aborted()) return {};
+        if (m.isVector()) return m;
+        if (m.size() == 1 && (isCall(m, FUNCTION_ID_TRANSPOSE) || isCall(m, FUNCTION_ID_ADJOINT))) {
+            auto operand = inverseOperand(m[0], depth + 1);
+            if (!operand) return {};
+            if (vectorOperand(*operand)) *operand = matrixRow(*operand);
+            if (!operand->isMatrix() || operand->rows() > 3 || operand->columns() > 3) return {};
+            if (isCall(m, FUNCTION_ID_TRANSPOSE)) operand->transposeMatrix();
+            else if (!operand->adjointMatrix(options)) return {};
+            return operand;
+        }
+        if (isCall(m, FUNCTION_ID_VECTOR) && m.size() <= 3) {
+            MathStructure vector;
+            vector.clearVector();
+            for (size_t i = 0; i < m.size(); ++i) {
+                const auto child = inverseOperand(m[i], depth + 1);
+                vector.addChild(child ? *child : m[i]);
+            }
+            return vector;
+        }
+        if (isCall(m, FUNCTION_ID_MATRIX) && m.size() == 3 && exactInteger(m[0]) && exactInteger(m[1]) &&
+            m[0].number().isPositive() && !m[0].number().isGreaterThan(3) && m[0] == m[1]) {
+            const auto entries = inverseOperand(m[2], depth + 1);
+            const auto size = m[0].number().intValue();
+            if (!entries || !vectorOperand(*entries) || entries->size() != size_t(size * size)) return {};
+            MathStructure matrix;
+            matrix.clearVector();
+            for (long r = 0; r < size; ++r) {
+                MathStructure row;
+                row.clearVector();
+                for (long c = 0; c < size; ++c) row.addChild((*entries)[r * size + c]);
+                matrix.addChild(row);
+            }
+            return matrix;
+        }
+        if (m.isPower() && (!exactInteger(m[1]) || m[1].number().isNegative() ||
+                            m[1].number().isGreaterThan(3))) return {};
+        if (m.isAddition() || m.isMultiplication() || m.isPower() || m.isNegate()) {
+            auto prepared = m;
+            bool hasMatrix = false;
+            for (size_t i = 0; i < m.size(); ++i) {
+                if (auto child = inverseOperand(m[i], depth + 1)) {
+                    if (!child->isMatrix() || child->rows() > 3 || child->columns() > 3) return {};
+                    prepared[i].set(*child);
+                    prepared.childUpdated(i + 1);
+                    hasMatrix = true;
+                } else if (!m[i].isRationalPolynomial() || mayProduceMatrix(m[i])) return {};
+            }
+            if (hasMatrix) {
+                auto exact = options;
+                exact.approximation = APPROXIMATION_EXACT;
+                exact.assume_denominators_nonzero = false;
+                auto value = evaluated(prepared, exact);
+                if (value.isMatrix()) return value;
+            }
+        }
+        return {};
+    }
+
     void collect(const MathStructure &m, Conditions &conditions, bool rewrites, bool inScope = true, bool derivative = false) {
         if (calculator->aborted() || violated || tooLarge) return;
         inScope = inScope && !rewriteScopeBoundary(m);
@@ -10708,8 +11024,33 @@ class RetainedDomain {
                 add(conditions, makeCondition(guard));
             }
         }
+        // Inverting a matrix introduces a determinant divisor that is absent
+        // from the authored syntax. Collect it before replacements and copies.
+        const MathStructure *inverse = isCall(m, FUNCTION_ID_INVERSE) && m.size() == 1 ? &m[0] :
+            m.isPower() && m.size() == 2 && exactInteger(m[1]) && m[1].number().isNegative() ? &m[0] : nullptr;
+        if (inverse) {
+            auto expanded = *inverse;
+            if (!request.bindings.empty()) expandGuardBindings(expanded, calculator, request);
+            // det(A^n) is nonzero exactly when det(A) is, for nonzero
+            // integer n. Reuse A here without expanding a symbolic power.
+            const auto &base = expanded.isPower() && exactInteger(expanded[1]) && !expanded[1].isZero()
+                ? expanded[0] : expanded;
+            auto operand = guarded_rewrite::fits(calculator, base) ? inverseOperand(base) : std::nullopt;
+            if (operand && vectorOperand(*operand)) *operand = matrixRow(*operand);
+            if (operand && operand->isMatrix() && operand->rows() == operand->columns() && operand->rows() <= 3 &&
+                variableDependent(*operand)) {
+                MathStructure determinant;
+                auto exact = options;
+                exact.approximation = APPROXIMATION_EXACT;
+                exact.assume_denominators_nonzero = false;
+                operand->determinant(determinant, exact);
+                if (!determinant.isUndefined()) addDivisor(determinant, conditions);
+            } else if (!operand && isCall(m, FUNCTION_ID_INVERSE) && !mayProduceMatrix(expanded)) {
+                addDivisor(expanded, conditions);
+            }
+        }
         const auto *denominator = solving && m.isPower() && m.size() == 2 && m[1].isZero() ? &m[0] : divisor(m);
-        if (denominator) {
+        if (denominator && !(inverse && mayProduceMatrix(*inverse))) {
             auto expanded = *denominator;
             if (!request.bindings.empty()) expandGuardBindings(expanded, calculator, request);
             if (degrees) applyAngleDefaults(calculator, expanded, true);
@@ -13867,13 +14208,23 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             evidence->significantFigures = 6;
         }
     }
-    if (!formatOnly && units.empty() && !boolean && !compare && solve_variable.empty() && result.isApproximate() &&
+    bool normalizedDenested = false;
+    if (!formatOnly && units.empty() && !boolean && !compare && solve_variable.empty() &&
         !request.approximateInput && !approximate_binding) {
-        const auto recovered = recoverDenestableRoot(parsed, eo);
+        const auto denested = result.isApproximate() ? recoverDenestableRoot(parsed, eo) : denestedRadical(result);
         if (c->aborted()) return nullptr;
-        if (recovered) result = *recovered;
+        if (denested) {
+            result = *denested;
+            normalizedDenested = true;
+        }
     }
     const bool original_integer = !boolean && result.isInteger() && !result.isApproximate();
+    std::vector<MathStructure> integerBinders;
+    const bool derivedInteger = original_integer &&
+        (formatOnly ? request.formatted->derivedInteger : symbolicIntegerSource(parsed, request, integerBinders));
+    if (evidence) evidence->derivedInteger = derivedInteger;
+    const bool factorableInteger = original_integer && !derivedInteger &&
+        !result.isZero() && !result.isOne() && !result.isMinusOne();
     const bool roman = original_integer && result.number().isGreaterThan(0) && !result.number().isGreaterThan(9999);
     bool real = !boolean && !result.containsUnknowns() && (result.representsReal() || (limitCall && !result.isInfinity()));
     if (!formatOnly && !boolean && !real && !result.isVector() && !result.containsUnknowns()) {
@@ -13909,7 +14260,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 evidence->kind = "exact-real";
                 real = true;
             } else if (alreadyDenestedRadical(exact)) {
-                evidence->rewriteOffers |= guarded_rewrite::alreadyDenested;
+                evidence->rewriteOffers |= normalizedDenested ? guarded_rewrite::denested : guarded_rewrite::alreadyDenested;
                 evidence->kind = "exact-real";
                 real = true;
             }
@@ -13954,7 +14305,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     }
     bool factored = false;
     if (factor || form == 4) {
-        if (original_integer) {
+        if (original_integer && !factorableInteger && evidence) {
+            sanity_warning = derivedInteger ? "Factored needs an integer expression" :
+                result.isZero() ? "Zero has no prime factorization" : "Factored needs an integer with magnitude at least 2";
+        } else if (original_integer) {
             if (result.isZero() && (!canonical || form == 4))
                 sanity_warning = "Zero has no prime factorization";
             factored = true;
@@ -14435,6 +14789,10 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         radicalDisplay(result, display, po, canonical || rationalize);
     if (solve_variable.empty() && !normalizedRadical && !(form == 0 && po.base == BASE_DECIMAL &&
         exactAngleDisplay(c, result, display, po, exactAngle))) display.format(po);
+    const bool denestedDisplay = normalizedDenested && form == 0 ||
+        formatOnly && evidence->rewriteView == QALC_FORM_DENESTED;
+    if (denestedDisplay && display.isAddition() && display.size() == 2 &&
+        display[1].isNumber() && display[1].number().isPositive()) display.swapChildren(1, 2);
     if (result.isMatrix() && result.rows() == 1) {
         MathStructure row;
         row.clearVector();
@@ -14491,7 +14849,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         : boolean ? (result.isOne() ? "true" : "false") : !exactAngle.empty() ? exactAngle : display.print(text_options);
     if (exactErf && form == 0 && display.isDivision() && display[0].isMultiplication() && display[1].isNumber())
         answer = display[0].print(text_options) + " ∕ " + display[1].print(text_options);
-    if (formatOnly && evidence->rewriteView == QALC_FORM_DENESTED) {
+    if (denestedDisplay) {
         const std::string root = "√(";
         for (size_t at = 0; (at = answer.find(root, at)) != std::string::npos; ++at) {
             const auto digit = at + root.size();
@@ -14707,6 +15065,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         retained->distribution = distribution;
         if (evidence) retained->pairedScalar = evidence->pairedScalar;
         retained->antiderivative = antiderivative;
+        retained->derivedInteger = derivedInteger;
         retained->authoredAngleUncertainty = evidence && evidence->authoredAngleUncertainty;
         *value = retained;
     }
@@ -15102,6 +15461,7 @@ static void evaluateTyped(QalcRequest *request, const char *expression, const Qa
     };
     if (evidence.mixedFamily) json += "\"mixedFamily\":" + std::to_string(evidence.mixedFamily) + ',';
     offer("integer", flags & 2);
+    if (evidence.derivedInteger) offer("derivedInteger", true);
     if (std::strcmp(kind, "angle") == 0) {
         offer("dms", evidence.dmsAvailable);
         offer("dmsEquivalent", evidence.dmsEquivalent);

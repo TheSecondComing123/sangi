@@ -359,7 +359,8 @@ struct MathView: View {
                         .stroke(i == 0 ? Theme.ink : Theme.ink3,
                                 style: StrokeStyle(lineWidth: i == 0 ? 1.8 : 1.6, dash: dash[i % dash.count]))
                         .frame(width: 22, height: 4)
-                        InputMath(source: curves[i].label, size: Theme.bodySize * scale, compact: true)
+                        InputMath(source: curves[i].label, size: Theme.bodySize * scale,
+                                  variables: [Reading.plotVariable(in: curves[i].label[...])], compact: true)
                     }
                 }
             }

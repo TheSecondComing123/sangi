@@ -28,6 +28,9 @@ enum Status: Equatable {
         if answer.nativeStatus == QALC_STATUS_LIMIT_DNE {
             return StatusInfo(code: "limit-does-not-exist", message: "Limit does not exist")
         }
+        if answer.nativeStatus == QALC_STATUS_DIVERGENT, answer.message == "Series diverges" {
+            return StatusInfo(code: "divergent", message: "Series diverges")
+        }
         return solveOutcome(answer)
     }
 
@@ -82,7 +85,8 @@ enum Status: Equatable {
             return .error(AttributedString(message))
         }
         if (!isError && (message.hasPrefix("Read as ") || message.hasPrefix("Pasted with condition ") || message.hasPrefix("Prime factors: "))) ||
-            message == "No supported rewrite found" || message == "Symbolic trig calculus in degrees isn't supported yet" {
+            message == "No supported rewrite found" || message == "Continued fraction is not available yet" ||
+            message == "Symbolic trig calculus in degrees isn't supported yet" {
             return .info(AttributedString(message))
         }
         if message.hasPrefix("Every "), message.hasSuffix(" is a solution") { return .warning(AttributedString(message)) }

@@ -385,7 +385,8 @@ import Testing
     for (source, expected) in cases {
         let result = await resolver.evaluate(EvaluationInput(source))
         #expect(result.status.successful && result.view?.text == expected, Comment(rawValue: source))
-        #expect(result.rowForms == [.exact, .hex, .binary, .factored])
+        let forms: [FormID] = ["0", "1", "−1"].contains(expected) ? [.exact, .latex] : [.exact, .hex, .binary, .factored]
+        #expect(result.rowForms == forms, Comment(rawValue: source))
     }
     for source in ["bitcmp(16,4)", "bitcmp(-9,4)", "2+bitcmp(2^4,4)", "0*bitcmp(16,4)", "1 << 2000001",
                    "popcount(-1)", "0*(1.5&2)", "1.5|2", "~1.5"] {

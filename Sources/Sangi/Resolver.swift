@@ -589,10 +589,18 @@ struct Resolver: Sendable {
             return resolution
         }
         if let requested {
-            if answer.message == "Factored needs a whole number", requested.form == .factored {
+            if requested.form == .factored, Self.isTrivialInteger(answer) || answer.native?.offers.derivedInteger == true {
                 resolution = await selectDefault(defaultSelection, of: resolution)
                 resolution.selectedBy = .fallback
-                resolution.status.info = StatusInfo(code: "form-not-applicable", message: answer.message!)
+                resolution.status.info = StatusInfo(code: "form-not-applicable",
+                    message: Self.unavailable(.factored, source: answer, language: input.codeLanguage))
+                return resolution
+            }
+            if requested.form == .factored, let message = answer.message,
+               message.hasPrefix("Factored needs") || message == "Zero has no prime factorization" {
+                resolution = await selectDefault(defaultSelection, of: resolution)
+                resolution.selectedBy = .fallback
+                resolution.status.info = StatusInfo(code: "form-not-applicable", message: message)
                 return resolution
             }
             let explicit = await view(requested, of: resolution)
@@ -686,7 +694,7 @@ struct Resolver: Sendable {
            Self.acceptsRadix(source), !offered.contains(.base) { offered.named.append(.base) }
         let choice = offered.order.first { $0.id == form } ?? offered.named.first { $0.id == form }
         let precision = request.parameter?.precisionLabel != nil
-        let eligible = form == .binaryWidth || choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
+        let eligible = form == .binaryWidth && source.native?.offers.derivedInteger != true || choice.map { offered.contains($0) } == true && (!precision || Self.acceptsPrecision(source))
         var shown: RenderedView?
         var refusal: String?
         if eligible {
@@ -925,6 +933,10 @@ struct Resolver: Sendable {
         return switch form {
         case .factored where source.isCharacteristicPolynomial:
             "This polynomial has no Factored view"
+        case .factored where isTrivialInteger(source):
+            source.text == "0" ? "Zero has no prime factorization" : "Factored needs an integer with magnitude at least 2"
+        case _ where [.hex, .binary, .octal, .base, .binaryWidth, .factored].contains(form) && source.native?.offers.derivedInteger == true:
+            "\(form.label) needs an integer expression"
         case .hex where !plainNumber, .binary where !plainNumber:
             "\(form.label) needs a plain number"
         case .hex, .binary, .factored:
@@ -995,16 +1007,21 @@ struct Resolver: Sendable {
     }
 
     private static func acceptsRadix(_ answer: Answer) -> Bool {
-        answer.isInteger || answer.native?.kind == .rational && answer.retainedFidelity == .exact
+        answer.isInteger && answer.native?.offers.derivedInteger != true ||
+            answer.native?.kind == .rational && answer.retainedFidelity == .exact
     }
 
     static func offers(for exact: Answer, code: String?, requested: FormID? = nil) -> FormOffers {
         var offers = baseOffers(for: exact, code: code, requested: requested)
-        if exact.verifiedMachineWord || exact.isInteger && exact.machineWord?.isValid == true {
+        if exact.verifiedMachineWord || exact.isInteger && acceptsRadix(exact) && exact.machineWord?.isValid == true {
             offers.row.append(.binaryWidth)
             offers.order.append(.binaryWidth)
         }
         return offers
+    }
+
+    private static func isTrivialInteger(_ answer: Answer) -> Bool {
+        answer.isInteger && ["0", "1", "−1", "-1"].contains(answer.text)
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
@@ -1028,8 +1045,9 @@ struct Resolver: Sendable {
                 else if exact.hasDecimal || requested == .decimal || exact.authoredForm == .decimal { order }
                 else { [.exact, .latex] }
             let authored = exact.authoredForm?.id
-            let integerForms: [AnswerForm] = exact.isInteger
-                ? [.hex, .binary, .octal, .factors] + (exact.supportsRoman ? [.roman] : []) : []
+            let integerForms: [AnswerForm] = exact.isInteger && acceptsRadix(exact)
+                ? [.hex, .binary, .octal] + (isTrivialInteger(exact) ? [] : [.factors]) +
+                  (exact.supportsRoman ? [.roman] : []) : []
             let named = integerForms.filter { $0.id == requested || $0.id == authored }
             return FormOffers(row: row, named: named, order: order)
         }
@@ -1171,13 +1189,15 @@ struct Resolver: Sendable {
         }
         let solution = exact.native?.kind == .solutions || exact.isSolve
         let matrix = exact.tree?.matrixRows != nil
-        let integer = exact.isInteger && hasExactView(exact)
+        let integer = exact.isInteger && hasExactView(exact) && acceptsRadix(exact)
+        let trivialInteger = isTrivialInteger(exact)
+        let integerRow = integer && !trivialInteger
         let statistics = exact.native?.statistics == true
         let compactRealRow = exact.isDefiniteCalculus || statistics
         var forms: [AnswerForm] = if compactRealRow || matrix || solution {
             [.exact, .decimal, .latex]
         } else {
-            integer ? AnswerForm.integer : AnswerForm.result
+            integerRow ? AnswerForm.integer : AnswerForm.result
         }
         if let index = forms.firstIndex(of: .exact) { forms[index] = exactChoice(for: exact) }
         if exact.native?.offers.mixed == true, let index = forms.firstIndex(of: .fraction) {
@@ -1194,10 +1214,11 @@ struct Resolver: Sendable {
             if !compactRealRow || requested == .scientific || authored == .scientific {
                 if exact.decimalDigitCount >= 16 { forms.append(.scientific) }
             }
-            for form in [AnswerForm.hex, .binary, .factors] where compactRealRow &&
+            let alternatives: [AnswerForm] = [.hex, .binary] + (trivialInteger ? [] : [.factors])
+            for form in alternatives where (compactRealRow || trivialInteger) &&
                 (requested == form.id || authored == form) { named.append(form) }
-            if !compactRealRow || requested == .octal || authored == .octal { named.append(.octal) }
-            if exact.supportsRoman, !compactRealRow || requested == .roman || authored == .roman { named.append(.roman) }
+            if !compactRealRow && !trivialInteger || requested == .octal || authored == .octal { named.append(.octal) }
+            if exact.supportsRoman, !compactRealRow && !trivialInteger || requested == .roman || authored == .roman { named.append(.roman) }
             if (requested == .latex || authored == .latex), exact.tree != nil, !forms.contains(.latex) {
                 named.append(.latex)
             }
@@ -1223,7 +1244,8 @@ struct Resolver: Sendable {
             if requested == .engineering || authored == .engineering { named.append(.engineering) }
         }
         if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
-        if let request = exact.radixRequest, request.form == .base, exact.message?.contains("needs") != true {
+        if let request = exact.radixRequest, request.form == .base, exact.message?.contains("needs") != true,
+           exact.native?.offers.derivedInteger != true {
             let applicable = if case .base(let base) = request.parameter, !integer && !exact.isQuantity {
                 exact.verifiedFractionRadix == base ||
                     exact.native?.offers.offersRadixFraction(base == 2 ? .binary : base == 8 ? .octal : base == 16 ? .hex : .base) == true

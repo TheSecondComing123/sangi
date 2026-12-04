@@ -137,7 +137,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     #expect(MathNode.divide(.number("1"), .number("2")).code(.python) == #"__import__("fractions").Fraction(1, 2)"#)
 }
 
-@Test(arguments: [("-360", "24 divisors"), ("-13", "2 divisors"), ("1", "1 divisor")])
+@Test(arguments: [("-360", "24 divisors"), ("-13", "2 divisors")])
 @MainActor func factorNotes(_ input: String, _ note: String) async throws {
     let model = BarModel()
     model.input = input

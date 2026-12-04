@@ -277,7 +277,7 @@ enum Suggestion: Identifiable {
     }
 
     @MainActor var announcement: String {
-        if case .recent(let row) = self { return "\(InputSyntax(row.input, logReading: row.logReading).spoken), Recent, \(row.spoken)" }
+        if case .recent(let row) = self { return "\(InputSyntax(row.input, logReading: row.logReading, wordSpans: row.wordSpans ?? []).spoken), Recent, \(row.spoken)" }
         if case .variable(let definition) = self { return "\(definition.name), \(description)" }
         if case .unit(let unit, let answer?) = self { return "\(unit.name), \(answer.spoken)" }
         if case .form(_, let answer, _) = self {
