@@ -39,7 +39,7 @@
   {"expect":{"clipboard":"5"}},
   {"key":"cmd-a"},
   {"paste":"conjtranspose([1+i,2;3,i])"},
-  {"snap":{"name":"conjugate-transpose","expect":{"answer":"[(1 − i)  3; 2  −i]","form":"Exact","forms":["Exact","Decimal","LaTeX","More ▾"],"status":null,"spokenContains":["2 by 2 matrix"]}}},
+  {"snap":{"name":"conjugate-transpose","expect":{"answer":"[(1 − i)  3; 2  −i]","form":"Exact","forms":["Exact","LaTeX","More ▾"],"status":null,"spokenContains":["2 by 2 matrix"]}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"[[1 - i, 3], [2, -i]]","clipboardPayload":true}}
 ]

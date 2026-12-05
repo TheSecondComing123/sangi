@@ -180,7 +180,6 @@
       "selectedForm": "exact",
       "rowForms": [
         "exact",
-        "decimal",
         "latex"
       ],
       "answer": "[(1 − i)  3; 2  −i]",

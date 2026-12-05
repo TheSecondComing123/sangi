@@ -2,7 +2,7 @@
   {"type":"sqrt(8) + 1/3"},
   {"wait":"idle"},
   {"expect":{"answer":"2 ⋅ √(2) + 1 ∕ 3","status":null,"approximate":false}},
-  {"snap":"root-and-fraction"},
+  {"snap":{"name": "root-and-fraction", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key":"esc"},
   {"type":"factor 360"},
   {"expect":{"answer":"2³ ⋅ 3² ⋅ 5","form":"Factored"}},

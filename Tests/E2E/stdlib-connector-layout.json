@@ -1,0 +1,23 @@
+[
+  {"paste":"convert ((sqrt(144)+5/7) * 3 + 7/9) ft to cm to mm"},
+  {"snap":{"name":"conversion-chain","expect":{"status":null,"visibleInputGlyphs":["convert","144","mm"],"barWidth":680}}},
+  {"key":"cmd-a"},
+  {"paste":"solve (9x^3+543x^2-1234x+7777)/(x^2+9x+20) = 11 for x"},
+  {"snap":{"name":"solve-binder","expect":{"status":"No root found in −20…20","suggestions":[],"ghost":"","visibleInputGlyphs":["solve","7777","for","𝑥"]}}},
+  {"key":"cmd-a"},
+  {"paste":"is (1/3 + 2/3)^11 = 1?"},
+  {"snap":{"name":"comparison-question","expect":{"form":"true/false","answer":"true","visibleInputGlyphs":["is","11","?"]}}},
+  {"setting":{"textSize":200}},
+  {"key":"cmd-a"},
+  {"paste":"convert ((sqrt(144)+5/7) * 3 + 7/9) ft to cm to mm"},
+  {"snap":{"name":"conversion-chain-200","expect":{"status":null,"visibleInputGlyphs":["convert","144","mm"],"barWidth":680,"fitsSmallScreen":true}}},
+  {"key":"cmd-a"},
+  {"paste":"differentiate ((x^12+3x^9-8x^3)/(x^2+7)) with respect to x"},
+  {"snap":{"name":"derivative-binder-200","expect":{"status":null,"suggestions":[],"visibleInputGlyphs":["differentiate","12","with","respect","𝑥"],"fitsSmallScreen":true}}},
+  {"key":"cmd-a"},
+  {"paste":"(sqrt(81)+sqrt(100)+sqrt(121)+sqrt(144)+sqrt(169))/17 as mixed"},
+  {"snap":{"name":"mixed-form-200","expect":{"form":"Mixed","status":null,"visibleInputGlyphs":["81","169","mixed"],"fitsSmallScreen":true}}},
+  {"key":"cmd-a"},
+  {"paste":"sqrt(211) as cf"},
+  {"snap":{"name":"long-period-200","expect":{"form":"Continued fraction","status":null,"visibleAnswerGlyphs":["[14; ","28","]"],"formsScrolls":false,"fitsSmallScreen":true}}}
+]

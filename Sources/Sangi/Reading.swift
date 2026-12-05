@@ -92,6 +92,9 @@ struct Reading: Equatable {
     }
 
     static let previewLimit = 512
+    private static var derivativePhrase: Regex<(Substring, Substring, Substring?)> {
+        /(?:derivative\s+of\s+|differentiate\s+)(.+?)(?:\s+with\s+respect\s+to\s+([\p{L}_][\p{L}\p{Nd}_]*))?/.ignoresCase()
+    }
     static var token: Regex<Substring> {
         #/\d+['′]\d{1,2}["″]|"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|0(?:[xX](?:[0-9a-fA-F]+(?:\.(?!\.)[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)(?:[pP][+−-]?[0-9]+)?|[bB](?:[01]+(?:\.(?!\.)[01]*)?|\.[01]+)|[oO](?:[0-7]+(?:\.(?!\.)[0-7]*)?|\.[0-7]+))|(?:\b[0-9]+\.[0-9]*|\B\.[0-9]+)(?:\([0-9]+\)|¯[0-9]+|\s+[rR][eE][pP][eE][aA][tT][iI][nN][gG]\s+[0-9]+(?![0-9\p{L}_.]))|(?:\d+(?:['’]\d{3}(?!\d))*(?:\.(?!\.)\d*)?|\.\d+)(?:[eE][+\-−]?\d+)?|[\p{L}_][\p{L}\p{Nd}_]*|\*\*|->|\.\.(?!\.)|\s+|./#
             .wordBoundaryKind(.simple)
@@ -274,6 +277,17 @@ struct Reading: Equatable {
 
     static func isCall(_ input: String, after index: String.Index) -> Bool {
         input[index...].first { !$0.isWhitespace } == "("
+    }
+
+    static func endsWithSolveTarget(_ source: String) -> Bool {
+        guard source.range(of: " for ", options: .caseInsensitive) != nil else { return false }
+        return Relations(source).target?.range.upperBound == source.endIndex
+    }
+
+    static func hasDisplayConnector(_ source: String) -> Bool {
+        !solveAwareConversions(in: source, body: source[...]).isEmpty ||
+            endsWithSolveTarget(source) || Words.subjectPrefix(in: trimmed(source[...])) != nil ||
+            source.range(of: " with respect to ", options: .caseInsensitive) != nil
     }
 
     static func names(in input: String) -> Set<String> {
@@ -894,9 +908,21 @@ struct Reading: Equatable {
             wordSpans.append(span(leading.1, .filler))
             body = body[leading.range.upperBound...]
         }
-        if body.last == "?", Self.isTopLevelEnd(body), body.prefixMatch(of: /is\s+/.ignoresCase()) == nil {
-            wordSpans.append(span(body.suffix(1), .filler))
-            body = Self.trimmed(body.dropLast())
+        var comparisonQuestion = false
+        if body.last == "?", Self.isTopLevelEnd(body) {
+            if let leading = body.prefixMatch(of: /(is)\s+/.ignoresCase()) {
+                let operand = Self.trimmed(body[leading.range.upperBound...].dropLast())
+                let relations = Relations(String(Self.ungroup(operand)))
+                if relations.compares || !relations.equalities.isEmpty {
+                    wordSpans.append(span(leading.1, .filler))
+                    wordSpans.append(span(body.suffix(1), .filler))
+                    body = operand
+                    comparisonQuestion = true
+                }
+            } else {
+                wordSpans.append(span(body.suffix(1), .filler))
+                body = Self.trimmed(body.dropLast())
+            }
         }
         s = String(body)
         guard !s.isEmpty else { unfinished = !input.isEmpty; return }
@@ -1025,10 +1051,6 @@ struct Reading: Equatable {
         func apply(_ target: Words.Target, clause: Range<String.Index>) {
             wordSpans.append(span(target.phrase, .formWord))
             wordSpans += target.filler.map { span($0, .filler) }
-            if let unavailable = target.unavailable {
-                diagnostic = .issue("\(unavailable) is not available yet", in: typed, error: false)
-                return
-            }
             baseTitle = target.baseTitle
             codeLanguage = target.key == "python" ? .python : nil
             primeAlias = Words.primeFactorAliases.contains(target.key)
@@ -1330,7 +1352,9 @@ struct Reading: Equatable {
             let order = derivative.1?.compactMap { "⁰¹²³⁴⁵⁶⁷⁸⁹".firstIndex(of: $0)?.utf16Offset(in: "⁰¹²³⁴⁵⁶⁷⁸⁹") }
                 .map(String.init).joined() ?? ""
             s = "diff(\(operand), \(variable), \(order.isEmpty ? "1" : order)\(derivative.5.map { ", " + $0 } ?? ""))"
-        } else if let phrase = s.wholeMatch(of: /(?:derivative\s+of\s+|differentiate\s+(?!\())(.+?)(?:\s+with\s+respect\s+to\s+([\p{L}_][\p{L}\p{Nd}_]*))?/.ignoresCase()) {
+        } else if let phrase = s.wholeMatch(of: Self.derivativePhrase),
+                  phrase.2 != nil || !phrase.1.hasPrefix("(") ||
+                    s.prefixMatch(of: /derivative\s+of\s+/.ignoresCase()) != nil {
             let free = Self.freeCalculusSymbols(in: String(phrase.1), isFunction: isFunction, valueKind: valueKind)
             let binder = phrase.2.map(String.init) ?? (free.count == 1 ? free.first : nil) ?? "x"
             s = "diff(\(phrase.1), \(binder))"
@@ -1493,6 +1517,8 @@ struct Reading: Equatable {
             }
         } else if rootCommand {
             intent = .solve(target: rootTarget, domain: domain)
+        } else if comparisonQuestion {
+            intent = .compare
         } else if explicitSolve || !authoredRelations.equalities.isEmpty || authoredRelations.compares || authoredRelations.target != nil {
             let suffix = Relations(s).target
             if let suffix { s.removeSubrange(suffix.range) }
@@ -1600,6 +1626,9 @@ struct Reading: Equatable {
         }
         if typed.utf16.count <= Self.previewLimit {
             var displayScopes = Self.scopeRegions(in: typed, authored: true)
+            if let binder = authoredSource.wholeMatch(of: Self.derivativePhrase)?.2 {
+                wordSpans.append(span(binder, .symbol))
+            }
             if contextualLine || explicitSolve || (solving && authoredSource.prefixMatch(of: /(?:solve|nsolve|linsolve)\s*\(/.ignoresCase()) == nil)
                 || Words.subjectPrefix(in: authoredSource) != nil || authoredRelations.target != nil
                 || authoredSource.wholeMatch(of: Self.derivative) != nil
@@ -1616,7 +1645,7 @@ struct Reading: Equatable {
                                                      kind: .calculusVariable))
                 }
             }
-            if !displayScopes.isEmpty {
+            if !displayScopes.isEmpty || unitTargets == 0 {
                 var scope = ScopeRegion.Cursor(displayScopes)
                 var units = UnitContext(cellSeparators: Self.matrixSpaces(in: typed))
                 let tokens = authoredSource.matches(of: Self.token).filter { !$0.0.allSatisfy(\.isWhitespace) }
@@ -1625,9 +1654,13 @@ struct Reading: Equatable {
                     scope.advance(to: token.range.lowerBound)
                     let name = String(token.0)
                     let contextual = scope.contextual > 0
-                    let unit = units.consume(tokens, at: index, contextual: contextual, valueKind: valueKind)
+                    let unit = units.consume(tokens, at: index, contextual: contextual, valueKind: valueKind,
+                                             hasBinding: variables.contains)
                     let binder = scope.binders[name]?.isEmpty == false
-                    if contextual || binder, displayUnits.contains(name), !Self.constants.contains(name.lowercased()),
+                    let bareLetter = unitTargets == 0 && name.count == 1 && name.first?.isLetter == true
+                    if contextual || binder || bareLetter,
+                       displayUnits.contains(name) || binder && Self.constants.contains(name.lowercased()),
+                       binder || !Self.constants.contains(name.lowercased()),
                        binder || !Self.functionApplication(tokens, at: index, contextual: true, isFunction: isFunction) {
                         wordSpans.append(span(token.0, unit ? .authoredUnit : .symbol))
                     }
@@ -1787,7 +1820,7 @@ struct Reading: Equatable {
         init(cellSeparators: Set<String.Index> = []) { self.cellSeparators = cellSeparators }
 
         mutating func consume(_ tokens: [Regex<Substring>.Match], at i: Int, contextual: Bool,
-                              valueKind: (String) -> Int32) -> Bool {
+                              valueKind: (String) -> Int32, hasBinding: (String) -> Bool = { _ in false }) -> Bool {
             let token = tokens[i]
             let word = token.0
             let previous = i > 0 ? tokens[i - 1] : nil
@@ -1795,12 +1828,13 @@ struct Reading: Equatable {
             let numberBefore = previous?.0.first?.isNumber == true
             let spaced = previous.map { $0.range.upperBound < token.range.lowerBound } == true
             let unitLink = previous.map { ["/", "∕", "*", "·", "⋅", "×"].contains($0.0) } == true
+            let followsUnit = active && spaced && previous.map { valueKind(String($0.0)) == 1 } == true
             if previous?.0 == "°", word == "C" || word == "F" {
                 active = true
                 return true
             }
-            if ((numberBefore && (spaced || contextual && word.count > 1))
-                || active && unitLink || unitLink && ["rad", "deg"].contains(word)),
+            if ((numberBefore && (spaced || !contextual && !hasBinding(String(word)) || contextual && word.count > 1))
+                || followsUnit || active && unitLink || unitLink && ["rad", "deg"].contains(word)),
                word.wholeMatch(of: name) != nil, valueKind(String(word)) == 1 {
                 active = true
                 return true
@@ -1874,7 +1908,7 @@ struct Reading: Equatable {
             }
             func binder(_ part: Substring) -> String? {
                 guard let name = bareSymbol(part),
-                      part.first == "'" || part.first == "\"" || !constants.contains(name.lowercased())
+                      part.first == "'" || part.first == "\"" || name == "e" || !constants.contains(name.lowercased())
                 else { return nil }
                 return name
             }
@@ -2098,7 +2132,8 @@ struct Reading: Equatable {
             scopes.advance(to: match.range.lowerBound)
             if units.consume(tokens, at: i, contextual: true, valueKind: valueKind) { continue }
             guard let word = bareSymbol(match.0), scopes.binders[word]?.isEmpty != false,
-                  match.0 != word || !constants.contains(word.lowercased()) && !infixWords.contains(word.lowercased()),
+                  match.0 != word || (candidates.contains(word) || !constants.contains(word.lowercased())) &&
+                    !infixWords.contains(word.lowercased()),
                   !functionApplication(tokens, at: i, contextual: true, isFunction: isFunction)
             else { continue }
             if match.0 == word, !variables.contains(word), splitContextualProduct(word, includesBinder: candidates.contains) {
@@ -2120,7 +2155,8 @@ struct Reading: Equatable {
         "degree": (1, .freeParameter), "ldegree": (1, .freeParameter),
         "punit": (1, .freeParameter), "primpart": (1, .freeParameter), "content": (1, .freeParameter),
         "coefficients": (1, .freeParameter), "collect": (1, .freeParameter),
-        "diff": (1, .calculusVariable), "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
+        "diff": (1, .calculusVariable), "derivative": (1, .calculusVariable), "differentiate": (1, .calculusVariable),
+        "integral": (3, .calculusVariable), "integrate": (3, .calculusVariable),
         "limit": (2, .calculusVariable), "lim": (2, .calculusVariable), "taylor": (1, .calculusVariable), "series": (1, .calculusVariable),
         "sum": (3, .sumIndex), "product": (3, .sumIndex), "genvector": (4, .calculusVariable),
         "zeros": (1, .solveTarget), "roots": (1, .solveTarget), "replace": (1, .freeParameter),
@@ -2140,6 +2176,14 @@ struct Reading: Equatable {
         "rationalize", "rationalise", "condense", "denest",
     ]
 
+    private static func readsSymbolicArguments(_ name: String) -> Bool {
+        if contextualCalls.contains(name) { return true }
+        // A raw radix digit string is lexical data, even when it happens to
+        // be a registered unit or a symbol name in the current session.
+        guard !["hex", "bin", "oct", "base"].contains(name) else { return false }
+        return LibraryEntry.byName[name]?.arguments.isEmpty == false
+    }
+
     /// The calculator's current call signatures. A binder covers the first operand and its own
     /// declaration. Bounds, derivative order and evaluation point stay in the enclosing scope.
     private static func scopeRegions(in source: String, plot: Bool = false, rootTarget: String? = nil,
@@ -2150,11 +2194,12 @@ struct Reading: Equatable {
         if contextualLine && !source.isEmpty {
             scopes.append(ScopeRegion(range: source.startIndex..<source.endIndex, binder: nil, kind: .freeParameter))
         }
-        let lower = source.lowercased()
-        guard source.contains("[") || source.contains("(") &&
-            (calls.keys.contains(where: lower.contains) || contextualCalls.contains(where: lower.contains) ||
-             authored && Words.polynomialProducerVariables.keys.contains(where: lower.contains))
-        else { return scopes }
+        let leading = Self.trimmed(source[...])
+        if let prefix = leading.prefixMatch(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s+(?!\()/),
+           readsSymbolicArguments(prefix.1.lowercased()) {
+            scopes.append(ScopeRegion(range: leading.indicesRange, binder: nil, kind: .freeParameter))
+        }
+        guard source.contains("[") || source.contains("(") else { return scopes }
         struct Frame {
             let call: String
             var start: String.Index
@@ -2187,10 +2232,10 @@ struct Reading: Equatable {
             if ["integrate", "integral"].contains(frame.call), frame.arguments.count == 2 { binderIndex = 1 }
             if authored, ["lim", "limit"].contains(frame.call), frame.arguments.count >= 3,
                bareSymbol(source[frame.arguments[1]]) != nil,
-               !constants.contains(source[frame.arguments[1]].lowercased()) { binderIndex = 1 }
+               source[frame.arguments[1]] == "e" || !constants.contains(source[frame.arguments[1]].lowercased()) { binderIndex = 1 }
             if authored, signature.kind == .sumIndex, frame.arguments.count == 4,
                bareSymbol(source[frame.arguments[1]]) != nil,
-               !constants.contains(source[frame.arguments[1]].lowercased()),
+               source[frame.arguments[1]] == "e" || !constants.contains(source[frame.arguments[1]].lowercased()),
                bareSymbol(source[frame.arguments[3]]) == nil || constants.contains(source[frame.arguments[3]].lowercased()) {
                 binderIndex = 1
             }
@@ -2218,13 +2263,15 @@ struct Reading: Equatable {
                     || ["lim", "limit", "genvector"].contains(frame.call)
                     || ["integrate", "integral"].contains(frame.call) && frame.arguments.count >= 3
                         && !frame.arguments[1].isEmpty && !frame.arguments[2].isEmpty
-                    || frame.call == "diff" && frame.arguments.count == 4 && !frame.arguments[3].isEmpty
+                    || ["diff", "derivative", "differentiate"].contains(frame.call)
+                        && frame.arguments.count == 4 && !frame.arguments[3].isEmpty
                 let quoted = declaration.map { source[$0].first == "\"" || source[$0].first == "'" } ?? false
                 for range in [operand, declaration].compactMap({ $0 }) where !range.isEmpty {
                     scopes.append(ScopeRegion(range: range, binder: binder, kind: signature.kind,
                                               binding: declaration?.lowerBound ?? operand.lowerBound,
                                               eliminatesBinder: eliminates,
-                                              quotedBinder: quoted || frame.call == "replace" && !nativeSymbols.contains(binder)))
+                                              quotedBinder: quoted || constants.contains(binder.lowercased()) ||
+                                                frame.call == "replace" && !nativeSymbols.contains(binder)))
                 }
             }
         }
@@ -2233,7 +2280,7 @@ struct Reading: Equatable {
             switch match.0 {
             case "(", "[", "{":
                 let name = previous.lowercased()
-                let contextual = match.0 == "[" || match.0 == "(" && contextualCalls.contains(name)
+                let contextual = match.0 == "[" || match.0 == "(" && readsSymbolicArguments(name)
                 stack.append(Frame(call: match.0 == "(" && (calls[name] != nil || authored && Words.polynomialProducerVariables[name] != nil) ? name : "",
                                    start: match.range.upperBound, contextualStart: contextual ? match.range.upperBound : nil))
             case ",", ";":
@@ -2688,7 +2735,7 @@ extension Reading {
                 predicate = .init(kind: .nonzero, expression: left.replacingOccurrences(of: "−", with: "-"))
             }
             conditions.append(Condition(text: left + " ≠ " + right.replacingOccurrences(of: "-", with: "−"),
-                                        vanished: true, predicate: predicate))
+                                        vanished: true, predicate: predicate, showExplicitly: true))
         }
         let body = String(input[..<separator.lowerBound])
         if latex != nil {

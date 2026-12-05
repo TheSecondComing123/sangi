@@ -283,7 +283,8 @@ private let complexRow: [FormID] = [.rectangular, .polar, .exponential, .decimal
     #expect(named.view?.copyText == "sin('why')  (cos('why') ≠ 0)")
     let namedCopy = try #require(named.view?.copyText)
     let namedPaste = await resolver.evaluate(EvaluationInput(namedCopy))
-    #expect(namedPaste.metadata.conditions == named.metadata.conditions)
+    #expect(namedPaste.metadata.conditions.map(\.predicate) == named.metadata.conditions.map(\.predicate))
+    #expect(namedPaste.view?.visibleConditions.map(\.text) == named.view?.visibleConditions.map(\.text))
     let publicPaste = await resolver.evaluate(EvaluationInput("sin(x)  (cos(x) ≠ 0)"))
     #expect(publicPaste.view?.copyText == "sin(x)  (cos(x) ≠ 0)")
     for (angle, pole) in [("x*deg", "90"), ("x*turn", "1/4"), ("x*gon", "100"), ("x", "90*deg"),

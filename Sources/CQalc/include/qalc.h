@@ -30,7 +30,8 @@ typedef enum {
     QALC_FORM_RECTANGULAR, QALC_FORM_POLAR, QALC_FORM_EXPONENTIAL, QALC_FORM_AUGMENTED_RREF, QALC_FORM_COEFFICIENTS,
     QALC_FORM_VERTEX, QALC_FORM_HORNER, QALC_FORM_COLLECTED, QALC_FORM_INTERVALS, QALC_FORM_INEQUALITY,
     QALC_FORM_BINARY_WIDTH, QALC_FORM_EXPANDED_TRIG, QALC_FORM_POWER_REDUCED,
-    QALC_FORM_EXPANDED_LOGS, QALC_FORM_CONDENSED, QALC_FORM_DENESTED, QALC_FORM_SERIES, QALC_FORM_DMS, QALC_FORM_MIXED_UNITS
+    QALC_FORM_EXPANDED_LOGS, QALC_FORM_CONDENSED, QALC_FORM_DENESTED, QALC_FORM_SERIES, QALC_FORM_DMS, QALC_FORM_MIXED_UNITS,
+    QALC_FORM_CONTINUED_FRACTION
 } QalcFormID;
 
 typedef enum {
@@ -102,7 +103,8 @@ char *qalc_request_conditions(const QalcRequest *request);
 void qalc_request_approximate(QalcRequest *request);
 /// Marks an authored catalog lookup, supplying unconverted decimal magnitude and standard uncertainty.
 void qalc_request_measure(QalcRequest *request, const char *id, const char *nominal, const char *uncertainty);
-void qalc_request_add_guard(QalcRequest *request, const char *expression, const char *symbol, const char *excluded);
+void qalc_request_add_guard(QalcRequest *request, const char *expression, const char *text, const char *symbol, const char *excluded,
+                            int show_explicitly);
 /// Opt-in barriers for tests and --bench. Normal requests never attach one.
 QalcFlintHold *qalc_flint_hold_create(int count);
 void qalc_flint_hold_destroy(QalcFlintHold *hold);

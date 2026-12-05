@@ -90,6 +90,7 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
 
 @Test @MainActor func stopWhileChangingToFactors() async throws {
     let model = BarModel()
+    model.measureCardHeight = { 116 }
     model.input = "2^127-1"
     await model.waitForEvaluation()
     let original = model.copyText
@@ -100,10 +101,12 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     try #require(await hold.reached())
     await model.waitForProgress()
     #expect(model.status == .workingForm("Factored"))
+    #expect(model.held == nil && model.progressCardHeight == 116)
     model.codeLanguage = .swift
     #expect(model.status == .workingForm("Factored"))
     #expect(model.stop())
     #expect(model.status == .stopped("Stopped") && model.copyText == original)
+    #expect(model.progressCardHeight == nil)
 
     model.input = "3"
     await model.waitForEvaluation()

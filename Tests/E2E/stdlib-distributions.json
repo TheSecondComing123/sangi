@@ -19,7 +19,7 @@
 
   {"key":"cmd-a"},
   {"paste":"binompmf(3,10,1/2)"},
-  {"snap":{"name":"binomial-mass","expect":{"answer":"15 ∕ 128","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"approximate":false,"status":null}}},
+  {"snap":{"name":"binomial-mass","expect":{"answer":"15 ∕ 128","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"approximate":false,"status":null}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"15/128","clipboardPayload":true}},
 
@@ -31,16 +31,16 @@
 
   {"key":"cmd-a"},
   {"paste":"normpdf(0)"},
-  {"expect":{"answer":"0.398942","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code"],"approximate":true,"slot":null,"status":null}},
+  {"expect":{"answer":"0.398942","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"approximate":true,"slot":null,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"≈ 0.398942","clipboardPayload":true}},
   {"key":"shift-tab"},
-  {"expect":{"answer":"1 ∕ (√(2) ⋅ √(π))","form":"Exact","forms":["Exact","Decimal","LaTeX","Code"],"approximate":false}},
+  {"expect":{"answer":"1 ∕ (√(2) ⋅ √(π))","form":"Exact","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"approximate":false}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1/(sqrt(2)*sqrt(pi))","clipboardPayload":true}},
   {"key":"cmd-a"},
   {"paste":"binomcdf(3,10,1/2)"},
-  {"expect":{"answer":"11 ∕ 64","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"approximate":false,"status":null}},
+  {"expect":{"answer":"11 ∕ 64","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"approximate":false,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"11/64","clipboardPayload":true}},
   {"key":"cmd-a"},
@@ -50,7 +50,7 @@
   {"expect":{"clipboard":"1","clipboardPayload":true}},
   {"key":"cmd-a"},
   {"paste":"poissoncdf(3,2)"},
-  {"expect":{"answer":"0.857123","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code"],"approximate":true,"status":null}},
+  {"expect":{"answer":"0.857123","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"approximate":true,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"≈ 0.857123","clipboardPayload":true}},
 

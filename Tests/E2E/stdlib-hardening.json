@@ -72,13 +72,13 @@
 
   {"key":"cmd-a"},
   {"paste":"1/(1+sqrt(2))"},
-  {"expect":{"input":"1/(1+sqrt(2))","answer":"√(2) − 1","form":"Exact","forms":["Exact","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"1/(1+sqrt(2))","answer":"√(2) − 1","form":"Exact","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"sqrt(2) - 1"}},
 
   {"key":"cmd-a"},
   {"paste":"cos(15 deg)"},
-  {"expect":{"input":"cos(15 deg)","answer":"(√(6) + √(2)) ∕ 4","form":"Exact","forms":["Exact","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"cos(15 deg)","answer":"(√(6) + √(2)) ∕ 4","form":"Exact","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"(sqrt(6) + sqrt(2))/4"}},
 
@@ -96,15 +96,15 @@
 
   {"key":"cmd-a"},
   {"paste":"express 11/8 as a mixed number"},
-  {"expect":{"input":"express 11/8 as a mixed number","answer":"1 3⁄8","form":"Mixed","forms":["Fraction","Mixed","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"express 11/8 as a mixed number","answer":"1 3⁄8","form":"Mixed","forms":["Fraction","Mixed","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1 3/8"}},
 
   {"key":"cmd-a"},
   {"paste":"1/6"},
-  {"expect":{"form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"]}},
+  {"expect":{"form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"]}},
   {"key":"tab"},
-  {"expect":{"input":"1/6","answer":"0.1¯6","form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"1/6","answer":"0.1¯6","form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0.1(6)"}},
 
@@ -116,19 +116,19 @@
 
   {"key":"cmd-a"},
   {"paste":"1/3 to 2 dp"},
-  {"expect":{"input":"1/3 to 2 dp","answer":"0.33","form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code"],"canCopy":true,"approximate":true}},
+  {"expect":{"input":"1/3 to 2 dp","answer":"0.33","form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"canCopy":true,"approximate":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0.33"}},
 
   {"key":"cmd-a"},
   {"paste":"round(2.675,2)"},
-  {"expect":{"input":"round(2.675,2)","answer":"2.68","form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"round(2.675,2)","answer":"2.68","form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"2.68"}},
 
   {"key":"cmd-a"},
   {"paste":"0b10.11"},
-  {"expect":{"input":"0b10.11","answer":"2.75","form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"0b10.11","answer":"2.75","form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"2.75"}},
 
@@ -240,7 +240,7 @@
 
   {"key":"cmd-a"},
   {"paste":"integral(exp(-x^2),0,1) to 10 dp"},
-  {"expect":{"input":"integral(exp(-x^2),0,1) to 10 dp","answer":"0.7468241328","form":"Decimal","forms":["Exact","Decimal","LaTeX"],"canCopy":true,"slot":"10 dp","approximate":true}},
+  {"expect":{"input":"integral(exp(-x^2),0,1) to 10 dp","answer":"0.7468241328","form":"Decimal","forms":["Exact","Decimal","LaTeX","More ▾"],"canCopy":true,"slot":"10 dp","approximate":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"≈ 0.7468241328"}},
 
@@ -264,7 +264,7 @@
 
   {"key":"cmd-a"},
   {"paste":"normcdf(0,0,1)"},
-  {"expect":{"input":"normcdf(0,0,1)","answer":"1 ∕ 2","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"normcdf(0,0,1)","answer":"1 ∕ 2","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1/2"}},
 
@@ -276,19 +276,19 @@
 
   {"key":"cmd-a"},
   {"paste":"1/3 as code"},
-  {"expect":{"input":"1/3 as code","answer":"__import__(\"fractions\").Fraction(1, 3)","form":"Code","forms":["Fraction","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"1/3 as code","answer":"__import__(\"fractions\").Fraction(1, 3)","form":"Code","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"__import__(\"fractions\").Fraction(1, 3)"}},
 
   {"key":"cmd-a"},
   {"paste":"1/3 as latex"},
-  {"expect":{"input":"1/3 as latex","answer":"\\frac{1}{3}","form":"LaTeX","forms":["Fraction","Decimal","LaTeX","Code"],"canCopy":true}},
+  {"expect":{"input":"1/3 as latex","answer":"\\frac{1}{3}","form":"LaTeX","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"\\frac{1}{3}"}},
 
   {"key":"cmd-a"},
   {"paste":"999.9999 to 3 sig figs"},
-  {"expect":{"answer":"1000","approximate":true,"form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code"],"slot":"3 sig figs","canCopy":true}},
+  {"expect":{"answer":"1000","approximate":true,"form":"Decimal","forms":["Fraction","Mixed","Decimal","LaTeX","Code","More ▾"],"slot":"3 sig figs","canCopy":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1000"}},
 

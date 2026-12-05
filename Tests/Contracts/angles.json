@@ -302,7 +302,26 @@
       "copy": "log(x*y)",
       "retainedFidelity": "exact",
       "displayFidelity": "exact",
-      "conditions": [],
+      "conditions": [
+        {
+          "text": "x ≠ 0",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "x",
+            "value": "0"
+          }
+        },
+        {
+          "text": "y ≠ 0",
+          "vanished": false,
+          "predicate": {
+            "kind": "notEqual",
+            "symbol": "y",
+            "value": "0"
+          }
+        }
+      ],
       "status": {
         "validity": "valid",
         "request": "completed",

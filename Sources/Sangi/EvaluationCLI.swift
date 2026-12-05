@@ -29,7 +29,7 @@ enum EvaluationCLI {
         }
         let resolution = await resolver.evaluate(EvaluationInput(input, request: invocation.form))
         if invocation.json {
-            emit(input: input, resolution: resolution)
+            await emit(input: input, resolution: resolution)
         } else {
             if let text = resolution.view?.text {
                 print(text)
@@ -115,21 +115,30 @@ enum EvaluationCLI {
     private static func emitLine(_ line: Data, oversized: Bool, resolver: Resolver, form: FormRequest?) async -> Bool {
         let bytes = line.last == 13 ? line.dropLast() : line
         if oversized || bytes.count > EvaluationInput.maxBytes {
-            emit(input: nil, resolution: nil, request: form, error: "Input is too large", errorCode: "size-limit")
+            await emit(input: nil, resolution: nil, request: form, error: "Input is too large", errorCode: "size-limit")
             return false
         }
         guard let text = String(data: bytes, encoding: .utf8) else {
-            emit(input: nil, resolution: nil, request: form, error: "Input is not valid UTF-8")
+            await emit(input: nil, resolution: nil, request: form, error: "Input is not valid UTF-8")
             return false
         }
         let resolution = await resolver.evaluate(EvaluationInput(text, request: form))
-        emit(input: text, resolution: resolution)
+        await emit(input: text, resolution: resolution)
         return resolution.status.successful
     }
 
-    private static func emit(input: String?, resolution: Resolution?, request: FormRequest? = nil,
-                             error: String? = nil, errorCode: String = "invalid-input") {
-        let fields = record(input: input, resolution: resolution, request: request, error: error, errorCode: errorCode)
+    @MainActor private static func emit(input: String?, resolution: Resolution?, request: FormRequest? = nil,
+                                         error: String? = nil, errorCode: String = "invalid-input") {
+        var fields = record(input: input, resolution: resolution, request: request, error: error, errorCode: errorCode)
+        if let input, let resolution {
+            let spans = resolution.inputWordSpans
+            let syntax = InputSyntax(input, wordSpans: spans)
+            fields["typesetInput"] = syntax.hasFormatting ? syntax.nodes.map(\.latex).joined() : NSNull()
+            fields["inputReading"] = spans.compactMap { span -> [String: String]? in
+                guard let range = Range(span.range, in: input) else { return nil }
+                return ["kind": span.kind.rawValue, "text": String(input[range])]
+            }
+        }
         var data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
         data.append(10)
         FileHandle.standardOutput.write(data)

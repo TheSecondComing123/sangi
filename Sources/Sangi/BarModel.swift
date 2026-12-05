@@ -158,6 +158,7 @@ final class BarModel {
     private var quietUntil: ContinuousClock.Instant?
     private var cardHeight: CGFloat?
     var reservedCardHeight: CGFloat? { held != nil || quietUntil != nil ? cardHeight : nil }
+    private(set) var progressCardHeight: CGFloat?
     @ObservationIgnored private var burstEnd: Task<Void, Never>?
     @ObservationIgnored var measureCardHeight: (() -> CGFloat?)?
     private var pendingStatus: Status?
@@ -581,7 +582,10 @@ final class BarModel {
         didSet {
             // AppKit can deliver the caret for the new text before the text binding catches up.
             guard fieldMatchesInput?() != false, inputSelection != selectionForInput else { return }
+            let previousRange = selection
             selectionForInput = inputSelection
+            // Affinity and an implicit end caret can change without moving the insertion point.
+            guard selection != previousRange else { return }
             if completionChoice != .dismissed { completionChoice = .automatic }
             refreshTargets()
         }
@@ -591,6 +595,7 @@ final class BarModel {
         case automatic, selected(String), dismissed
     }
     private var completionChoice: CompletionChoice = .automatic
+    @ObservationIgnored private var lastSuggestionAnnouncementKey: String?
     private var targetRequest: Task<Void, Never>?
     private var requestedTargetQuery: Completion?
     private var requestedTargetInput: String?
@@ -854,7 +859,11 @@ final class BarModel {
     }
 
     func announceSuggestion() {
-        guard let row = highlightedSuggestion else { return }
+        let row = isSearchingHelp ? nil : highlightedSuggestion
+        let key = row?.announcementKey
+        guard key != lastSuggestionAnnouncementKey else { return }
+        lastSuggestionAnnouncementKey = key
+        guard let row else { return }
         let text = row.announcement
         #if DEBUG
         if E2E.enabled { e2eSuggestionAnnouncement = text }
@@ -940,6 +949,7 @@ final class BarModel {
         let id = highlighted(in: rows)?.id
         let index = rows.firstIndex { $0.id == id } ?? 0
         completionChoice = .selected(rows[min(max(index + step, 0), rows.count - 1)].id)
+        announceSuggestion()
         return true
     }
 
@@ -1600,6 +1610,9 @@ final class BarModel {
         let progress = Task {
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, revision == generation else { return }
+            // A conversion can start a follow-up evaluation before it publishes.
+            // Keep the floor across that handoff and through a delayed diagnostic.
+            if progressCardHeight == nil, lastGood != nil { progressCardHeight = cardHeight }
             release()
             statusInput = typed
             evaluationDiagnostic = nil
@@ -1614,6 +1627,7 @@ final class BarModel {
                 progress.cancel()
                 if revision == generation {
                     pendingForm = nil
+                    progressCardHeight = nil
                     release()
                 }
             }
@@ -1977,6 +1991,7 @@ final class BarModel {
         evaluation?.cancel()
         progress?.cancel()
         invalidateTargets()
+        progressCardHeight = nil
         submitWhenEvaluated = false
         pendingForm = nil
         recovery = nil
@@ -2038,7 +2053,10 @@ final class BarModel {
     private func finishDraft() {
         evaluation = Task {
             await waitForQuiet()
-            if !Task.isCancelled { release() }
+            if !Task.isCancelled {
+                progressCardHeight = nil
+                release()
+            }
         }
     }
 
@@ -2163,6 +2181,7 @@ final class BarModel {
         revision &+= 1
         evaluation?.cancel()
         progress?.cancel()
+        progressCardHeight = nil
         release()
         pendingForm = nil
         recovery = nil

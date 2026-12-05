@@ -1,0 +1,101 @@
+[
+  {
+    "id": "cf-finite",
+    "source": "355/113",
+    "request": {
+      "form": "continued-fraction"
+    },
+    "expected": {
+      "kind": "rational",
+      "requestedForm": "continued-fraction",
+      "selectedForm": "continued-fraction",
+      "rowForms": [
+        "fraction",
+        "mixed",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "continued-fraction"
+      ],
+      "answer": "[3; 7, 16]",
+      "copy": "[3; 7, 16]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "code": null,
+        "message": null,
+        "coverage": "complete"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cf-periodic",
+    "source": "(1+sqrt(5))/2 as continued fraction",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "continued-fraction",
+      "selectedForm": "continued-fraction",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "continued-fraction"
+      ],
+      "answer": "[1; 1̅]",
+      "copy": "[1; 1̅]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "exact",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "code": null,
+        "message": null,
+        "coverage": "complete"
+      }
+    },
+    "cliExit": 0
+  },
+  {
+    "id": "cf-prefix",
+    "source": "pi as cf",
+    "request": {},
+    "expected": {
+      "kind": "exact-real",
+      "requestedForm": "continued-fraction",
+      "selectedForm": "continued-fraction",
+      "rowForms": [
+        "exact",
+        "decimal",
+        "latex",
+        "code"
+      ],
+      "namedForms": [
+        "continued-fraction"
+      ],
+      "answer": "≈ [3; 7, 15, 1, 292, …]",
+      "copy": "≈ [3; 7, 15, 1, 292, …]",
+      "retainedFidelity": "exact",
+      "displayFidelity": "rounded",
+      "conditions": [],
+      "status": {
+        "validity": "valid",
+        "request": "completed",
+        "code": null,
+        "message": null,
+        "coverage": "complete"
+      }
+    },
+    "cliExit": 0
+  }
+]

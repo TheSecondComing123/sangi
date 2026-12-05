@@ -76,6 +76,32 @@ func libraryExamplesEvaluate(_ entry: LibraryEntry) async {
     #expect(model.input.isEmpty)
 }
 
+@Test @MainActor func equivalentCaretUpdatesPreserveExplicitCompletion() async {
+    let model = barWithTestEditor()
+    model.keepRecent = false
+    model.input = "interest = 0.05"
+    await model.waitForEvaluation()
+    model.submit()
+    await model.waitForEvaluation()
+
+    model.input = "i"
+    let end = model.input.endIndex
+    model.inputSelection = TextSelection(insertionPoint: end)
+    for name in ["integral(f, a, b)", "isprime(n)", "im(z)", "interest"] {
+        #expect(model.moveSuggestion(by: 1))
+        #expect(model.highlightedSuggestion?.insertion == name)
+    }
+    // A missing binding and an explicit insertion point both mean the end.
+    model.inputSelection = nil
+    model.inputSelection = TextSelection(range: end..<end)
+    #expect(model.highlightedSuggestion?.insertion == "interest")
+
+    model.inputSelection = TextSelection(insertionPoint: model.input.startIndex)
+    #expect(model.suggestions.isEmpty)
+    model.inputSelection = TextSelection(insertionPoint: end)
+    #expect(model.highlightedSuggestion?.insertion == "inv(a, m)")
+}
+
 @Test func argumentHintsTrackNestedCallsAndMatrices() {
     #expect(Completion.hint(in: "pow(2, gcd(3, 9), ")?.label == "m is the modulus")
     #expect(Completion.hint(in: "pow(2, gcd(3, ")?.argument == "b")

@@ -10,6 +10,7 @@
   "2.2 Power-reduced": ["rewrite-v12/power-reduced"],
   "2.2 denest": ["rewrite-v12/denest"],
   "2.3 worded repeating input": ["words-v12/worded-repetend"],
+  "2.3 Continued fraction": ["continued-fraction/cf-finite", "continued-fraction/cf-periodic", "continued-fraction/cf-prefix"],
   "2.4 Hex / Binary / Octal / Base N": ["machine-v12/fraction-base3"],
   "2.4 fixed width": ["machine-v12/signed-8", "machine-v12/signed-16", "machine-v12/unsigned-8", "machine-v12/decode-signed-8"],
   "2.5 idivrem": ["integers-v12/idivrem", "integers-v12/divrem-constant-kept"],

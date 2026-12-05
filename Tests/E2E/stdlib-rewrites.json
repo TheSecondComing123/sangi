@@ -21,7 +21,7 @@
   {"expect":{"clipboard":"sin(x)  (cos(x) ≠ 0)"}},
   {"key":"cmd-a"},
   {"paste":"sin(pi/12)"},
-  {"expect":{"answer":"(√(6) − √(2)) ∕ 4","form":"Exact","forms":["Exact","Decimal","LaTeX","Code"],"slot":null,"status":null}},
+  {"expect":{"answer":"(√(6) − √(2)) ∕ 4","form":"Exact","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"slot":null,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"(sqrt(6) - sqrt(2))/4"}},
   {"key":"cmd-a"},

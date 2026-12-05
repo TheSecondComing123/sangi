@@ -8,6 +8,7 @@ struct BarView: View {
     @State private var answerSize = CGSize.zero
     @State private var fieldWidth: CGFloat = 0
     @State private var previewFits = false
+    @State private var connectorMeasure: ConnectorMeasure?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
@@ -15,11 +16,17 @@ struct BarView: View {
     var body: some View {
         let hint = model.isSearchingHelp ? nil : model.argumentHint
         let shown = model.shown
+        let measurementSize = inputSize
+        let connector = usesConnectorLayout(shown)
+        let measureConnector = connector && model.isAppending && !model.isComposing &&
+            model.input == shown.input && model.ghost.isEmpty && !shown.answer.isEmpty &&
+            answerSize.width <= 380 && answerSize.height <= longHeight &&
+            answerNeedsSeparateRow(shown, connector: true, useMeasured: false)
         let isLong = shown.summary == nil &&
-            (answerSize.width > 380 || answerSize.height > longHeight || answerNeedsSeparateRow(shown))
+            (answerSize.width > 380 || answerSize.height > longHeight || answerNeedsSeparateRow(shown, connector: connector))
         CardHeight {
             VStack(alignment: .leading, spacing: 0) {
-                inputRow(shown, isLong: isLong)
+                inputRow(shown, isLong: isLong, connector: connector)
                 if model.helpPage == .library {
                     HelpLibraryView(rows: model.helpRows, selected: model.selectedHelpEntry?.id,
                                     examples: model.helpLibraryExamples,
@@ -69,6 +76,8 @@ struct BarView: View {
             }
             .frame(width: BarController.width)
             .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
+            // Progress can replace the result without collapsing the card before publication.
+            .frame(minHeight: model.progressCardHeight, alignment: .top)
             // Reserve the old paper size through a burst without retaining its old answer after the hold ends.
             .frame(height: model.reservedCardHeight, alignment: .top)
             .clipped()
@@ -88,6 +97,18 @@ struct BarView: View {
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { answerSize = $0 }
             }
         }
+        .background {
+            if measureConnector {
+                InputMath(source: shown.input, size: inputSize, logReading: model.logReading,
+                          variables: Set(model.variables.map(\.name)), caretIsXOR: model.math.caretIsXOR,
+                          wordSpans: model.wordSpans)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: ConnectorMeasure.self) {
+                        ConnectorMeasure(source: shown.input, size: measurementSize, width: $0.size.width + 2)
+                    } action: { connectorMeasure = $0 }
+            }
+        }
         .background { paper }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.status) {
@@ -102,7 +123,7 @@ struct BarView: View {
             if let hint { AccessibilityNotification.Announcement("\(hint.entry.name), \(hint.label)").post() }
         }
         .onChange(of: model.isSearchingHelp ? nil : model.highlightedSuggestion?.announcementKey) {
-            if !model.isSearchingHelp { model.announceSuggestion() }
+            model.announceSuggestion()
         }
         .task(id: model.helpPage == .basics ? model.math : nil) {
             if model.helpPage == .basics { await model.loadHelpExamples() }
@@ -175,6 +196,12 @@ struct BarView: View {
         let fits: Bool
     }
 
+    private struct ConnectorMeasure: Equatable, Sendable {
+        let source: String
+        let size: CGFloat
+        let width: CGFloat
+    }
+
     private struct ExampleRequest: Equatable {
         let expression: String?
         let math: MathOptions
@@ -192,20 +219,32 @@ struct BarView: View {
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
-    private func answerNeedsSeparateRow(_ shown: BarModel.Shown) -> Bool {
+    private func usesConnectorLayout(_ shown: BarModel.Shown) -> Bool {
+        guard shown.input.utf16.count <= Reading.previewLimit,
+              !model.helpIsOpen else { return false }
+        return shown.rewriteRequested || model.wordSpans.contains { $0.kind == .formWord || $0.kind == .filler } ||
+            Reading.hasDisplayConnector(shown.input)
+    }
+
+    private func answerNeedsSeparateRow(_ shown: BarModel.Shown, connector: Bool, useMeasured: Bool = true) -> Bool {
         let closedSum = if case .closedSum = shown.tree { true } else { false }
-        guard shown.form == .binaryWidth || scale > 1 &&
+        guard connector || shown.form == .binaryWidth || scale > 1 &&
                 (shown.forms.contains(.residues) || shown.rewriteRequested || shown.form == .series || closedSum || shown.checkedIntegral),
               shown.input.utf16.count <= Reading.previewLimit else {
             return false
         }
-        let inputWidth = (shown.input as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width
+        let inputWidth = if connector, useMeasured, let connectorMeasure, model.isAppending,
+                            connectorMeasure.source == shown.input, connectorMeasure.size == inputSize {
+            connectorMeasure.width
+        } else {
+            (shown.input as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width
+        }
         let fullField = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap
         let relation = ("=" as NSString).size(withAttributes: [.font: Theme.appKitMath(relationSize)]).width
             + 2 * relationSize * Theme.relationSpace
         let copy = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
         let inlineField = fullField - answerSize.width - relation - Theme.rowGap - copy
-        return inputWidth <= fullField && inputWidth > inlineField
+        return (connector || inputWidth <= fullField) && inputWidth > inlineField
     }
 
     private func answerLabel(_ shown: BarModel.Shown) -> String {
@@ -254,6 +293,7 @@ struct BarView: View {
         let wrapAffineTerms = if case .affineSolution(_, let parameters, _, _, _) = shown.tree {
             !parameters.isEmpty && answerSize.width > width
         } else { false }
+        let wrapContinuedFraction = shown.form == .continuedFraction && answerSize.width > width
         return HStack(alignment: .top, spacing: Theme.rowGap) {
             Text(answerOwnsRelation(shown) ? "" : shown.approximate ? "≈" : "=")
                 .font(Theme.math(relationSize))
@@ -288,12 +328,12 @@ struct BarView: View {
                     .scrollIndicators(.never)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
-                } else if (shown.form == .series || wrapAffineTerms), let tree = shown.tree {
+                } else if (shown.form == .series || wrapAffineTerms || wrapContinuedFraction), let tree = shown.tree {
                     ScrollView([.horizontal, .vertical]) {
                         MathView(node: tree, size: Theme.answerSize * scale, muted: shown.stale)
                             .wrappedTerms(width: width).e2eGlyphs("answer")
                     }
-                    .scrollIndicators(.never)
+                    .scrollIndicators(wrapContinuedFraction ? .automatic : .never)
                     .defaultScrollAnchor(.topLeading)
                     .frame(maxHeight: longHeight)
                     .fixedSize(horizontal: false, vertical: true)
@@ -316,7 +356,7 @@ struct BarView: View {
         .padding(.bottom, 10)
     }
 
-    private func inputRow(_ shown: BarModel.Shown, isLong: Bool) -> some View {
+    private func inputRow(_ shown: BarModel.Shown, isLong: Bool, connector: Bool) -> some View {
         let showResult = shown.showsResult && !model.helpIsOpen
         let baselineFromCenter = MathView.baselineFromCenter(inputSize)
         return HStack(alignment: .firstTextBaseline, spacing: Theme.rowGap) {
@@ -333,7 +373,8 @@ struct BarView: View {
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
                 .e2eBaseline("prompt-baseline")
                 .accessibilityHidden(true)
-            inputField(isLong: isLong)
+            inputField(isLong: isLong, connector: connector,
+                       canWrap: isLong || !showResult || shown.answer.isEmpty)
             if model.isSearchingHelp, !model.helpQuery.isEmpty {
                 Button { model.clearHelpField?() } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -383,7 +424,7 @@ struct BarView: View {
         .padding(.horizontal, Theme.barInset)
     }
 
-    private func inputField(isLong: Bool) -> some View {
+    private func inputField(isLong: Bool, connector: Bool, canWrap: Bool) -> some View {
         let searching = model.isSearchingHelp
         let wave = searching ? nil : model.layoutDiagnostic?.range
         let waveVisible = !searching && model.diagnostic?.range != nil
@@ -399,12 +440,12 @@ struct BarView: View {
                                    || source.contains(where: { "．٫）".contains($0) }))
             ? InputSyntax(source, logReading: model.logReading, variables: names, caretIsXOR: model.math.caretIsXOR,
                           wordSpans: wordSpans) : nil
-        let candidate = shortInput && model.isAppending && (wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
+        let candidate = shortInput && model.isAppending && (connector || wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
         let held = !searching && model.held != nil
         let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
-        // A committed form can shorten substantially when its source is typeset.
-        let hasFormSuffix = wave == nil && rawTail.isEmpty && wordSpans.contains { $0.kind == .formWord }
-        let visible = candidate && previewFits && (hasFormSuffix || rawWidth <= fieldWidth)
+        // Math formatting can shorten the source, so trust its measured fit for connectors.
+        let canCompact = connector && wave == nil && rawTail.isEmpty
+        let visible = candidate && previewFits && (canCompact || rawWidth <= fieldWidth)
         #if DEBUG
         let drawCaret = focus == .input || E2E.measuresCaret
         #else
@@ -441,6 +482,7 @@ struct BarView: View {
                                 .foregroundStyle(Theme.ink2)
                                 .e2eBaseline("math-baseline", active: visible)
                                 .e2eGlyph("input-math", region: "input-math", active: visible)
+                                .e2eGlyphs("input", active: visible)
                             if !rawTail.isEmpty {
                                 Text(rawTail).font(Theme.math(inputSize)).foregroundStyle(Theme.ink)
                             }
@@ -453,7 +495,15 @@ struct BarView: View {
                             }
                         }
                         .fixedSize()
-                        .frame(minWidth: hasFormSuffix ? nil : rawWidth, alignment: .leading)
+                        .frame(minWidth: canCompact ? nil : rawWidth, alignment: .leading)
+                        if canWrap, canCompact, !held, fieldWidth > 0, let syntax {
+                            MathView(node: .multiply(syntax.nodes), size: inputSize, inputLayout: true, baselineLayout: true)
+                                .wrappedInput(width: fieldWidth) {
+                                    if drawCaret { typesetCaret(visible: visible) }
+                                }
+                                .foregroundStyle(Theme.ink2)
+                                .e2eGlyphs("input", active: visible)
+                        }
                         Color.clear.frame(width: 0, height: 0)
                     }
                     .transaction { $0.animation = nil; $0.disablesAnimations = true }
@@ -1105,8 +1155,13 @@ struct BarView: View {
     }
 
     private func styledSlot(_ text: String, condition: String?) -> AttributedString {
-        var label = AttributedString(text)
-        if let condition, let range = label.range(of: condition) { label[range].font = Theme.math(Theme.conditionSize * scale) }
+        guard let condition, let range = text.range(of: condition) else { return AttributedString(text) }
+        // Copy keeps explicit operators. The slot reads like the adjacent math.
+        let shown = condition.replacing(/\b(?:[A-Za-z] \* )+[A-Za-z]\b/) { match in
+            match.0.split(separator: " ").filter { $0 != "*" }.map { MathView.mathItalic(String($0)) }.joined()
+        }
+        var label = AttributedString(text.replacingCharacters(in: range, with: shown))
+        if let range = label.range(of: shown) { label[range].font = Theme.math(Theme.conditionSize * scale) }
         return label
     }
 
@@ -1284,7 +1339,7 @@ extension View {
     func e2eView(_ name: String) -> some View { self }
     func e2eFormTrack(_ line: Int) -> some View { self }
     func e2eFormSlot() -> some View { self }
-    func e2eGlyphs(_ region: String) -> some View { self }
+    func e2eGlyphs(_ region: String, active: Bool = true) -> some View { self }
     func e2eGlyph(_ text: String, region: String? = nil, active: Bool = true) -> some View { self }
     func e2eBaseline(_ name: String, active: Bool = true) -> some View { self }
 }

@@ -223,7 +223,8 @@ struct InputDiagnostic: Equatable, Sendable {
             let replacement = "\(m.2) \(smaller[String(m.1)]!)"
             return issue("Add a unit to \(m.2)", in: input, on: m.2.indicesRange, replacing: m.2.indicesRange, with: replacement)
         }
-        if let syntax = callIssue(in: input, tokens: tokens.map { $0.0 }, source: source, arity: arity) { return syntax }
+        if let syntax = callIssue(in: input, tokens: tokens.map { $0.0 }, source: source,
+                                  arity: arity, binderRanges: binderRanges) { return syntax }
         if !math.degrees, let m = source.wholeMatch(of: /((?:sin|cos|tan|sec|csc|cot)\s+([+−-]?\d+)(?:\.0+)?)/.ignoresCase()),
            let n = Int(m.2.replacingOccurrences(of: "−", with: "-")), n != 0, n.isMultiple(of: 15) {
             return issue("In radians", in: input, replacing: m.range, with: "\(m.1)°", error: false)
@@ -279,7 +280,7 @@ struct InputDiagnostic: Equatable, Sendable {
     }
 
     private static func callIssue(in input: String, tokens: [Substring], source: Substring,
-                                  arity: (String) -> Int?) -> Self? {
+                                  arity: (String) -> Int?, binderRanges: [Range<String.Index>]) -> Self? {
         func checkCall(_ name: Substring, _ args: [Substring], range: Range<String.Index>) -> Self? {
             let key = name.lowercased()
             if let max = arity(String(name)), max > 0, args.count > max {
@@ -289,7 +290,8 @@ struct InputDiagnostic: Equatable, Sendable {
                              replacing: args.count == 2 && replacement != nil ? range : nil,
                              with: replacement.map { "\($0)(\(args.joined(separator: ", ")))" } ?? "")
             }
-            if ["sum", "product"].contains(key), let first = args.first, args.count <= 3 {
+            if ["sum", "product"].contains(key), let first = args.first, args.count <= 3,
+               !args.contains(where: { arg in binderRanges.contains(arg.indicesRange) }) {
                 let scalars = args.count == 1 && first.hasPrefix("[") && first.hasSuffix("]")
                     ? first.dropFirst().dropLast().split(separator: ",").map(Reading.trimmed) : args
                 let constants: Set<String> = ["e", "i", "pi", "π"]

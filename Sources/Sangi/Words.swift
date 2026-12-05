@@ -182,6 +182,8 @@ enum Words {
         .init(.exact, "unrounded value"),
         .init(.fraction, "ratio of whole numbers", aliases: ["frac", "fractions", "improper", "ratio"], kinds: rational),
         .init(.mixed, "whole number and fraction", aliases: ["mixed fraction", "mixed fractions", "mixed numbers", "mixed numeral"], kinds: [.rational]),
+        .init(.continuedFraction, "successive integer quotients", label: "Continued fraction",
+              canonical: "continued fraction", aliases: ["cf"], kinds: real, tier: .v12),
         .init(.decimal, "decimal digits", aliases: ["dec", "decimals", "decimal point", "approx", "numeric", "≈"]),
         .init(.percent, "value per hundred", aliases: ["%", "percentage", "pct"], kinds: real),
         .init(.scientific, "coefficient times a power of ten", aliases: ["sci", "standard form", "exponential", "e notation"], kinds: real),
@@ -269,7 +271,6 @@ enum Words {
         let forms: [FormWord]
         let machineWord: MachineWord?
         var id: FormID? { forms.first?.id }
-        var unavailable: String? { ["continued fraction", "cf"].contains(key) ? "Continued fraction" : nil }
         var baseTitle: String? {
             if key == "duodecimal" { return "Base 12" }
             if key.hasPrefix("base ") || key.hasPrefix("radix ") { return "Base " + key.split(separator: " ", maxSplits: 1)[1] }
@@ -318,7 +319,7 @@ enum Words {
                 else { bySpelling[key] ?? [] }
             let base = key.hasPrefix("base ") || key.hasPrefix("radix ") || key == "duodecimal" || legacyBases[key] != nil
             guard !phrase.isEmpty, !forms.isEmpty && key != "base" || base || key == "rounded" ||
-                    ["continued fraction", "cf"].contains(key) || Rewrite(spelling: key) != nil else { return nil }
+                    Rewrite(spelling: key) != nil else { return nil }
             return Target(phrase: phrase, filler: filler, key: key,
                           forms: forms.isEmpty && base ? [byID[.base]!] : forms, machineWord: word)
         }

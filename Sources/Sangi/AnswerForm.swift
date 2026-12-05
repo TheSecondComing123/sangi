@@ -12,7 +12,7 @@ enum AnswerForm: Int, CaseIterable {
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
     case expandedTrig, powerReduced, expandedLogs, condensed, denested, series, dms, mixedUnits
     case date, isoDate, weekday, duration, durationUnit, utc, offset, epoch
-    case equation
+    case equation, continuedFraction
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -24,7 +24,7 @@ enum AnswerForm: Int, CaseIterable {
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
          .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits,
-         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .equation][rawValue]
+         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .equation, .continuedFraction][rawValue]
     }
 
     var title: String { id.label }
@@ -41,7 +41,7 @@ enum AnswerForm: Int, CaseIterable {
         }
     }
     var isCode: Bool { self == .latex || self == .code }
-    var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering }
+    var isNumberView: Bool { self == .mixed || self == .percent || self == .engineering || self == .continuedFraction }
     var isIntegerView: Bool { (Self.boolean.rawValue...Self.list.rawValue).contains(rawValue) }
     var isLegacyPolynomial: Bool { (Self.combined.rawValue...Self.division.rawValue).contains(rawValue) }
     var isPolynomial: Bool { isLegacyPolynomial || id.isPolynomialView }
@@ -159,6 +159,9 @@ extension MathNode {
             return lower.latex + (closedLower ? " \\le " : " < ") + name
                 + (closedUpper ? " \\le " : " < ") + upper.latex
         case .bigO(let term): return #"\mathrm{O}\left("# + term.latex + #"\right)"#
+        case .continuedFraction(let fraction):
+            let period = fraction.period.isEmpty ? "" : "\\overline{" + fraction.period + "}"
+            return "\\left[" + fraction.prefix + period + "\\right]"
         case .closedSum(let name, let lower, let formula):
             return #"\begin{cases} "# + formula.latex + " & " + name + #" \ge "# + lower +
                 #" \\ 0 & "# + name + " < " + lower + #" \end{cases} \quad "# + name + #" \in \mathbb{Z}"#
@@ -352,6 +355,11 @@ extension MathNode {
             let right = closedUpper ? " less than or equal to " : " less than "
             return lower.spoken + left + name + right + upper.spoken
         case .bigO(let term): return "big O of " + term.spoken
+        case .continuedFraction(let fraction):
+            let fixed = fraction.terms.prefix(fraction.periodStart ?? fraction.terms.count).joined(separator: ", ")
+            let repeated = fraction.terms.dropFirst(fraction.periodStart ?? fraction.terms.count).joined(separator: ", ")
+            let repeating = repeated.isEmpty ? "" : (fixed.isEmpty ? "" : ", then ") + repeated + " repeating"
+            return "continued fraction, " + fixed + repeating + (fraction.truncated ? ", and so on" : "")
         case .closedSum(_, _, let formula): return formula.spoken
         case .lineFit(let slope, let intercept, let equation, let approximate):
             let relation = approximate ? " approximately equals " : " equals "
@@ -684,6 +692,9 @@ extension MathNode {
         case .bigO(let term):
             guard !style.isCode, let argument = operand(term, wrap: false) else { return nil }
             return "O(" + argument + ")"
+        case .continuedFraction(let fraction):
+            guard !style.isCode else { return nil }
+            return "[" + fraction.prefix + fraction.period.map { $0 == " " ? " " : String($0) + "̅" }.joined() + "]"
         case .closedSum(let name, let lower, let formula):
             guard !style.isCode, let expression = operand(formula, wrap: false) else { return nil }
             let mark = style == .unicode ? "≥" : ">="

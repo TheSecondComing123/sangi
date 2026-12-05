@@ -345,7 +345,7 @@ import Testing
         #expect(result.status.info?.message == "No terminating base-\(base) representation", context)
         #expect(result.status.validity == .valid && result.selected == .fraction && result.selectedBy == .fallback, context)
         #expect(result.view?.text == "1 ∕ 3" && result.view?.copyText == "1/3", context)
-        #expect(result.value != nil && result.namedForms.isEmpty && !result.completionForms.contains(.binary), context)
+        #expect(result.value != nil && result.namedForms == [.continuedFraction] && !result.completionForms.contains(.binary), context)
     }
     let ternary = await resolver.evaluate(EvaluationInput("1/2 as base 3"))
     #expect(ternary.selected == .fraction && ternary.status.info?.message == "No terminating base-3 representation")
@@ -402,7 +402,7 @@ import Testing
     #expect(model.shownForm == .binary && model.copyText == "0b0.011")
     model.select(.fraction)
     await model.waitForEvaluation()
-    #expect(model.moreForms == [.binary])
+    #expect(model.moreForms == [.binary, .continuedFraction])
     model.select(.binary)
     await model.waitForEvaluation()
     #expect(model.copyText == "0b0.011")
@@ -411,7 +411,7 @@ import Testing
     await model.waitForEvaluation()
     model.select(.decimal)
     await model.waitForEvaluation()
-    #expect(model.moreForms.isEmpty)
+    #expect(model.moreForms == [.continuedFraction])
 
     let resolver = Resolver()
     let resolution = await resolver.evaluate(EvaluationInput("255"))

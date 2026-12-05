@@ -14,7 +14,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "3 ∕ 8",
       "copy": "3/8",
       "retainedFidelity": "exact",
@@ -47,7 +49,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "1 3⁄8",
       "copy": "1 3/8",
       "retainedFidelity": "exact",
@@ -80,7 +84,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "−1 3⁄8",
       "copy": "-1 3/8",
       "retainedFidelity": "exact",
@@ -112,7 +118,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "3 ∕ 8",
       "copy": "3/8",
       "retainedFidelity": "exact",
@@ -144,7 +152,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "≈ 1.41421356",
       "copy": "1.41421356",
       "retainedFidelity": "exact",
@@ -177,7 +187,8 @@
         "code"
       ],
       "namedForms": [
-        "engineering"
+        "engineering",
+        "continued-fraction"
       ],
       "answer": "42 × 10⁻⁶",
       "copy": "42E-6",
@@ -210,7 +221,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "≈ 0.14",
       "copy": "0.14",
       "retainedFidelity": "exact",
@@ -243,7 +256,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "≈ 10.00",
       "copy": "10.00",
       "retainedFidelity": "exact",
@@ -311,7 +326,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "≈ 1000",
       "copy": "1000",
       "retainedFidelity": "exact",
@@ -450,7 +467,8 @@
         "code"
       ],
       "namedForms": [
-        "percent"
+        "percent",
+        "continued-fraction"
       ],
       "answer": "37.5%",
       "copy": "37.5%",
@@ -484,7 +502,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "11 ∕ 8",
       "copy": "11/8",
       "retainedFidelity": "exact",
@@ -517,6 +537,7 @@
         "code"
       ],
       "namedForms": [
+        "continued-fraction",
         "scientific"
       ],
       "answer": "≈ 0.00",
@@ -553,7 +574,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "≈ 0.143",
       "copy": "0.143",
       "retainedFidelity": "exact",
@@ -586,7 +609,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "2.68",
       "copy": "2.68",
       "retainedFidelity": "exact",
@@ -855,7 +880,9 @@
         "latex",
         "code"
       ],
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "answer": "−2 ∕ 3",
       "copy": "-2/3",
       "retainedFidelity": "exact",

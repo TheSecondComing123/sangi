@@ -1,6 +1,26 @@
 import Testing
 @testable import Sangi
 
+@Test func statisticsRespectDimensionsAndAffineTemperature() async {
+    let resolver = Resolver()
+    for source in ["stdev([1 m,2 s])", "mean([0 m,2 s])", "var([0 m,2 s])",
+                   "mean([30 °C,20 Δ°C])", "stdev([30 °C,20 Δ°C])", "var([30 °C,20 Δ°C])",
+                   "weightedmean([30 °C,20 Δ°C],[1,1])", "cov([1 °C,2 Δ°C],[3 °C,4 °C])",
+                   "mean([[30 °C,20 °C],[20 Δ°C,20 Δ°C]])", "var([[30 °C,20 °C],[20 Δ°C,20 Δ°C]])"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.status.validity == .invalidInput && result.view == nil, Comment(rawValue: source))
+    }
+    for (source, expected) in [("mean([1 m,200 cm])", "1.5 m"), ("mean([0,2 m])", "1 m"),
+                               ("mean([20 °C,68 °F]) to °F", "68°F"),
+                               ("stdev([20 °C,68 °F]) to Δ°F", "0 Δ°F"),
+                               ("var([30 °C,68 °F])", "50 Δ°C^2")] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == expected, Comment(rawValue: source))
+    }
+    let conversion = await resolver.evaluate(EvaluationInput("stdev([30 °C,68 °F]) to °F"))
+    #expect(conversion.status.info?.code == "delta-target")
+}
+
 @Test func pairedStatisticsValidateShapeAndDivisor() async throws {
     let resolver = Resolver()
     for (source, answer) in [

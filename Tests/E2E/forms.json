@@ -1,7 +1,7 @@
 [
   {"type":"1/7 + 1/3"},
   {"wait":"idle"},
-  {"expect":{"input":"1/7 + 1/3","answer":"10 ∕ 21","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"clipboard":null,"status":null,"approximate":false}},
+  {"expect":{"input":"1/7 + 1/3","answer":"10 ∕ 21","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"clipboard":null,"status":null,"approximate":false}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"10/21","copied":true}},
   {"snap":"copied"},

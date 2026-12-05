@@ -2,6 +2,17 @@ import CQalc
 import Testing
 @testable import Sangi
 
+@Test func symbolicMatricesOfferDecimalOnlyWhenDistinct() async {
+    let resolver = Resolver()
+    let inverse = await resolver.evaluate(EvaluationInput("inv([a,b;c,d])"))
+    #expect(inverse.view?.text.contains("ad − bc") == true)
+    #expect(!inverse.rowForms.contains(.decimal))
+    let decimal = await resolver.evaluate(EvaluationInput("inv([a,b;c,d]) as decimal"))
+    #expect(decimal.selected == .decimal && decimal.view?.text == inverse.view?.text)
+    let mixed = await resolver.evaluate(EvaluationInput("[a/3,b;c,d]"))
+    #expect(mixed.rowForms.contains(.decimal))
+}
+
 @Test func matrixShapeSurvivesCopyAndTranspose() async throws {
     let engine = Engine()
     let resolver = Resolver(engine: engine)

@@ -30,7 +30,7 @@
   {"expect":{"input":"sum(k^2, k=a..b)","status":"Finite sums need numeric bounds","statusAction":null}},
   {"key":"cmd-a"},
   {"paste":"integral(x^2,0,1)"},
-  {"snap":{"name":"regular-integral","expect":{"answer":"1 ∕ 3","form":"Exact","forms":["Exact","Decimal","LaTeX"],"status":null}}},
+  {"snap":{"name":"regular-integral","expect":{"answer":"1 ∕ 3","form":"Exact","forms":["Exact","Decimal","LaTeX","More ▾"],"status":null}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1/3"}},
   {"key":"cmd-a"},

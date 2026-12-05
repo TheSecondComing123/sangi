@@ -1,6 +1,6 @@
 [
   {"paste":"-11/8 as mixed"},
-  {"expect":{"input":"-11/8 as mixed","form":"Mixed","forms":["Fraction","Mixed","Decimal","LaTeX","Code"],"answer":"−1 3⁄8","approximate":false,"status":null}},
+  {"expect":{"input":"-11/8 as mixed","form":"Mixed","forms":["Fraction","Mixed","Decimal","LaTeX","Code","More ▾"],"answer":"−1 3⁄8","approximate":false,"status":null}},
   {"snap":"negative-mixed"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"-1 3/8","clipboardPayload":true}},
@@ -18,7 +18,7 @@
 
   {"key":"cmd-a"},
   {"paste":"1/7 to 2 dp"},
-  {"expect":{"input":"1/7 to 2 dp","answer":"0.14","approximate":true,"form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code"],"slot":"2 dp","spoken":"approximately 0.14, rounded to 2 decimal places","status":null}},
+  {"expect":{"input":"1/7 to 2 dp","answer":"0.14","approximate":true,"form":"Decimal","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"slot":"2 dp","spoken":"approximately 0.14, rounded to 2 decimal places","status":null}},
   {"snap":"precision-setting"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0.14","clipboardPayload":true}},
@@ -36,7 +36,7 @@
 
   {"key":"cmd-a"},
   {"paste":"round(1/7,2)"},
-  {"expect":{"input":"round(1/7,2)","answer":"7 ∕ 50","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"slot":null}},
+  {"expect":{"input":"round(1/7,2)","answer":"7 ∕ 50","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"slot":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"7/50"}},
   {"key":"return"},
@@ -63,7 +63,7 @@
 
   {"key":"cmd-a"},
   {"paste":"0.0001 to 2 dp"},
-  {"expect":{"input":"0.0001 to 2 dp","answer":"0.00","approximate":true,"slot":"2 dp  ·  rounded to zero","moreForms":["Scientific"]}},
+  {"expect":{"input":"0.0001 to 2 dp","answer":"0.00","approximate":true,"slot":"2 dp  ·  rounded to zero","moreForms":["Continued fraction","Scientific"]}},
   {"snap":"rounded-zero"},
   {"chooseMore":"Scientific"},
   {"expect":{"form":"Scientific","answer":"1.000E−4","slot":null}},
@@ -77,19 +77,19 @@
 
   {"key":"cmd-a"},
   {"paste":"0.000042 as eng"},
-  {"expect":{"input":"0.000042 as eng","answer":"42E−6","spoken":"42 times ten to the power of minus 6","approximate":false,"form":"Engineering","forms":["Fraction","Decimal","LaTeX","Code","Engineering ▾"],"moreForms":["Engineering"],"selectedIndex":4}},
+  {"expect":{"input":"0.000042 as eng","answer":"42E−6","spoken":"42 times ten to the power of minus 6","approximate":false,"form":"Engineering","forms":["Fraction","Decimal","LaTeX","Code","Engineering ▾"],"moreForms":["Engineering","Continued fraction"],"selectedIndex":4}},
   {"snap":"engineering-more"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"42E-6"}},
 
   {"key":"cmd-a"},
   {"paste":"0.375 as fraction"},
-  {"expect":{"input":"0.375 as fraction","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"answer":"3 ∕ 8"}},
+  {"expect":{"input":"0.375 as fraction","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"answer":"3 ∕ 8"}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"3/8"}},
   {"key":"cmd-a"},
   {"paste":"sqrt(2) in decimal"},
-  {"expect":{"input":"sqrt(2) in decimal","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code"],"answer":"1.41421356","approximate":true}},
+  {"expect":{"input":"sqrt(2) in decimal","form":"Decimal","forms":["Exact","Decimal","LaTeX","Code","More ▾"],"answer":"1.41421356","approximate":true}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"1.41421356"}},
 
@@ -119,7 +119,7 @@
 
   {"key":"cmd-a"},
   {"paste":"fpart(-8/3)"},
-  {"expect":{"input":"fpart(-8/3)","answer":"−2 ∕ 3","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code"],"approximate":false,"status":null}},
+  {"expect":{"input":"fpart(-8/3)","answer":"−2 ∕ 3","form":"Fraction","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"approximate":false,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"-2/3"}},
 

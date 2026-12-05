@@ -25,7 +25,7 @@
   {"snap":"derivative"},
   {"key":"esc"},
   {"type":"∫ 0..1 e^(-x^2)"},
-  {"expect":{"answer":"√(π) ⋅ erf(1) ∕ 2","form":"Exact","forms":["Exact","Decimal","LaTeX"],"approximate":false,"note":null}},
+  {"expect":{"answer":"√(π) ⋅ erf(1) ∕ 2","form":"Exact","forms":["Exact","Decimal","LaTeX","More ▾"],"approximate":false,"note":null}},
   {"snap":"integral"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"sqrt(pi)*erf(1)/2"}},

@@ -22,6 +22,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case isoDate = "iso-date"
     case durationUnit = "duration-unit"
     case equation
+    case continuedFraction = "continued-fraction"
 
     var isTemporal: Bool {
         switch self {
@@ -67,6 +68,7 @@ enum FormID: String, Codable, CaseIterable, Sendable {
         case .mixed: QALC_FORM_MIXED
         case .percent: QALC_FORM_PERCENT
         case .engineering: QALC_FORM_ENGINEERING
+        case .continuedFraction: QALC_FORM_CONTINUED_FRACTION
         case .combined: QALC_FORM_COMBINED
         case .expanded: QALC_FORM_EXPANDED
         case .expandedTrig: QALC_FORM_EXPANDED_TRIG
@@ -202,6 +204,7 @@ struct Condition: Codable, Sendable, Equatable {
     var text: String
     var vanished: Bool
     var predicate: Predicate
+    var showExplicitly: Bool? = nil
 
     var spokenRestriction: String {
         if predicate.kind == .integerAtLeast, let symbol = predicate.symbol, let bound = predicate.value {
@@ -374,6 +377,7 @@ struct Resolution: Sendable {
     var sourceHasUnits: Bool { sourceAnswer.isQuantity || metadata.kind == .duration }
     var mixedUnitFamily: MixedUnits? { sourceAnswer.native?.offers.mixedFamily }
     var hasWrittenSuffix: Bool { sourceAnswer.wordSpans.contains { $0.kind == .formWord } }
+    var inputWordSpans: [Reading.WordSpan] { sourceAnswer.wordSpans }
 
     var completionForms: [FormID] {
         var forms = rowForms
@@ -631,7 +635,7 @@ struct Resolver: Sendable {
 
     func completionPreview(_ request: FormRequest, of resolution: Resolution) async -> Answer? {
         let form = request.form
-        if resolution.selected != form, form.isAlgebra { return nil }
+        if resolution.selected != form, form.isAlgebra || form == .continuedFraction { return nil }
         if form == .duration, resolution.mixedUnitFamily == .hoursMinutesSeconds, let value = resolution.value {
             return await engine.previewDuration(of: value, math: resolution.completionMath)
         }
@@ -813,7 +817,7 @@ struct Resolver: Sendable {
         let normalTailNote = original.normalEndpointNote(for: answer, form: form)
         let display = normalTailNote != nil || decorate && !form.isNumericRadix || form == .engineering || form == .percent ||
             form == .decimal && original.native?.certifiedSpectrum == true
-        let text = if form == .dms && fidelity != .exact && decorate {
+        let text = if (form == .dms && decorate || form == .continuedFraction) && fidelity != .exact {
             "≈ " + answer.text
         } else { display ? displayText(answer) : answer.text }
         return RenderedView(form: form, text: text,
@@ -943,6 +947,8 @@ struct Resolver: Sendable {
             "\(form.label) needs a whole number"
         case .scientific:
             "Scientific needs a real number"
+        case .continuedFraction:
+            "Continued fraction needs a finite real number"
         case .fraction:
             "Fraction needs an exact rational number"
         case .exact:
@@ -1242,6 +1248,10 @@ struct Resolver: Sendable {
         if exact.isReal, !exact.isQuantity, !exact.isSolve, !exact.text.contains("∞") {
             if requested == .percent || authored == .percent { named.append(.percent) }
             if requested == .engineering || authored == .engineering { named.append(.engineering) }
+            if (exact.retainedFidelity == .exact || exact.native?.certifiableContinuedFraction == true) && !matrix && !solution &&
+                (!exact.isInteger || requested == .continuedFraction || authored == .continuedFraction) {
+                named.append(.continuedFraction)
+            }
         }
         if authored == .factors, exact.isFactored, !forms.contains(.factors) { forms.append(.factors) }
         if let request = exact.radixRequest, request.form == .base, exact.message?.contains("needs") != true,
@@ -1323,7 +1333,7 @@ struct Resolver: Sendable {
         if form.isNumericRadix {
             return style == .unicode ? text : Radix.plainCopy(text)
         }
-        if [.mixed, .engineering, .percent, .dms, .mixedUnits].contains(form) || form.isComplexView {
+        if [.mixed, .engineering, .percent, .dms, .mixedUnits, .continuedFraction].contains(form) || form.isComplexView {
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR) ?? text
         }
         if case .solutions = tree, form == .decimal {

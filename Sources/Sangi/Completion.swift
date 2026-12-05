@@ -61,8 +61,9 @@ enum Completion: Equatable {
 
     static func atEnd(of input: String) -> Self? {
         guard input.utf16.count <= Reading.previewLimit else { return nil }
+        if Reading.endsWithSolveTarget(input) { return nil }
         if let match = input.firstMatch(of: /(?:\s+(?:to|in|as|into)\s+|\s*(?:→|->)\s*)[\p{L}°µ0-9²³\/^\s-]{0,64}$/.ignoresCase()),
-           let connector = Reading.conversions(in: input).last, match.range.overlaps(connector),
+           let connector = Reading.solveAwareConversions(in: input, body: input[...]).last, match.range.overlaps(connector),
            Reading.percentChange(in: input) == nil {
             guard Words.arrows.contains(String(input[connector])) ||
                     connector.upperBound < input.endIndex && input[connector.upperBound].isWhitespace else { return nil }

@@ -10,7 +10,7 @@
 
   {"key":"cmd-a"},
   {"paste":"2x^3-3x^2+4x-5 as horner form"},
-  {"snap":{"name":"horner","expect":{"form":"Horner form","answer":"((2x − 3)x + 4)x − 5","forms":["Expanded","Factored","LaTeX","Horner form ▾"],"moreForms":["Horner form"],"status":null}}},
+  {"snap":{"name":"horner","expect":{"form":"Horner form","answer":"((2x − 3)x + 4)x − 5","forms":["Expanded","Factored","LaTeX","Horner form ▾"],"moreForms":["Horner form"],"visibleInputGlyphs":["2","𝑥","horner form"],"status":null}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"((2*x - 3)*x + 4)*x - 5","clipboardPayload":true}},
 
@@ -35,7 +35,7 @@
   {"setting":{"textSize":200}},
   {"key":"cmd-a"},
   {"paste":"(x^3-1)/(x-1) as completed square"},
-  {"snap":{"name":"vertex-condition-200","expect":{"form":"Vertex form","slot":"x ≠ 1","barWidth":680,"textSize":200,"status":null}}},
+  {"snap":{"name":"vertex-condition-200","expect":{"form":"Vertex form","slot":"x ≠ 1","visibleInputGlyphs":["𝑥","completed square"],"barWidth":680,"textSize":200,"status":null}}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"(x + 1/2)^2 + 3/4  (x ≠ 1)","clipboardPayload":true}},
 

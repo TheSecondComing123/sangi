@@ -73,14 +73,14 @@ final class E2E {
             Self.viewRecorder = ViewRecorder()
         }
         Self.measuresCaret = steps.contains { $0["measureCaret"] != nil }
-        let checksAnswerGlyphs = steps.contains { step in
+        let visibleRegions = steps.flatMap { step -> [String] in
             let capture = step["snap"] as? [String: Any]
             let expect = (step["expect"] ?? capture?["expect"]) as? [String: Any]
-            return expect?["visibleAnswerGlyphs"] != nil
+            return ["answer", "input"].filter { expect?["visible\($0.capitalized)Glyphs"] != nil }
         }
         let glyphRegions = steps.flatMap { ($0["measureGlyphs"] as? [String: Any])?["keep"] as? [String] ?? [] }
             + (Self.measuresCaret ? Self.caretRegions : [])
-            + (checksAnswerGlyphs ? ["answer"] : [])
+            + visibleRegions
         if !glyphRegions.isEmpty { Self.glyphRecorder = GlyphRecorder(regions: Set(glyphRegions)) }
         NSApp.appearance = NSAppearance(named: appearance)
         panel.appearance = NSApp.appearance
@@ -801,10 +801,11 @@ final class E2E {
                 let spoken = model.spokenAnswer
                 return parts.allSatisfy { spoken.contains($0) } ? nil : "spoken expected \(parts), got \(spoken)"
             }
-            if key == "visibleAnswerGlyphs", let glyphs = expected[key] as? [String] {
-                let visible = Self.glyphRecorder?.frames(in: ["answer"], visibleOnly: true)["answer"] ?? []
+            if ["visibleAnswerGlyphs", "visibleInputGlyphs"].contains(key), let glyphs = expected[key] as? [String] {
+                let region = key == "visibleAnswerGlyphs" ? "answer" : "input"
+                let visible = Self.glyphRecorder?.frames(in: [region], visibleOnly: true)[region] ?? []
                 let missing = glyphs.filter { glyph in !visible.contains { $0.text == glyph } }
-                return missing.isEmpty ? nil : "answer glyphs clipped or missing: \(missing)"
+                return missing.isEmpty ? nil : "\(region) glyphs clipped or missing: \(missing), visible: \(visible.map(\.text))"
             }
             guard let actual = state[key]?() else { return "unknown expectation \(key)" }
             let wanted = Self.json(expected[key]!)
@@ -955,8 +956,8 @@ extension EnvironmentValues {
 }
 
 extension View {
-    @ViewBuilder func e2eGlyphs(_ region: String) -> some View {
-        if E2E.glyphRecorder != nil { environment(\.e2eRegion, region) }
+    @ViewBuilder func e2eGlyphs(_ region: String, active: Bool = true) -> some View {
+        if active, E2E.glyphRecorder != nil { environment(\.e2eRegion, region) }
         else { self }
     }
 

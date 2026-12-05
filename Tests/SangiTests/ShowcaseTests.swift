@@ -50,12 +50,14 @@ func showcaseSymbolicInputsToRationalOnlyOperations(_ input: String) async {
 
 @Test func showcaseInverseRetainsDeterminant() async throws {
     let resolver = Resolver()
-    for source in ["inv([a,b;c,d])", "inverse of [a,b;c,d]", "inv(transpose([a,b;c,d]))", "inv(matrix(2,2,[a,b,c,d]))"] {
+    for source in ["inv([a,b;c,d])", "inverse of [a,b;c,d]", "inv(transpose([a,b;c,d]))", "inv(matrix(2,2,[a,b,c,d]))",
+                   "[[a,b],[c,d]]^-1", "[1,0;0,1]/[a,b;c,d]"] {
         let result = await resolver.evaluate(EvaluationInput(source))
         #expect(result.metadata.kind == .matrix && result.view?.displayFidelity == .exact)
         let condition = try #require(result.metadata.conditions.first)
-        #expect(condition.predicate.expression == "a * d - b * c" && !condition.vanished)
-        #expect(result.view?.copyText?.contains("a*d - b*c") == true)
+        #expect(condition.predicate.expression == "a * d - b * c" && condition.vanished)
+        #expect(result.slot == "a * d − b * c ≠ 0")
+        #expect(result.view?.copyText?.hasSuffix("  (a * d − b * c ≠ 0)") == true)
     }
     for source in ["inv(2*[a,b;c,d])", "inv([a,b;c,d]+[0,0;0,0])", "inv([a,b;c,d]^2)"] {
         let computed = await resolver.evaluate(EvaluationInput(source))
@@ -65,9 +67,35 @@ func showcaseSymbolicInputsToRationalOnlyOperations(_ input: String) async {
     #expect(singleton.metadata.conditions.first?.predicate.symbol == "m")
 
     let engine = Engine()
+    let original = await resolver.evaluate(EvaluationInput("inv([a,b;c,d])"))
+    let text = try #require(original.view?.copyText)
+    let pasted = await resolver.evaluate(EvaluationInput(text))
+    #expect(pasted.metadata.kind == .matrix && pasted.metadata.conditions.count == 1 && pasted.slot == original.slot)
+    #expect(pasted.view?.copyText?.hasSuffix("  (a * d − b * c ≠ 0)") == true)
+    let snapshot = try #require(original.value?.snapshot)
+    let payload = ResultClipboard.Payload(v: 1, value: snapshot, conditions: original.metadata.conditions, fidelity: .exact,
+                                          interpretation: .init(expression: "inv([a,b;c,d])", degrees: false, caretIsXOR: false),
+                                          form: .latex)
+    let replay = try #require(await engine.replay(payload, form: .latex))
+    #expect(replay.conditionText == original.slot)
     let inverse = try #require(await engine.evaluate("inv([a,0;0,1])", captureValue: true).value)
     let invalid = await engine.evaluate("replace(ans,a,0)", bindings: ["ans": inverse], canonical: true)
     #expect(invalid.message == "Undefined" && invalid.text.isEmpty)
+}
+
+@Test func showcaseCanceledLogarithmsRetainDomain() async {
+    let resolver = Resolver()
+    for (source, expected) in [("ln(x)-ln(x)", "0  (x ≠ 0)"), ("exp(ln(x))", "x  (x ≠ 0)"),
+                               ("log(x,y)^0", "1  (x ≠ 0, y ≠ 0, y ≠ 1, log(x, y) ≠ 0)")] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.copyText == expected, Comment(rawValue: source))
+    }
+    let invalid = await resolver.evaluate(EvaluationInput("replace(exp(ln(x)),x,0)"))
+    #expect(invalid.status.validity == .undefined && invalid.view == nil)
+    let negative = await resolver.evaluate(EvaluationInput("replace(exp(ln(x)),x,-2)"))
+    #expect(negative.view?.copyText == "-2" && negative.metadata.conditions.isEmpty)
+    let squareRoot = await resolver.evaluate(EvaluationInput("sqrt(x)^2"))
+    #expect(squareRoot.view?.copyText == "x" && squareRoot.metadata.conditions.isEmpty)
 }
 
 @Test(arguments: [
@@ -162,6 +190,73 @@ func showcaseExactCalculations(_ input: String, _ expected: String) async {
 
     let radical = await resolver.evaluate(EvaluationInput("sqrt(3+2sqrt(2))"))
     #expect(radical.selected == .exact && radical.view?.text == "1 + √2")
-    let fraction = await resolver.evaluate(EvaluationInput("(1+sqrt(5))/2 as continued fraction"))
-    #expect(fraction.view != nil && fraction.status.info?.message == "Continued fraction is not available yet")
+}
+
+@Test(arguments: [
+    ("355/113", "[3; 7, 16]", Fidelity.exact),
+    ("-7/3", "[-3; 1, 2]", .exact),
+    ("(1+sqrt(5))/2", "[1; 1̅]", .exact),
+    ("sqrt(2)", "[1; 2̅]", .exact),
+    ("sqrt(19)", "[4; 2̅,̅ 1̅,̅ 3̅,̅ 1̅,̅ 2̅,̅ 8̅]", .exact),
+    ("(-1-sqrt(5))/2", "[-2; 2, 1̅]", .exact),
+    ("pi", "≈ [3; 7, 15, 1, 292, …]", .rounded),
+    ("e", "≈ [2; 1, 2, 1, 1, …]", .rounded),
+])
+func continuedFractionUsesRetainedValue(_ source: String, _ copy: String, _ fidelity: Fidelity) async {
+    let resolver = Resolver()
+    let base = await resolver.evaluate(.init(source))
+    #expect(base.namedForms.contains(.continuedFraction))
+    let result = await resolver.evaluate(.init(source + " as cf"))
+    #expect(result.selected == .continuedFraction && result.view?.copyText == copy)
+    #expect(result.metadata.retainedFidelity == .exact && result.view?.displayFidelity == fidelity)
+    let fromMore = await resolver.view(.init(.continuedFraction), of: base)
+    #expect(fromMore.view?.copyText == copy)
+}
+
+@Test func continuedFractionCompletionAndHelp() async {
+    let answer = await Resolver().evaluate(.init("355/113"))
+    #expect(answer.completionForms.contains(.continuedFraction))
+    #expect(HelpLibrary.search("cf").contains { $0.form == .continuedFraction && $0.example == "355/113 as continued fraction" })
+    for source in ["5 m", "inf", "3+4i", "[1,2;3,4]", "x+1"] {
+        let refused = await Resolver().evaluate(.init(source + " as continued fraction"))
+        #expect(refused.selected != .continuedFraction, Comment(rawValue: source))
+        #expect(!refused.namedForms.contains(.continuedFraction), Comment(rawValue: source))
+    }
+}
+
+@Test func continuedFractionCertifiesRoundedElementaryValues() async {
+    let resolver = Resolver()
+    for (source, copy) in [
+        ("ln(2)", "≈ [0; 1, 2, 3, 1, …]"),
+        ("sin(1)", "≈ [0; 1, 5, 3, 4, …]"),
+        ("erf(1)", "≈ [0; 1, 5, 2, 1, …]"),
+    ] {
+        let base = await resolver.evaluate(.init(source))
+        #expect(base.namedForms.contains(.continuedFraction))
+        let shown = await resolver.view(.init(.continuedFraction), of: base)
+        #expect(shown.view?.copyText == copy && shown.view?.displayFidelity == .rounded)
+    }
+    let boundary = await resolver.evaluate(.init("1+pi/10^100 as cf"))
+    #expect(boundary.view?.copyText?.hasPrefix("≈ [1; 3183098861837906715") == true)
+}
+
+@Test func retainedSquareRootPreservesItsPrincipalBranch() async throws {
+    let engine = Engine()
+    let squareRoot = try #require(await engine.evaluate("sqrt(x^2)", captureValue: true, canonical: true).value)
+    let replaced = await engine.evaluate("replace(ans,x,i)", bindings: ["ans": squareRoot], canonical: true)
+    #expect(replaced.text == "i")
+}
+
+@Test @MainActor func scalarLibraryArgumentsReadAsMath() async {
+    let resolver = Resolver()
+    for source in ["sin(m)", "sqrt(β+1)", "ln(m_1)", "diff(x^2,x,1,m)", "ln a"] {
+        let result = await resolver.evaluate(.init(source))
+        #expect(result.view != nil && result.metadata.kind != .quantity, Comment(rawValue: source))
+        let input = InputSyntax(source, wordSpans: result.inputWordSpans)
+        #expect(!input.nodes.map(\.latex).joined().contains(#"\mathrm{m}"#), Comment(rawValue: source))
+    }
+    #expect(await resolver.evaluate(.init("abs(5 m)")).metadata.kind == .quantity)
+    #expect(await resolver.evaluate(.init("hex(FF)")).view?.text == "255")
+    #expect(await resolver.evaluate(.init("diff(e^2,e)")).view?.text == "2e")
+    #expect(await resolver.evaluate(.init("sum(e^2,e=1..3)")).view?.text == "14")
 }

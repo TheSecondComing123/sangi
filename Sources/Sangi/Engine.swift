@@ -148,7 +148,7 @@ struct Answer: Sendable {
     func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
         isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
             native?.pairedScalar == true || native?.certifiedSpectrum == true || native?.exactErf == true ||
-            form == .dms || input.hasPrefix("≈ "))
+            form == .dms || form == .continuedFraction || input.hasPrefix("≈ "))
     }
     var searchRange: String? {
         if isBracketedSolve { return nil }  // The native snapshot owns both bounds and proof.
@@ -221,6 +221,7 @@ final class FlintHold: @unchecked Sendable {
 }
 
 struct NativeResultMetadata: Decodable, Sendable {
+    var certifiableContinuedFraction: Bool?
     var antiderivativePolynomial: Bool?
     var sameClosedSumForms: Bool?
     var certifiedSpectrum: Bool?
@@ -738,7 +739,7 @@ final class Engine: Sendable {
                     }
                     let bound = Self.bind(formatting == nil ? reading.expression : source, scopes: reading.scopes,
                                           angles: reading.authoredAngles, values: bindings, request: request,
-                                          collectReferences: assignment != nil)
+                                          collectReferences: assignment != nil, bareLetters: canonical || typed != nil)
                     if let measured = reading.measuredConstant {
                         qalc_request_measure(request.handle, measured.id, measured.value, measured.uncertainty)
                     }
@@ -1244,7 +1245,14 @@ final class Engine: Sendable {
 
     private static func addGuard(_ condition: Condition, to request: Request) {
         guard let divisor = condition.predicate.divisor else { return }
-        qalc_request_add_guard(request.handle, divisor, condition.predicate.symbol ?? "", condition.predicate.value ?? "")
+        // A visible compound condition names the symbols in the retained answer.
+        // Read ambiguous names such as c in a determinant in that context again.
+        let source = if condition.showExplicitly == true && condition.predicate.kind == .nonzero {
+            Self.bind(divisor, scopes: [ScopeRegion(range: divisor.startIndex..<divisor.endIndex,
+                                                   binder: nil, kind: .freeParameter)], values: [:], request: nil).source
+        } else { divisor }
+        qalc_request_add_guard(request.handle, source, condition.text, condition.predicate.symbol ?? "", condition.predicate.value ?? "",
+                               condition.showExplicitly == true ? 1 : 0)
     }
 
     private static func nativeOptions(form: FormRequest, reading: Reading, canonical: Bool, math: MathOptions) -> QalcEvalOptions {
@@ -1294,9 +1302,11 @@ final class Engine: Sendable {
 
     private static func bind(_ expression: String, scopes: [ScopeRegion], angles: [Range<String.Index>: String] = [:],
                              values: [String: EngineValue],
-                             request: Request?, aliases: [String: String] = [:], collectReferences: Bool = false) -> BoundSource {
+                             request: Request?, aliases: [String: String] = [:], collectReferences: Bool = false,
+                             bareLetters: Bool = false) -> BoundSource {
         let hasRepetendSyntax = Reading.mayContainRepetend(expression)
-        guard !scopes.isEmpty || !angles.isEmpty || !values.isEmpty || collectReferences || hasRepetendSyntax else {
+        guard !scopes.isEmpty || !angles.isEmpty || !values.isEmpty || collectReferences || hasRepetendSyntax ||
+                bareLetters && expression.contains(where: \.isLetter) else {
             return BoundSource(source: expression, aliases: aliases)
         }
         var bound = BoundSource(source: "", aliases: aliases)
@@ -1317,7 +1327,7 @@ final class Engine: Sendable {
             kinds[name] = found
             return found
         }
-        func nameInScope(_ name: String) -> String {
+        func nameInScope(_ name: String, allowBareLetter: Bool = true) -> String {
             let binders = scope.binders[name] ?? []
             if binders.isEmpty {
                 if collectReferences || values[name] != nil { bound.references.insert(name) }
@@ -1339,7 +1349,9 @@ final class Engine: Sendable {
                 return "\"\(local)\""
             }
             if binders.last?.quotedBinder == true
-                || (!binders.isEmpty || scope.contextual > 0) && !Reading.nativeSymbols.contains(name)
+                || (!binders.isEmpty || scope.contextual > 0 ||
+                    bareLetters && allowBareLetter && conversion == nil && name.count == 1 && name.first?.isLetter == true) &&
+                    !Reading.nativeSymbols.contains(name)
                 && !Reading.constants.contains(name.lowercased()) {
                 bound.symbols[name] = name
                 return "\"\(name)\""
@@ -1358,7 +1370,8 @@ final class Engine: Sendable {
                 return bound
             }
             let contextual = scope.contextual > 0
-            let explicitUnit = unitContext.consume(tokens, at: i, contextual: contextual, valueKind: kind)
+            let explicitUnit = unitContext.consume(tokens, at: i, contextual: contextual, valueKind: kind,
+                                                   hasBinding: { values[$0] != nil })
             if hasRepetendSyntax, let rational = Reading.exactRepetend(token.0) {
                 // A bare function takes an adjacent power, postfix or unit with
                 // a numeric argument. Keep that grammar when the ratio adds parentheses.
@@ -1387,12 +1400,14 @@ final class Engine: Sendable {
                 bound.source += nameInScope(symbol)
                 continue
             }
+            let shadowed = scope.binders[name]?.isEmpty == false
+            let radixDigits = i >= 2 && tokens[i - 1].0 == "(" &&
+                ["hex", "bin", "oct", "base"].contains(tokens[i - 2].0.lowercased())
             guard isName, !explicitUnit, !Reading.infixWords.contains(name.lowercased()),
-                  !Reading.constants.contains(name.lowercased()) else {
+                  !radixDigits, shadowed || !Reading.constants.contains(name.lowercased()) else {
                 bound.source += name
                 continue
             }
-            let shadowed = scope.binders[name]?.isEmpty == false
             let call = Reading.functionApplication(tokens, at: i,
                                                     contextual: contextual && !shadowed && values[name] == nil,
                                                     isFunction: { qalc_is_function($0) != 0 })
@@ -1409,9 +1424,10 @@ final class Engine: Sendable {
                    && letters.allSatisfy { values[$0] != nil || scope.binders[$0]?.isEmpty == false
                        || Reading.nativeSymbols.contains($0) || Reading.constants.contains($0) }
                    && qalc_is_function(name) == 0 && kind(name) == 0) {
-                bound.source += "(" + letters.map(nameInScope).joined(separator: "*") + ")"
+                bound.source += "(" + letters.map { nameInScope($0) }.joined(separator: "*") + ")"
             } else {
-                bound.source += nameInScope(name)
+                let looksLikeCall = i + 1 < tokens.count && tokens[i + 1].0 == "("
+                bound.source += nameInScope(name, allowBareLetter: !looksLikeCall)
             }
         }
         bound.source += expression[cursor...]

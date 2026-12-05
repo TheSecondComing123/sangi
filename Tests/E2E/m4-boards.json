@@ -1,16 +1,16 @@
 [
   {"type": "sqrt(8) + 1/3"},
   {"expect": {"answer": "2 ⋅ √(2) + 1 ∕ 3"}},
-  {"snap": "result"},
+  {"snap": {"name": "result", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key": "cmd-c"},
   {"expect": {"copied": true}},
-  {"snap": "result-copied"},
+  {"snap": {"name": "result-copied", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key": "shift-tab"},
   {"expect": {"form": "Code", "answer": "2*math.sqrt(2) + __import__(\"fractions\").Fraction(1, 3)"}},
-  {"snap": "result-code"},
+  {"snap": {"name": "result-code", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key": "shift-tab"},
   {"expect": {"form": "LaTeX", "answer": "2\\sqrt{2} + \\frac{1}{3}"}},
-  {"snap": "result-latex"},
+  {"snap": {"name": "result-latex", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key": "esc"},
   {"type": "nCr(10,3) mod"},
   {"expect": {"status": "mod needs a modulus", "wave": "mod", "fix": " 10^9 + 7"}},
@@ -40,5 +40,5 @@
   {"key": "return"},
   {"type": "area/2"},
   {"expect": {"answer": "(25 ∕ 2) ⋅ π", "variables": ["r = 5", "area = 25π"]}},
-  {"snap": "variables"}
+  {"snap": {"name": "variables", "expect": {"moreForms": ["Continued fraction"]}}}
 ]

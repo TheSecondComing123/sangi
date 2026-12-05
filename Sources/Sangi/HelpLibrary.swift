@@ -94,6 +94,7 @@ enum HelpLibrary {
         case .exact: source = "sqrt(8)"
         case .fraction, .decimal: source = "1/3"
         case .mixed: source = "11/8"
+        case .continuedFraction: source = "355/113"
         case .percent: source = "1/8"
         case .scientific, .engineering: source = "12345"
         case .hex, .binary, .octal, .roman, .binaryWidth: source = "42"

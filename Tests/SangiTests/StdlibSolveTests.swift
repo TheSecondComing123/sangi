@@ -98,6 +98,20 @@ import Testing
     }
 }
 
+@Test func affineSolveKeepsParameterDenominators() async {
+    let resolver = Resolver()
+    let guarded = await resolver.evaluate(EvaluationInput("solve x/(a*b)=1 for x"))
+    #expect(guarded.view?.copyText == "x = a*b  (a ≠ 0, b ≠ 0)")
+    #expect(guarded.metadata.coverage == .complete)
+    let factored = await resolver.evaluate(EvaluationInput("solve m*x+m=0 for x"))
+    #expect(factored.view?.copyText == "x = -1  (m ≠ 0)\nall x ∈ ℝ if m = 0")
+    let nonlinear = await resolver.evaluate(EvaluationInput("solve x^2/a=1 for x"))
+    #expect(nonlinear.view == nil && nonlinear.status.validity == .unsupported)
+    let wide = await resolver.evaluate(EvaluationInput(
+        "solve x/(a_1+a_2+a_3+a_4)+x/(b_1+b_2+b_3+b_4)+x/(c_1+c_2+c_3+c_4)=1 for x"))
+    #expect(wide.view == nil && wide.status.validity == .unsupported)
+}
+
 @Test func allEmptyAndSearchedSolutionsAreDistinct() async {
     let resolver = Resolver()
     let all = await resolver.evaluate(EvaluationInput("solve(x/x=1,x)"))

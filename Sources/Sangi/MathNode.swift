@@ -107,8 +107,36 @@ struct RealSetNotation: Codable, Equatable, Sendable {
     }
 }
 
+struct ContinuedFractionNotation: Codable, Equatable, Sendable {
+    let terms: [String]
+    let periodStart: Int?
+    let truncated: Bool
+
+    private func separator(at index: Int) -> String {
+        switch index {
+        case 0: ""
+        case 1: "; "
+        default: ", "
+        }
+    }
+
+    var prefix: String {
+        let end = periodStart ?? terms.count
+        let numbers = terms.prefix(end).indices.map { separator(at: $0) + terms[$0] }.joined()
+        return numbers + (periodStart.map(separator(at:)) ?? (truncated ? (terms.count == 1 ? "; …" : ", …") : ""))
+    }
+
+    var period: String {
+        guard let periodStart else { return "" }
+        return terms[periodStart...].indices.map { index in
+            (index == periodStart ? "" : separator(at: index)) + terms[index]
+        }.joined()
+    }
+}
+
 /// An answer's display structure, decoded from the engine's JSON.
 indirect enum MathNode: Codable, Equatable, Sendable {
+    case continuedFraction(ContinuedFractionNotation)
     case temporal(String, String)
     case number(String)
     case variable(String)
@@ -167,6 +195,12 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         let string = rest.first as? String ?? ""
         let children = rest.compactMap { MathNode($0) }
         switch (tag, children.count) {
+        case ("continued-fraction", _):
+            guard rest.count == 3, let start = rest[0] as? Int,
+                  let truncated = rest[1] as? Bool, let terms = rest[2] as? [String],
+                  !terms.isEmpty, terms.count <= 128, (-1..<terms.count).contains(start),
+                  start < 0 || !truncated else { return nil }
+            self = .continuedFraction(.init(terms: terms, periodStart: start < 0 ? nil : start, truncated: truncated))
         case ("n", _): self = .number(string)
         case ("v", _): self = .variable(string)
         case ("u", _): self = .unit(string)

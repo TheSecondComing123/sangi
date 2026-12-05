@@ -19,6 +19,10 @@ struct MathView: View {
 
     private func render(_ node: MathNode, _ s: CGFloat) -> AnyView {
         switch node {
+        case .continuedFraction(let fraction):
+            let prefix = "[" + fraction.prefix.replacingOccurrences(of: "-", with: "−")
+            if fraction.period.isEmpty { return glyph(prefix + "]", s) }
+            return AnyView(row([repeating(prefix, fraction.period.replacingOccurrences(of: "-", with: "−"), s), glyph("]", s)]))
         case .number(let v):
             if let m = v.wholeMatch(of: MathNode.fractionNumber) {
                 let value = fraction(.number(String(m.2)), .number(String(m.3)), s)
@@ -411,54 +415,127 @@ struct MathView: View {
     }
 
     func wrappedTerms(width: CGFloat) -> some View {
+        let topPadding: CGFloat = if case .continuedFraction = node { size * 0.08 } else { 0 }
         let views = switch node {
         case .affineSolution(let names, let parameters, _, let particular, let directions):
             affineTerms(names: names, parameters: parameters, particular: particular, directions: directions, size: size)
         case .add(let terms): sumTerms(terms, size)
+        case .continuedFraction(let fraction): continuedFractionTerms(fraction)
         default: [render(node, size)]
         }
         return TermLines(width: width) {
             ForEach(views.indices, id: \.self) { views[$0] }
+        }
+        .padding(.top, topPadding)
+    }
+
+    private func continuedFractionTerms(_ fraction: ContinuedFractionNotation) -> [AnyView] {
+        let last = fraction.terms.count - 1
+        var views = fraction.terms.enumerated().map { index, quotient in
+            let head = index == 0 ? "[" : ""
+            let closes = index == last && !fraction.truncated
+            let separator = closes ? "" : index == 0 ? "; " : ", "
+            let term = quotient.replacingOccurrences(of: "-", with: "−") + separator
+            if let periodStart = fraction.periodStart, index >= periodStart {
+                let overline = repeating(head, term, size)
+                return closes ? AnyView(row([overline, glyph("]", size)])) : overline
+            }
+            return glyph(head + term + (closes ? "]" : ""), size)
+        }
+        if fraction.truncated { views.append(glyph("…]", size)) }
+        return views
+    }
+
+    func wrappedInput<Trailing: View>(width: CGFloat, @ViewBuilder trailing: () -> Trailing) -> some View {
+        let nodes = if case .multiply(let nodes) = node { nodes } else { [node] }
+        var parts: [MathNode] = []
+        var clause: [MathNode] = []
+        for node in nodes {
+            let connector: Bool
+            switch node {
+            case .text(let word), .unit(let word), .variable(let word):
+                connector = Words.connectors.contains(word.trimmingCharacters(in: .whitespaces).lowercased())
+                    || word == "for"
+            default:
+                connector = false
+            }
+            if connector || !clause.isEmpty {
+                if connector, !clause.isEmpty {
+                    while clause.last == .text(" ") { clause.removeLast() }
+                    parts.append(.multiply(clause))
+                    clause = [.text(" ")]
+                }
+                clause.append(node)
+            } else {
+                parts.append(node)
+            }
+        }
+        if !clause.isEmpty { parts.append(.multiply(clause)) }
+        return TermLines(width: width, input: true) {
+            ForEach(parts.indices, id: \.self) { index in
+                let part = render(parts[index], size)
+                ViewThatFits(in: .horizontal) {
+                    part
+                    ScrollView(.horizontal) { part }
+                        .scrollIndicators(.never)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            trailing()
         }
     }
 
     // Wrap between complete signed terms, keeping fractions, vectors and Big O intact.
     private struct TermLines: Layout {
         let width: CGFloat
+        var input = false
 
-        private func frames(_ subviews: Subviews) -> [CGRect] {
+        private func frames(_ subviews: Subviews) -> (frames: [CGRect], baseline: CGFloat?) {
             var result: [CGRect] = []
+            var baselines: [CGFloat] = []
+            var firstBaseline: CGFloat?
             var start = 0
-            var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
-            func alignLine() {
+            var x: CGFloat = 0, y: CGFloat = 0, ascent: CGFloat = 0, descent: CGFloat = 0
+            func finishLine() {
                 for index in start..<result.count {
-                    result[index].origin.y += (height - result[index].height) / 2
+                    result[index].origin.y += ascent - baselines[index]
                 }
+                if start == 0, !result.isEmpty { firstBaseline = ascent }
+                start = result.count
+                y += ascent + descent + Theme.rowGap
+                x = 0
+                ascent = 0
+                descent = 0
             }
             for subview in subviews {
-                let size = subview.sizeThatFits(.unspecified)
-                if x > 0, x + size.width > width {
-                    alignLine()
-                    start = result.count
-                    y += height + Theme.rowGap
-                    x = 0
-                    height = 0
-                }
-                result.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
-                height = max(height, size.height)
-                x += size.width
+                let ideal = subview.dimensions(in: .unspecified)
+                let dimensions = input && ideal.width > width
+                    ? subview.dimensions(in: ProposedViewSize(width: width, height: nil)) : ideal
+                if x > 0, x + dimensions.width > width { finishLine() }
+                let baseline = input ? dimensions[.firstTextBaseline] : dimensions.height / 2
+                result.append(CGRect(x: x, y: y, width: dimensions.width, height: dimensions.height))
+                baselines.append(baseline)
+                ascent = max(ascent, baseline)
+                descent = max(descent, dimensions.height - baseline)
+                x += dimensions.width
             }
-            alignLine()
-            return result
+            finishLine()
+            return (result, firstBaseline)
         }
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            let frames = frames(subviews)
+            let frames = frames(subviews).frames
             return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
         }
 
+        func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                               subviews: Subviews, cache: inout ()) -> CGFloat? {
+            guard input, guide == .firstTextBaseline else { return nil }
+            return frames(subviews).baseline
+        }
+
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            for (subview, frame) in zip(subviews, frames(subviews)) {
+            for (subview, frame) in zip(subviews, frames(subviews).frames) {
                 subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                               anchor: .topLeading, proposal: ProposedViewSize(frame.size))
             }
@@ -523,7 +600,8 @@ struct MathView: View {
         AnyView(row([glyph(head, s), AnyView(Text(period).font(Theme.math(s)).fixedSize()
             .overlay(alignment: Alignment(horizontal: .center, vertical: .firstTextBaseline)) {
                 Rectangle().frame(height: max(Theme.mathRule, s * 0.045)).alignmentGuide(.firstTextBaseline) { $0[.bottom] + s * 0.76 }
-            })]))
+            }
+            .e2eGlyph(period))]))
     }
 
     private func comma(_ size: CGFloat) -> AnyView {

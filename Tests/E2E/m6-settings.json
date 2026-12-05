@@ -57,7 +57,7 @@
   {"type":"sqrt(8) + 1/3"},
   {"setting":{"textSize":200}},
   {"expect":{"form":"Exact","textSize":200,"barWidth":680}},
-  {"snap":"bar-200"},
+  {"snap":{"name": "bar-200", "expect": {"moreForms": ["Continued fraction"]}}},
   {"snapWindow":"appearance-200"},
   {"key":"return"},
   {"expect":{"input":"","recent":1}},

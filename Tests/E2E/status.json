@@ -18,7 +18,7 @@
   {"snap":"warning"},
   {"key":"esc"},
   {"type":"factor((2^127-1)*(2^521-1))"},
-  {"snap":{"name":"factoring","expect":{"status":"Calculating…","answer":"","factoring":true}}},
+  {"snap":{"name":"factoring","expect":{"status":"Calculating…","answer":"","factoring":true,"maxBarHeight":116.5}}},
   {"key":"cmd-."},
   {"snap":{"name":"stopped","expect":{"status":"Stopped","answer":"","visible":true}}},
   {"key":"esc"},

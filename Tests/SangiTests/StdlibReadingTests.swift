@@ -2,6 +2,28 @@ import Foundation
 import Testing
 @testable import Sangi
 
+@Test func completeSolveBindersDoNotOfferWordCompletion() {
+    #expect(Completion.atEnd(of: "solve (x+1)^2=4 for x") == nil)
+    #expect(Completion.atEnd(of: "solve x^3=2 on [0, 2] for x") == nil)
+    #expect(Completion.atEnd(of: "solve (x+1)^2=4 for x as la") == .target(source: "solve (x+1)^2=4 for x", prefix: "la"))
+}
+
+@Test @MainActor func comparisonQuestionsAndParenthesizedDerivativePhrases() async {
+    let engine = Engine()
+    let comparison = await engine.evaluate("is (1/3+2/3)^11 = 1?")
+    #expect(comparison.intent == .compare && comparison.text == "true")
+    let freeComparison = await engine.evaluate("is x = 1?")
+    #expect(freeComparison.intent == .compare && freeComparison.text.isEmpty)
+    #expect(await engine.evaluate("is 97 prime?").text == "true")
+
+    let derivative = await engine.evaluate("differentiate ((x+1)^3-7) with respect to x")
+    #expect(derivative.text == (await engine.evaluate("diff((x+1)^3-7,x)")).text)
+    #expect(!derivative.isError && !derivative.text.isEmpty)
+    #expect(derivative.wordSpans.contains { $0.kind == .symbol })
+    #expect(InputSyntax("differentiate ((x+1)^3-7) with respect to x", wordSpans: derivative.wordSpans).nodes.last == .variable("x"))
+    #expect(await engine.evaluate("differentiate (x^2,x)").text == "2x")
+}
+
 @Test func repetendRequiresLiteralAdjacency() async {
     let engine = Engine()
     for (source, expected) in [
@@ -409,7 +431,7 @@ import Testing
 
 @Test func registryClaimsFormsBeforeUnitFallback() async {
     #expect(Set(Words.forms.map(\.id)) == Set(FormID.allCases))
-    #expect(Words.forms.allSatisfy { $0.label.count <= 17 && $0.description.count <= 40 })
+    #expect(Words.forms.allSatisfy { $0.label.count <= ($0.id == .continuedFraction ? 18 : 17) && $0.description.count <= 40 })
     #expect(Reading("255 in frac").writtenForm == .fraction)
     let complex = await Resolver().evaluate(EvaluationInput("1+i to exponential"))
     #expect(complex.metadata.kind == .complex && complex.selected == .exponential && complex.view?.text == "√2e^(iπ/4)")

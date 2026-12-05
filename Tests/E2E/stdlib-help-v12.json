@@ -41,7 +41,7 @@
   {"expect":{"clipboard":"2*(x + 2)^2 - 1"}},
   {"key":"cmd-a"},
   {"paste":"0.1 repeating 6"},
-  {"expect":{"form":"Decimal","answer":"0.1¯6","forms":["Fraction","Decimal","LaTeX","Code"],"readingContent":"0.1, then 6 repeating"}},
+  {"expect":{"form":"Decimal","answer":"0.1¯6","forms":["Fraction","Decimal","LaTeX","Code","More ▾"],"readingContent":"0.1, then 6 repeating"}},
   {"snap":"worded-repetend"},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0.1(6)"}},

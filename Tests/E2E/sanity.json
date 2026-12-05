@@ -35,8 +35,8 @@
   {"expect":{"input":"","recent":1}},
   {"type":"sin 30"},
   {"expect":{"status":"In radians","fix":"sin 30°"}},
-  {"snap":"radians"},
+  {"snap":{"name": "radians", "expect": {"moreForms": ["Continued fraction"]}}},
   {"key":"cmd-return"},
   {"expect":{"input":"sin 30°","answer":"1 ∕ 2","status":null}},
-  {"snap":"degrees"}
+  {"snap":{"name": "degrees", "expect": {"moreForms": ["Continued fraction"]}}}
 ]

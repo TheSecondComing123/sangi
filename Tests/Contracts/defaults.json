@@ -239,7 +239,8 @@
         "code": null
       },
       "namedForms": [
-        "scientific"
+        "scientific",
+        "continued-fraction"
       ]
     }
   },

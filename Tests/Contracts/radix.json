@@ -166,7 +166,8 @@
         "action": null
       },
       "namedForms": [
-        "binary"
+        "binary",
+        "continued-fraction"
       ],
       "selectedBy": "explicit"
     }
@@ -200,7 +201,9 @@
         "message": "No terminating base-2 representation",
         "action": null
       },
-      "namedForms": [],
+      "namedForms": [
+        "continued-fraction"
+      ],
       "selectedBy": "fallback"
     }
   },

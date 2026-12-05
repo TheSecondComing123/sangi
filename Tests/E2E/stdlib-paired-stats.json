@@ -34,12 +34,12 @@
 
   {"key":"cmd-a"},
   {"paste":"corr([1,2,3],[2,3,5])"},
-  {"expect":{"answer":"0.981981","form":"Decimal","forms":["Exact","Decimal","LaTeX"],"approximate":true,"status":null}},
+  {"expect":{"answer":"0.981981","form":"Decimal","forms":["Exact","Decimal","LaTeX","More ▾"],"approximate":true,"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"≈ 0.981981","clipboardPayload":true}},
   {"key":"cmd-a"},
   {"paste":"weightedmean([10,20],[1,3])"},
-  {"expect":{"answer":"35 ∕ 2","form":"Exact","forms":["Exact","Decimal","LaTeX"],"status":null}},
+  {"expect":{"answer":"35 ∕ 2","form":"Exact","forms":["Exact","Decimal","LaTeX","More ▾"],"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"35/2","clipboardPayload":true}},
 

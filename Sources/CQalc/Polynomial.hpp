@@ -29,6 +29,7 @@ struct Condition {
     std::string expression, text, symbol, excluded;
     bool vanished = true;
     bool integerLowerBound = false;
+    bool showExplicitly = false;
 };
 
 struct HornerStep {

@@ -387,8 +387,17 @@ struct SpokenLabel: View {
             let entry = LibraryEntry.byName[name]
             let isFunction = entry.map { !$0.arguments.isEmpty } == true || Self.commands.contains(name)
             if isFunction, let open = next(index, end), tokens[open] == "(", let close = closing(open, end) {
-                let arguments = arguments(open + 1, close, depth + 1)
-                if !arguments.isEmpty {
+                let arguments = arguments(open + 1, close, depth + 1).map { argument in
+                    // Date positions accept integer fields, so a bare letter
+                    // there is a symbol even when the date reader rejects it.
+                    guard name == "date" else { return argument }
+                    let cell = if case .multiply(let items) = argument, items.count == 1 { items[0] } else { argument }
+                    if case .unit(let value) = cell, value.count == 1 { return MathNode.variable(value) }
+                    return argument
+                }
+                let solvePhrase = name == "solve" && index < open && depth == 0 &&
+                    next(close + 1, end).map { !Words.connectors.contains(tokens[$0].lowercased()) } == true
+                if !arguments.isEmpty, !solvePhrase {
                     index = close + 1
                     let displayName = name == "log" && arguments.count == 1 ? logReading ?? text : text
                     return .function(name == "sqrt" ? "sqrt" : displayName, arguments)

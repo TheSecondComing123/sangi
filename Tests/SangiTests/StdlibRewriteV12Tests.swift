@@ -107,7 +107,7 @@ import Testing
         let refused = await resolver.evaluate(EvaluationInput(source))
         #expect(refused.status.info?.message == expected, Comment(rawValue: source))
         #expect(refused.status.info?.code == "form-not-applicable")
-        #expect(refused.view != nil && refused.metadata.conditions.isEmpty)
+        #expect(refused.view?.visibleConditions.isEmpty == true && !refused.metadata.conditions.isEmpty)
     }
     for source in ["ln(2*pi)+1/(2-2)", "ln(2*pi)+0/0", "ln(2*pi)+log(2,1)"] {
         let result = await resolver.evaluate(EvaluationInput(source + " as expanded logs"))
