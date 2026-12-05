@@ -6,7 +6,8 @@ extension Reading {
     static func timeReading(_ source: String, bindings: [String: EngineValue], explicit: FormID?) -> TimeReading? {
         let hasTimeBindings = bindings.values.contains { $0.temporal != nil }
         let head = source.prefix(TimeReading.limit + 1)
-        guard explicit?.isTemporal == true || hasTimeBindings || head.firstMatch(of: TimeReading.marker) != nil else { return nil }
+        guard explicit?.isTemporal == true || hasTimeBindings || head.firstMatch(of: TimeReading.marker) != nil ||
+            head.firstMatch(of: TimeReading.isoToken) != nil else { return nil }
 
         let text = Reading.trimmed(source[...])
         let assignment = Reading.assignmentIntent(in: source)
@@ -23,7 +24,8 @@ extension Reading {
         }
         guard body.utf8.count <= TimeReading.limit else {
             let marked = head.prefixMatch(of: TimeReading.leadingMarker) != nil ||
-                explicit?.isTemporal == true || head.firstMatch(of: TimeReading.marker) != nil
+                explicit?.isTemporal == true || head.firstMatch(of: TimeReading.marker) != nil ||
+                head.firstMatch(of: TimeReading.isoToken) != nil
             return marked ? TimeReading(intent: .evaluate, outcome: .sizeLimit) : nil
         }
 
@@ -34,23 +36,43 @@ extension Reading {
         // The phrase “days from … to …” owns its first “to”.
         let skip = body.prefixMatch(of: /days\s+from\s+/.ignoresCase()) == nil ? 0 : 1
         let suffixes = Array(cuts.dropFirst(skip))
-        let operand = trimmed(body[..<(suffixes.first?.lowerBound ?? body.endIndex)])
+        var operand = trimmed(body[..<(suffixes.first?.lowerBound ?? body.endIndex)])
+        let weekday = operand.prefixMatch(of: /(?:the\s+)?(weekday|day\s+of\s+(?:the\s+)?week)\s+(?:(of)\s+)?/.ignoresCase())
+        if let weekday {
+            spans.append(WordSpan(range: NSRange(weekday.1.indicesRange, in: source), kind: .formWord))
+            if let filler = weekday.2 {
+                spans.append(WordSpan(range: NSRange(filler.indicesRange, in: source), kind: .filler))
+            }
+            operand = operand[weekday.range.upperBound...]
+        }
+        if let clause = operand.prefixMatch(of: /days\s+(from|until)\b/.ignoresCase()) {
+            spans.append(WordSpan(range: NSRange(clause.1.indicesRange, in: source), kind: .filler))
+            if skip == 1, let separator = cuts.first {
+                let connector = trimmed(source[separator])
+                spans.append(WordSpan(range: NSRange(connector.indicesRange, in: source), kind: .filler))
+            }
+        }
         let targets = suffixes.enumerated().map { i, cut in
             trimmed(source[cut.upperBound..<(i + 1 < suffixes.count ? suffixes[i + 1].lowerBound : body.endIndex)])
         }
         let words = zip(targets, suffixes).map { Words.target($0, after: source[$1]) }
         let forms = words.compactMap { $0?.id }
-        let form = forms.first ?? explicit
+        let form = forms.first ?? explicit ?? (weekday == nil ? nil : .weekday)
         let dateContext = form == .date || form == .isoDate || form == .weekday
         let isBareClock = operand.wholeMatch(of: ElapsedDuration.clockLiteral) != nil
         let tokens = operand.matches(of: Reading.token)
         let quoted = tokens.filter { $0.0.first == "'" || $0.0.first == "\"" }.map(\.range)
         let literals = operand.matches(of: TimeReading.isoToken).filter { match in
-            !quoted.contains { $0.overlaps(match.range) }
+            let start = match.range.lowerBound
+            if start > operand.startIndex {
+                let previous = operand[operand.index(before: start)]
+                if previous.isLetter || previous.isNumber || previous == "_" || previous == "." { return false }
+            }
+            return !quoted.contains { $0.overlaps(match.range) }
         }
         // Check actual tokens for typed bindings and reserved names.
         let marked = operand.prefixMatch(of: TimeReading.leadingMarker) != nil ||
-            literals.contains { $0.0.contains("T") || $0.0.contains("t") } ||
+            !literals.isEmpty ||
             bindings["ans"]?.temporal != nil && Reading.usesLeadingOperator(String(operand)) ||
             tokens.contains { token in
                 let name = token.0.lowercased()
@@ -62,7 +84,7 @@ extension Reading {
                 !quoted.contains { $0.overlaps(clock.range) }
             } == true
         let durationRequested = forms.contains(.duration) || explicit == .duration
-        guard marked || dateContext && !literals.isEmpty || durationRequested else { return nil }
+        guard marked || weekday != nil || durationRequested else { return nil }
         if let fix = InputDiagnostic.dateOffset(in: source, source: operand), let message = fix.message {
             return TimeReading(intent: assignment ?? .evaluate, outcome: .invalid(message), issue: fix)
         }
@@ -97,7 +119,8 @@ extension Reading {
         }
 
         var reading = TimeReading(intent: assignment ?? .evaluate, outcome: .invalid("Enter a date, duration or timestamp"),
-                                  written: written.first?.0, unit: unit, spans: spans, issue: issue,
+                                  written: written.first?.0 ?? (weekday != nil && explicit == nil ? .weekday : nil),
+                                  unit: unit, spans: spans, issue: issue,
                                   precision: precision, marked: marked)
         var names = written.map { Words.byID[$0.0]!.canonical }
         if let explicit, !written.isEmpty { names.append(Words.byID[explicit]!.canonical) }
@@ -132,13 +155,13 @@ extension Reading {
 struct TimeReading {
     static let limit = 4096
     static var marker: Regex<Substring> {
-        /\b(?:today|date\s*(?:\(|[0-9])|days\s*(?:\(|from\b)|(?:calendar\s+days|epoch|timestamp|duration|elapsed|h:mm:ss|weekday|day\s+of|iso\s+date)\b)|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt,]|\s)/.ignoresCase()
+        /\b(?:today|date\s*(?:\(|[0-9])|days\s*(?:\(|(?:from|until)\b)|(?:calendar\s+days|epoch|timestamp|duration|elapsed|h:mm:ss|weekday|day\s+of|iso\s+date)\b)|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt,]|\s)/.ignoresCase()
     }
     static var leadingMarker: Regex<Substring> {
-        /(?:(?:date|days|timestamp|epoch)\s*\(|(?:date\s+[0-9]|days\s+from\b|epoch\s+|timestamp\s+|calendar\s+days\s+)|[+−-]?[0-9]+:[0-9:]+(?:\.[0-9]+)?\s+duration\b)/.ignoresCase()
+        /(?:(?:date|days|timestamp|epoch)\s*\(|(?:date\s+[0-9]|days\s+(?:from|until)\b|epoch\s+|timestamp\s+|calendar\s+days\s+)|[+−-]?[0-9]+:[0-9:]+(?:\.[0-9]+)?\s+duration\b)/.ignoresCase()
     }
     static var isoToken: Regex<Substring> {
-        /[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt][0-9:.]*(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?/
+        /[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt][0-9:.]*(?:[Zz]|[+-][0-9]{2}:[0-9]{2})?)?(?![\p{L}\p{Nd}_.])/
     }
     static var markedClock: Regex<Substring> {
         /[+−-]?[0-9]+:[0-9:]+(?:\.[0-9]+)?\s+duration\b/.ignoresCase()
@@ -208,6 +231,13 @@ struct TimeExpression {
     private lazy var today = CivilDate.today(at: clock())
     private let bindings: [String: EngineValue]
     private(set) var references: Set<String> = []
+    private(set) var usedToday: CivilDate?
+    private(set) var assumedUTC = false
+
+    var note: String? {
+        let notes = [usedToday.map { "Today is \($0.iso) in UTC" }, assumedUTC ? "Read as UTC" : nil].compactMap { $0 }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
     private var operations = 0
 
     init(_ source: Substring, clock: @escaping @Sendable () -> Date, bindings: [String: EngineValue]) {
@@ -221,7 +251,11 @@ struct TimeExpression {
             rest = Substring("ans " + rest)
         }
         let answer: TemporalValue
-        if take(/days\s+from\s+/.ignoresCase()) != nil {
+        if take(/days\s+until\s+/.ignoresCase()) != nil {
+            let end = try expression(depth: 0, dateContext: true, durationContext: false)
+            guard case .value(.date(let date)) = end else { throw Failure.syntax("Days until needs a calendar date") }
+            answer = .days(date.day - (try currentDate()).day)
+        } else if take(/days\s+from\s+/.ignoresCase()) != nil {
             let first = try expression(depth: 0, dateContext: true, durationContext: false)
             guard take(/to\b\s*/.ignoresCase()) != nil else { throw Failure.syntax("Write days from one date to another") }
             let last = try expression(depth: 0, dateContext: true, durationContext: false)
@@ -262,8 +296,8 @@ struct TimeExpression {
                 references.insert(name)
                 return .value(value)
             }
-            guard let date = today else { throw Failure.outOfRange }
-            return .value(.date(date))
+            guard bindings[name] == nil else { throw Failure.syntax("Expected a calendar date") }
+            return .value(.date(try currentDate()))
         }
         if take(/calendar\s+days\s+/.ignoresCase()) != nil {
             guard let match = take(/[+−-]?[0-9]{1,7}/), let count = Self.integer(match.0), abs(count) <= 3_652_058 else {
@@ -316,7 +350,7 @@ struct TimeExpression {
         if rest.prefixMatch(of: TimeReading.timestampPrefix) != nil {
             return .value(.instant(try timestamp()))
         }
-        if dateContext, let date = take(CivilDate.isoLiteral) {
+        if dateContext, let date = take(/[0-9]{4}-[0-9]{2}-[0-9]{2}(?![\p{L}\p{Nd}_.])/) {
             return .value(.date(try civil(date.0)))
         }
         if let clock = take(ElapsedDuration.clockLiteral) {
@@ -325,6 +359,13 @@ struct TimeExpression {
                 throw Failure.syntax("Use h:mm:ss duration with minutes and seconds from 00 to 59")
             }
             return .value(.duration(duration))
+        }
+        if let amount = take(/([+−-]?[0-9]{1,20}(?:\.[0-9]{1,9})?)\s*weeks?\b/.ignoresCase()) {
+            guard let ticks = ElapsedDuration.seconds(amount.1),
+                  let duration = ElapsedDuration(ticks: ticks * 604_800) else { throw Failure.outOfRange }
+            let days = duration.ticks.isMultiple(of: ElapsedDuration.day)
+                ? Int(exactly: duration.ticks / ElapsedDuration.day) : nil
+            return .time(duration, wholeDays: days)
         }
         if let amount = take(/([+−-]?[0-9]{1,20}(?:\.[0-9]{1,9})?)\s*([a-zA-Z]+)\b/),
            let unit = ElapsedDuration.Unit(word: amount.2), let ticks = ElapsedDuration.seconds(amount.1),
@@ -340,13 +381,14 @@ struct TimeExpression {
     }
 
     private mutating func timestamp() throws -> FixedInstant {
-        guard let parts = take(/([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2}(?:\.[0-9]{1,9})?)([Zz]|[+-][0-9]{2}:[0-9]{2})(?![\p{L}\p{Nd}:])/),
-              let seconds = ElapsedDuration.seconds(parts.4) else {
-            throw Failure.syntax("Use YYYY-MM-DDThh:mm:ss with Z or a numeric offset")
+        guard let parts = take(/([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}):([0-9]{2})(?::([0-9]{2}(?:\.[0-9]{1,9})?))?([Zz]|[+-][0-9]{2}:[0-9]{2})?(?![\p{L}\p{Nd}:.])/),
+              let seconds = ElapsedDuration.seconds(parts.4 ?? "0") else {
+            throw Failure.syntax("Use YYYY-MM-DDThh:mm[:ss] with an optional UTC offset")
         }
         let date = try civil(parts.1)
         guard seconds < 60 * ElapsedDuration.second else { throw Failure.syntax("Timestamp seconds must be below 60") }
-        let zone = parts.5
+        let zone = parts.5 ?? "Z"
+        assumedUTC = assumedUTC || parts.5 == nil
         var offset = 0
         if zone.count > 1 {
             let hours = Int(zone.dropFirst().prefix(2))!, minutes = Int(zone.suffix(2))!
@@ -369,6 +411,12 @@ struct TimeExpression {
 
     private static func integer(_ text: Substring) -> Int? {
         Int(text.replacingOccurrences(of: "−", with: "-"))
+    }
+
+    private mutating func currentDate() throws -> CivilDate {
+        guard let date = today else { throw Failure.outOfRange }
+        usedToday = date
+        return date
     }
 
     private func civil(_ text: Substring) throws -> CivilDate {

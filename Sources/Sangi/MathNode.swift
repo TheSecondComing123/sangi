@@ -379,7 +379,7 @@ indirect enum MathNode: Codable, Equatable, Sendable {
         return roots.contains(where: \.hasFreeVariable)
     }
 
-    private var hasFreeVariable: Bool {
+    var hasFreeVariable: Bool {
         switch self {
         case .variable(let name): !["π", "e", "i"].contains(name)
         case .add(let terms), .multiply(let terms), .function(_, let terms, _):

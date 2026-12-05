@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 from itertools import product
 import json
@@ -14,8 +15,9 @@ import subprocess
 import sys
 
 import sympy as sp
+from sympy.ntheory.modular import solve_congruence
 from sympy.parsing.sympy_parser import (
-    convert_xor, implicit_multiplication_application, parse_expr, standard_transformations,
+    convert_xor, implicit_multiplication_application, parse_expr, rationalize, standard_transformations,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +29,7 @@ X = sp.Symbol("x", real=True)
 K = sp.Symbol("k", integer=True)
 TRANSFORMS = standard_transformations + (convert_xor, implicit_multiplication_application)
 NAMES = dict(x=X, k=K, pi=sp.pi, e=sp.E, i=sp.I, inf=sp.oo, ln=sp.log, log=sp.log,
-             exp=sp.exp, sqrt=sp.sqrt, sin=sp.sin, cos=sp.cos, tan=sp.tan, abs=sp.Abs)
+             exp=sp.exp, sqrt=sp.sqrt, sin=sp.sin, cos=sp.cos, tan=sp.tan, abs=sp.Abs, rad=sp.Integer(1))
 POINTS = tuple(sp.Rational(n, d) for n, d in (
     (sign * random.Random(47 + n).randrange(7, 67), n)
     for sign, n in ((-1, 3), (1, 5), (-1, 7), (1, 11))
@@ -48,6 +50,10 @@ class Case:
     input_anchor: str = ""
     exact_form: str = ""
     fidelity: str = ""
+    answer: str = ""
+    copy: str = ""
+    slot_prefix: str = ""
+    message: str = ""
 
 
 def registry():
@@ -208,6 +214,143 @@ def corpus():
         yield Case("forms", f"{source} as cf", exact_form="continued-fraction")
 
 
+
+def gallery_cases():
+    for spelling, constant in (("e", sp.E), ("pi", sp.pi)):
+        derivative = sp.sin(X) * constant**X
+        for source, value in (
+            (f"diff(sin(x)*{spelling}^x, x)", sp.diff(derivative, X)),
+            (f"diff({spelling}^x,x)", sp.diff(constant**X, X)),
+            (f"integral({spelling}*x,x,0,1)", constant/2),
+            (f"limit({spelling}^x,x,1)", constant),
+            (f"sum({spelling}^k,k=1..3)", sum(constant**i for i in (1, 2, 3))),
+            (f"simplify({spelling}*x+{spelling}*x)", 2*constant*X),
+            (f"factor(x^2-{spelling}^2)", X**2-constant**2),
+            (f"expand((x+{spelling})^2)", (X+constant)**2),
+            (f"expand sin(2*{spelling}*x)", sp.sin(2*constant*X)),
+            (f"det([{spelling},x;1,2])", 2*constant-X),
+        ):
+            yield Case("gallery-symbolic", source, value, fidelity="exact")
+        yield Case("gallery-symbolic", f"solve {spelling}*x+1=0 for x", fidelity="exact",
+                   copy=f"x = -1/{spelling}")
+
+    for source, value in (
+        ("diff(sin(x)*exp(x), x)", sp.diff(sp.sin(X)*sp.exp(X), X)),
+        ("diff(sin(x)*e^x, x, 2)", sp.diff(sp.sin(X)*sp.exp(X), X, 2)),
+        ("diff((e*pi)^x,x)", sp.diff((sp.E*sp.pi)**X, X)),
+        ("diff(exp(x)*e^x*pi^x,x)", sp.diff(sp.exp(X)*sp.E**X*sp.pi**X, X)),
+        ("integral(exp(x),x,0,1)", sp.E-1),
+        ("integral(e^x,x,0,1)", sp.E-1),
+        ("simplify(exp(x)*e^x)", sp.exp(2*X)),
+        ("x*ln(pi)", X*sp.log(sp.pi)),
+        ("diff(ln(pi)*x,x)", sp.log(sp.pi)),
+        ("diff(sin(e)*x,x)", sp.sin(sp.E)),
+        ("simplify(sin(e)+cos(pi))", sp.sin(sp.E)-1),
+        ("(x^2-pi^2) as factored", X**2-sp.pi**2),
+        ("factor(x*e+x*pi)", X*(sp.E+sp.pi)),
+    ):
+        yield Case("gallery-symbolic", source, value, fidelity="exact")
+
+    for source in ("taylor(exp(x),x,0,3)", "taylor(e^x,x,0,3)"):
+        yield Case("gallery-symbolic", source, fidelity="exact", exact_form="series",
+                   copy="1 + x + x^2/2 + x^3/6 + O(x^4)")
+    yield Case("gallery-symbolic", "taylor(pi^x,x,0,3)", status=("unsupported",))
+    yield Case("gallery-symbolic", "(x^2-pi^2) as factored", exact_form="factored",
+               answer="(x + π)(x − π)", fidelity="exact")
+    yield Case("gallery-symbolic", "[sin(pi)*x,ln(pi)*x;e^x,pi^x]",
+               fidelity="exact", copy="[[0, ln(pi)*x], [e^x, pi^x]]")
+    yield Case("gallery-symbolic", "transpose([e^x,exp(x);pi^x,pi*x])",
+               fidelity="exact", copy="[[e^x, pi^x], [e^x, pi*x]]")
+    yield Case("gallery-symbolic", "[sin(e),pi;e,e^pi]", fidelity="exact",
+               copy="[[sin(e), pi], [e, e^pi]]")
+    yield Case("gallery-symbolic", "sum(sin(e*k),k,1,2)", fidelity="rounded",
+               slot_prefix="Evaluated numerically")
+    yield Case("gallery-symbolic", "integral(pi^x,x,0,1)", fidelity="estimate",
+               slot_prefix="estimated error")
+    yield Case("gallery-symbolic", "diff(sin(x)*e^x,x,1,1)",
+               slot_prefix="Evaluated numerically", fidelity="rounded",
+               value=sp.E*(sp.cos(1)+sp.sin(1)))
+
+    layouts = (
+        lambda r, m: f"crt([{r};{m}])",
+        lambda r, m: f"crt([{r}],[{m}])",
+        lambda r, m: "crt([" + ";".join(f"{a},{b}" for a, b in zip(r.split(","), m.split(","))) + "])",
+        lambda r, m: ", ".join(f"x ≡ {a} mod {b}" for a, b in zip(r.split(","), m.split(","))),
+    )
+    rng = random.Random(50)
+    pairs = [([2, 3, 2], [3, 5, 7]), ([2, 5, 7], [6, 9, 7])]
+    for _ in range(20):
+        seed = rng.randrange(-500, 500)
+        moduli = rng.sample(range(2, 30), 3)
+        pairs.append(([seed % m - rng.randrange(0, 3)*m for m in moduli], moduli))
+    for residues, moduli in pairs:
+        residue, modulus = solve_congruence(*zip(residues, moduli), check=True)
+        for layout in layouts:
+            source = layout(",".join(map(str, residues)), ",".join(map(str, moduli)))
+            yield Case("gallery-integers", source, exact_form="congruence", fidelity="exact",
+                       answer=f"x ≡ {residue} (mod {modulus})")
+    for source, answer, form in (
+        ("crt([2;3])", "x ≡ 2 (mod 3)", "congruence"),
+        ("crt([[2,3,2],[3,5,7]])", "x ≡ 23 (mod 105)", "congruence"),
+        ("crt([2,6;5,9])", "x ≡ 14 (mod 18)", "congruence"),
+        ("egcd(30,12)", "6 = 1·30 − 2·12", "bezout"),
+        ("egcd([30,12])", "6 = 1·30 − 2·12", "bezout"),
+        ("divisors([12])", "[1, 2, 3, 4, 6, 12]", "list"),
+        ("phi([12])", "4", "exact"),
+        ("powmod([2,10,17])", "4", "exact"),
+        ("inv(3,11)", "4", "exact"),
+        ("nCr([5,2])", "10", "exact"),
+    ):
+        yield Case("gallery-integers", source, exact_form=form, fidelity="exact", answer=answer)
+    for source in ("crt([0,2;1,2])", "crt([0,1],[2,2])", "x ≡ 0 mod 2, x ≡ 1 mod 2"):
+        yield Case("gallery-integers", source, status=("proved-empty",),
+                   message="No solution · 0 mod 2 conflicts with 1 mod 2")
+    for source in ("crt([2,3],undefined)", "crt([2,3],0/0)", "crt([2,3],[])",
+                   "crt([2,3],[5])", "crt([2,3],[5,0])", "crt([0,2;1,2;2,0])",
+                   "inv([3,11])", "phi([12,13])", "divisors([12,13])"):
+        yield Case("gallery-integers", source, status=("invalid-input", "undefined"))
+
+    for source, answer, form in (
+        ("2026-12-25 - 2026-12-05", "20 days", "exact"),
+        ("2026-12-25-2026-12-05", "20 days", "exact"),
+        ("2026-12-05 - 2026-12-25", "−20 days", "exact"),
+        ("2026-12-25 - 2026-12-05 as weeks and days", "2 weeks 6 days", "weeks-days"),
+        ("2026-12-05 - 2026-12-25 as weeks + days", "−(2 weeks + 6 days)", "weeks-days"),
+        ("2026-12-25 - 2026-12-05 in hours", "480 hours", "calendar-hours"),
+        ("2026-12-25 - 2026-12-05 as latex", r"20\,\mathrm{days}", "latex"),
+        ("2026-12-25 - 2026-12-05 as code", "datetime.timedelta(days=20)", "code"),
+        ("2026-12-25 + 3 weeks", "Fri, Jan 15, 2027", "date"),
+        ("date 2026-12-25 + 3 weeks", "Fri, Jan 15, 2027", "date"),
+        ("date(2026-12-25) + 3 weeks", "Fri, Jan 15, 2027", "date"),
+        ("date(2026,12,25) + 3.0 weeks", "Fri, Jan 15, 2027", "date"),
+        ("weekday of 2026-12-25", "Friday", "weekday"),
+        ("day of week 2026-12-25", "Friday", "weekday"),
+        ("2026-12-25 as weekday", "Friday", "weekday"),
+        ("weekday(2026-12-25)", "5", "exact"),
+        ("day(2024-02-29)+month(2024-02-29)", "31", "exact"),
+        ("days from 2026-12-25 to 2026-12-05", "20 days", "exact"),
+        ("days(2026-12-05,2026-12-25)", "20 days", "exact"),
+        ("2026-12-25T15:30Z - 2026-12-25T12:00Z", "3:30:00", "duration"),
+        ("2026-12-25T15:30+01:00 - 2026-12-25T12:00:00Z", "2:30:00", "duration"),
+        ("2026-12-25T15:30 - 2026-12-25T12:00", "3:30:00", "duration"),
+        ("1970-01-01T00:01 to unix", "60", "epoch"),
+        ("2026-12-5", "2009", "exact"),
+        ("12026-12-25", "11989", "exact"),
+    ):
+        yield Case("gallery-dates", source, exact_form=form, fidelity="exact", answer=answer,
+                   slot_prefix="Read as UTC" if source in (
+                       "2026-12-25T15:30 - 2026-12-25T12:00", "1970-01-01T00:01 to unix") else "")
+
+    today = datetime.now(timezone.utc).date()
+    days = (datetime(2026, 12, 25).date() - today).days
+    count = str(days).replace("-", "−")
+    for source in ("days until 2026-12-25", "2026-12-25 - today"):
+        yield Case("gallery-dates", source, exact_form="exact",
+                   answer=f"{count} {'day' if abs(days) == 1 else 'days'}", slot_prefix=f"Today is {today}")
+    for source in ("2024-02-30", "2026-12-25 + 0.5 weeks", "2026-12-25T15:60Z",
+                   "2024-03-01T00:00-00:00", "2024-03-01T00:00+00:60"):
+        yield Case("gallery-dates", source, status=("invalid-input",))
+
 def compare_value(expected, copy, exact):
     text = copy.split("  (", 1)[0].removeprefix("≈ ").replace("−", "-")
     text = re.sub(r"(?<!\w)ln\|([^|]+)\|", r"ln(abs(\1))", text)
@@ -217,7 +360,8 @@ def compare_value(expected, copy, exact):
     if not re.fullmatch(r"[A-Za-z0-9_.+*/^() |\-]+", text) or names - NAMES.keys():
         return None
     try:
-        actual = parse_expr(text, local_dict=NAMES.copy(), transformations=TRANSFORMS)
+        transforms = TRANSFORMS + (rationalize,) if exact else TRANSFORMS
+        actual = parse_expr(text, local_dict=NAMES.copy(), transformations=transforms)
         if actual == expected:
             return True
         if actual in (sp.oo, -sp.oo) or expected in (sp.oo, -sp.oo):
@@ -246,6 +390,12 @@ def check(case, record):
         failures.append(("selected", case.exact_form, record["selectedForm"]))
     if case.fidelity and record["displayFidelity"] != case.fidelity:
         failures.append(("fidelity", case.fidelity, record["displayFidelity"]))
+    for field, expected in (("answer", case.answer), ("copy", case.copy), ("message", case.message)):
+        observed = record["status"]["message"] if field == "message" else record[field]
+        if expected and expected != observed:
+            failures.append((field, expected, observed))
+    if case.slot_prefix and not (record["slot"] or "").startswith(case.slot_prefix):
+        failures.append(("slot", case.slot_prefix, record["slot"]))
     for form in case.required:
         if form not in offered and form != record["kind"]:
             failures.append(("required", form, sorted(offered)))
@@ -292,7 +442,7 @@ def main():
     parser.add_argument("--triage", type=Path, default=HERE / "wave47-triage.json")
     parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
-    cases = list(dict.fromkeys(corpus()))
+    cases = list(dict.fromkeys([*corpus(), *gallery_cases()]))
     if len({case.source for case in cases}) < 1500:
         parser.error("the corpus must contain at least 1,500 distinct inputs")
     triage = json.loads(args.triage.read_text()) if args.triage.is_file() else {}

@@ -82,6 +82,7 @@ nounit(5 kg)	exact	5
 atan2(1, -1)	exact	(3 ∕ 4) ⋅ π
 egcd(30, 12)	exact	[6  1  −2]
 crt([2, 3; 3, 5])	exact	[8  15]
+crt([2, 3, 2], [3, 5, 7])	exact	[23  105]
 clz(12, 8)	exact	4
 ctz(12, 8)	exact	2
 rank([1, 2; 2, 4])	exact	1

@@ -29,11 +29,11 @@ final class E2E {
 
     private let factorWorkerProbe: FactorWorkerProbe?
 
-    private init(recentFile: URL, holdsFactorWorker: Bool) {
+    private init(recentFile: URL, holdsFactorWorker: Bool, clock: @escaping @Sendable () -> Date) {
         factorWorkerProbe = holdsFactorWorker ? FactorWorkerProbe() : nil
         let suite = "Sangi.e2e.\(UUID())"
         model = BarModel(recentFile: recentFile, defaults: UserDefaults(suiteName: suite)!,
-                         engine: Engine(factorWorkerProbe: factorWorkerProbe))
+                         engine: Engine(clock: clock, factorWorkerProbe: factorWorkerProbe))
         panel = SnapshotPanel(model: model)
         model.e2eClipboard = clipboard
         defaultsSuite = suite
@@ -55,20 +55,31 @@ final class E2E {
         Task {
             do {
                 let steps = try JSONSerialization.jsonObject(with: Data(contentsOf: scenario))
-                guard let steps = steps as? [[String: Any]], !steps.isEmpty else {
+                guard var steps = steps as? [[String: Any]], !steps.isEmpty else {
                     throw Failure("expected a nonempty JSON list of steps")
+                }
+                let frozenDay: Date?
+                if let clock = steps.first?["clock"] as? String {
+                    guard let day = CivilDate(iso: clock[...]), steps.first?.count == 1, steps.count > 1 else {
+                        throw Failure("a scenario clock needs an ISO date and at least one step")
+                    }
+                    frozenDay = Date(timeIntervalSince1970: Double(day.day) * 86_400)
+                    steps.removeFirst()
+                } else {
+                    frozenDay = nil
                 }
                 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
                 let scratch = output.appending(path: ".scratch-\(UUID())")
                 defer { try? FileManager.default.removeItem(at: scratch) }
                 let test = E2E(recentFile: scratch.appending(path: "recent.json"),
-                               holdsFactorWorker: steps.contains { ($0["wait"] as? String) == "worker" })
+                               holdsFactorWorker: steps.contains { ($0["wait"] as? String) == "worker" },
+                               clock: { frozenDay ?? Date() })
                 defer { UserDefaults.standard.removePersistentDomain(forName: test.defaultsSuite) }
                 try await test.run(steps, output: output, appearance: appearance)
             } catch {
                 fail("\(scenario.lastPathComponent): \(error)")
             }
-            exit(EXIT_SUCCESS)
+            finish(EXIT_SUCCESS)
         }
         app.run()
         fail("application event loop ended early")
@@ -763,6 +774,10 @@ final class E2E {
 
     private func mismatches(_ expected: [String: Any]) -> [String] {
         let model = self.model, panel = self.panel, clipboard = self.clipboard
+        if expected["minBarHeight"] != nil || expected["maxBarHeight"] != nil {
+            // Offscreen windows do not necessarily get a display-driven layout pass.
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
         let editor = panel.firstResponder as? NSTextView
         // Most assertions don't need an AppKit geometry query. Evaluate only the requested keys.
         let state: [String: () -> Any] = [
@@ -935,7 +950,14 @@ final class E2E {
 
     private static func fail(_ message: String) -> Never {
         FileHandle.standardError.write(Data("e2e: \(message)\n".utf8))
-        exit(EXIT_FAILURE)
+        finish(EXIT_FAILURE)
+    }
+
+    private static func finish(_ status: Int32) -> Never {
+        // Evaluation can outlive the offscreen panel. Leave libqalculate's globals
+        // intact until the OS ends this test process and its background threads.
+        fflush(nil)
+        _exit(status)
     }
 }
 

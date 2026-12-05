@@ -24,7 +24,7 @@ import Testing
                    "date 0001-01-01 - 1 day", "9999-12-31 as ISO date as weekday",
                    "year(date(9999,12,31) + 1 day)", "month(date(2024,2,29) + 1.5 days)",
                    "9999-12-31T23:59:59-01:00", "2024-02-29T12:00:60Z",
-                   "2024-02-29T12:00:00", "2024-02-29T12:00:00-00:00",
+                   "2024-02-29T12:00:00-00:00",
                    "2024-02-29T12:00:00+05:60", "2024-02-29T12:00:00 America/New_York"] {
         let result = await resolver.evaluate(EvaluationInput(source))
         if source.contains("as ISO date as weekday") {
@@ -99,11 +99,15 @@ import Testing
 @Test func isoShapedArithmeticStaysArithmetic() async {
     let engine = Engine()
     let resolver = Resolver(engine: engine)
-    let input = "2024-03-01"
-    let arithmetic = await resolver.evaluate(EvaluationInput(input))
+    let incomplete = "2026-12-5"
+    let arithmetic = await resolver.evaluate(EvaluationInput(incomplete))
     #expect(arithmetic.metadata.kind == .integer)
-    #expect(arithmetic.view?.text == "2020")
-    #expect(await engine.evaluateLegacyCLI(input).text == "2020")
+    #expect(arithmetic.view?.text == "2009")
+    #expect(await engine.evaluateLegacyCLI(incomplete).text == "2009")
+    let input = "2024-03-01"
+    let plain = await resolver.evaluate(EvaluationInput(input))
+    #expect(plain.metadata.kind == .date)
+    #expect(plain.view?.text == "Fri, Mar 1, 2024")
     let explicit = await resolver.evaluate(EvaluationInput(input, request: FormRequest(.isoDate)))
     #expect(explicit.metadata.kind == .date)
     #expect(explicit.view?.text == input)
@@ -160,4 +164,21 @@ import Testing
     let unitSuggestion = await Completion.target(source: "1:30:00 duration", prefix: "mi").targets(of: clock, using: engine)
     #expect(unitSuggestion.rows.map(\.insertion) == ["min"])
     #expect(unitSuggestion.values["unit:min"]?.text == "90 min")
+}
+
+
+@Test func galleryClockDependentDatesKeepTheirReading() async {
+    let engine = Engine(clock: { Date(timeIntervalSince1970: 1_796_428_800) })
+    let resolver = Resolver(engine: engine)
+    for source in ["days until 2026-12-25", "2026-12-25 - today"] {
+        let result = await resolver.evaluate(EvaluationInput(source))
+        #expect(result.view?.text == "20 days")
+        #expect(result.slot == "Today is 2026-12-05 in UTC")
+        let hours = await resolver.view(FormRequest(.calendarHours), of: result)
+        #expect(hours.view?.text == "480 hours")
+        #expect(hours.slot == result.slot)
+    }
+    let year = await resolver.evaluate(EvaluationInput("year(today)"))
+    #expect(year.view?.text == "2026")
+    #expect(year.slot == "Today is 2026-12-05 in UTC")
 }

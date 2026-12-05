@@ -291,7 +291,7 @@ import Testing
     let quantity = await resolver.evaluate(EvaluationInput("5 m to cm to 2 dp"))
     #expect(quantity.view?.copyText == "500.00 cm" && quantity.view?.displayFidelity == .exact)
     let insufficient = await resolver.evaluate(EvaluationInput("sin(1) to 30 digits"))
-    #expect(insufficient.status.info?.code == "form-not-applicable" && insufficient.view?.copyText == "0.84147098")
+    #expect(insufficient.status.info?.code == "form-not-applicable" && insufficient.view?.copyText == "≈ 0.84147098")
     let preferences = await resolver.evaluate(EvaluationInput("1/7 rounded", math: {
         var math = MathOptions()
         math.decimalPlaces = 3

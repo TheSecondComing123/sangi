@@ -4016,7 +4016,9 @@ public:
         c->addFunction(new MathCommand("egcd", egcd, 2));
         c->addFunction(new MathCommand("dsum", divisorSum, 1));
         c->addFunction(new MathCommand("dcount", divisorCount, 1));
-        c->addFunction(new MathCommand("crt", crt, 1));
+        auto *congruences = new MathCommand("crt", crt, 1, 2);
+        congruences->setDefaultValue(2, "\"SangiOmittedModuli\"");
+        c->addFunction(congruences);
         c->addFunction(new MathCommand("isqrt", squareRoot, 1));
         c->addFunction(new MathCommand("issquare", squareTest, 1));
         c->addFunction(new MathCommand("idivrem", integerDivision, 2));
@@ -4226,23 +4228,66 @@ public:
             return 1;
         }
         if (operation == crt) {
-            if (a.isVector() && !a.isMatrix() && a.size() == 2) {
-                MathStructure row(a);
-                a.clearVector();
-                a.addChild(row);
-            }
-            if (!a.isMatrix() || a.columns() != 2) return 0;
-            for (size_t row = 0; row < a.rows(); ++row)
-                if (!exactInteger(a[row][0]) || !exactInteger(a[row][1]) || !a[row][1].number().isPositive())
+            const bool paired = args.size() < 2 ||
+                (args[1].isSymbolic() && args[1].symbol() == "SangiOmittedModuli");
+            std::vector<std::pair<mpz_class, mpz_class>> pairs;
+            auto append = [&](const MathStructure &r, const MathStructure &m) {
+                if (!exactInteger(r) || r.isApproximate() || !exactInteger(m) || m.isApproximate() ||
+                    !m.number().isPositive()) {
+                    runtimeFailure = {"CRT needs whole residues and positive whole moduli"};
+                    return false;
+                }
+                if (oversizedExact(r, integerOperandBits) || oversizedExact(m, integerOperandBits)) {
+                    runtimeFailure = {"CRT operands are limited to 4,096 bits", QALC_STATUS_SIZE_LIMIT};
+                    return false;
+                }
+                pairs.emplace_back(integer(r.number()), integer(m.number()));
+                return true;
+            };
+            if (!paired) {
+                const auto moduli = evaluated(args[1], eo);
+                if (!a.isVector() || a.isMatrix() || !moduli.isVector() || moduli.isMatrix() ||
+                    a.size() != moduli.size()) {
+                    runtimeFailure = {"Give two vectors with the same number of residues and moduli"};
                     return 0;
+                }
+                for (size_t i = 0; i < a.size(); ++i)
+                    if (!append(a[i], moduli[i])) return 0;
+            } else if (a.isMatrix() && a.columns() == 2) {
+                // Keep established pair-row precedence for a 2×2 matrix.
+                for (size_t i = 0; i < a.rows(); ++i)
+                    if (!append(a[i][0], a[i][1])) return 0;
+            } else if (a.isMatrix() && a.rows() == 2) {
+                for (size_t i = 0; i < a.columns(); ++i)
+                    if (!append(a[0][i], a[1][i])) return 0;
+            } else if (a.isVector() && !a.isMatrix() && a.size() == 2) {
+                if (!append(a[0], a[1])) return 0;
+            }
+            if (pairs.empty()) {
+                runtimeFailure = {"Give congruence pairs or two vectors of residues and moduli"};
+                return 0;
+            }
+
             mpz_class residue = 0, modulus = 1;
-            for (size_t row = 0; row < a.rows(); ++row) {
-                const auto &r = a[row][0], &m = a[row][1];
-                const mpz_class p(integer(m.number())), diff = mpz_class(integer(r.number())) - residue;
+            for (size_t i = 0; i < pairs.size(); ++i) {
+                if (CALCULATOR->aborted()) return 0;
+                const auto &[r, p] = pairs[i];
+                const mpz_class diff = r - residue;
                 mpz_class gcd, coefficient;
                 mpz_gcdext(gcd.get_mpz_t(), coefficient.get_mpz_t(), nullptr, modulus.get_mpz_t(), p.get_mpz_t());
                 if (diff % gcd != 0) {
-                    runtimeFailure = {"No common solution", QALC_STATUS_UNDEFINED, "proved-empty"};
+                    std::string message = "No solution";
+                    // Pairwise agreement modulo the gcd is necessary and
+                    // sufficient. Report two authored congruences as proof.
+                    for (size_t j = 0; j < i; ++j) {
+                        const auto &[previous, q] = pairs[j];
+                        mpz_gcd(gcd.get_mpz_t(), p.get_mpz_t(), q.get_mpz_t());
+                        if ((r - previous) % gcd == 0) continue;
+                        message += " · " + previous.get_str() + " mod " + q.get_str() +
+                                   " conflicts with " + r.get_str() + " mod " + p.get_str();
+                        break;
+                    }
+                    runtimeFailure = {std::move(message), QALC_STATUS_UNDEFINED, "proved-empty"};
                     return 0;
                 }
                 const mpz_class combined = modulus * (p / gcd);
@@ -6071,7 +6116,8 @@ static bool rewriteAngle(const MathStructure &m, unsigned depth, unsigned &remai
     --remaining;
     if (m.isSymbolic() || (m.isNumber() && !m.isApproximate() && !m.isInfinity())) return true;
     if (m.isVariable())
-        return !m.variable()->isKnown() || m.variable()->id() == VARIABLE_ID_PI;
+        return !m.variable()->isKnown() || m.variable()->id() == VARIABLE_ID_PI ||
+            m.variable()->id() == VARIABLE_ID_E;
     if (m.isPower() && (!m[1].isInteger() || m[1].isZero())) return false;
     if (!m.isPower() && !m.isAddition() && !m.isMultiplication() &&
         !m.isNegate() && !m.isDivision() && !m.isInverse()) return false;
@@ -6309,11 +6355,14 @@ static bool normalizeDerivativeAngles(Calculator *c, MathStructure &m, const Eva
 }
 
 static bool restoreDerivativeAngles(Calculator *c, MathStructure &m, const EvaluationOptions &eo,
-                                    const std::vector<DerivativeAngle> &origins) {
+                                    const std::vector<DerivativeAngle> &origins, bool bareRadians) {
     if (c->aborted()) return false;
     if (m.isFunction() && m.size() == 1 && isForwardTrig(m.function()->id())) {
         auto argument = m[0];
         auto notation = takeAngle(c, argument, false);
+        if (bareRadians && notation == AngleNotation::quantity &&
+            argument.replace(MathStructure(c->getRadUnit()), MathStructure(1)))
+            notation = AngleNotation::implicitRadians;
         argument.eval(eo);
         if (auto origin = std::find_if(origins.begin(), origins.end(), [&](const auto &item) {
             return item.radians.equals(argument);
@@ -6321,16 +6370,16 @@ static bool restoreDerivativeAngles(Calculator *c, MathStructure &m, const Evalu
             notation = origin->notation;
             argument = origin->authored;
             prepareSymbolicCalls(c, argument, notation == AngleNotation::implicitDegrees);
-        } else if (notation == AngleNotation::implicitRadians) {
+        } else if (notation == AngleNotation::implicitRadians || notation == AngleNotation::radians) {
             // A native derivative can synthesize a new argument in radians.
-            notation = AngleNotation::radians;
+            notation = bareRadians ? AngleNotation::implicitRadians : AngleNotation::radians;
         }
         m.set(symbolicTrig(m.function()->id(), notation), &argument, nullptr);
         return true;
     }
     bool changed = false;
     for (size_t i = 0; i < m.size(); ++i) {
-        if (restoreDerivativeAngles(c, m[i], eo, origins)) { m.childUpdated(i + 1); changed = true; }
+        if (restoreDerivativeAngles(c, m[i], eo, origins, bareRadians)) { m.childUpdated(i + 1); changed = true; }
     }
     return changed;
 }
@@ -6543,6 +6592,17 @@ static bool normalizeCalls(Calculator *c, MathStructure &m, const EvaluationOpti
     bool changed = false;
     for (size_t i = finiteRangeCall(m) ? 1 : 0; i < m.size(); ++i) {
         if (normalizeCalls(c, m[i], eo)) { m.childUpdated(i + 1); changed = true; }
+    }
+    if (m.isFunction() && m.size() == 1 && m[0].isVector() && !m[0].isMatrix()) {
+        const auto &name = m.function()->referenceName();
+        const int id = m.function()->id();
+        const size_t arity = name == "egcd" ? 2 : (id == FUNCTION_ID_DIVISORS || id == FUNCTION_ID_TOTIENT) ? 1 : 0;
+        if (arity != 0 && m[0].size() == arity) {
+            const MathStructure packed(m[0]);
+            m.delChild(1);
+            for (size_t i = 0; i < arity; ++i) m.addChild(packed[i]);
+            changed = true;
+        }
     }
     if (auto exact = exactSpecialTrig(c, m, eo)) {
         m = std::move(*exact);
@@ -14233,8 +14293,11 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         }
     }
     if (expand && evidence && trig) expand = false;
-    const bool angleDerivative = trig && isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && parsed.size() >= 2
-        && (degrees || hasAngleUnit(c, parsed[0]));
+    const bool trigDerivative = trig && isCall(parsed, FUNCTION_ID_DIFFERENTIATE) && parsed.size() >= 2
+        && containsForwardTrig(parsed[0]);
+    const bool bareRadians = trigDerivative && !degrees && !hasAngleUnit(c, parsed[0]);
+    const bool angleDerivative = trigDerivative && (!bareRadians ||
+        (parsed.size() >= 3 && !parsed[2].isOne() && !parsed[2].isUndefined()));
     auto angleSyntax = eo.parse_options;
     angleSyntax.angle_unit = ANGLE_UNIT_NONE;
     const char *angleCalculusUnsupported = "Symbolic trig calculus in degrees isn't supported yet";
@@ -14260,12 +14323,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             c->endTemporaryStopMessages(false);
             return unsupportedAngle(angleCalculusUnsupported);
         }
-        if (degrees) {
+        if (degrees || !hasAngleUnit(c, parsed[0])) {
             prepared = c->parse(from, angleSyntax);
             prepareMatrixPowers(prepared);
             reuseInterpolation(prepared);
             for (size_t i = 1; i < prepared.size(); ++i) {
-                if (applyAngleDefaults(c, prepared[i], true)) prepared.childUpdated(i + 1);
+                if (applyAngleDefaults(c, prepared[i], degrees)) prepared.childUpdated(i + 1);
             }
         }
         if (!normalizeDerivativeAngles(c, prepared[0], exactAngles, degrees, derivativeAngles)) {
@@ -14277,6 +14340,7 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         changed = true;
         eo.approximation = APPROXIMATION_EXACT;
         eo.parse_options.angle_unit = ANGLE_UNIT_NONE;
+        eo.transform_trigonometric_functions = false;
     } else if (retainRewriteSource) {
         guarded_rewrite::preserveCalls(c, prepared, degrees);
         preserveSymbolic = true;
@@ -14562,10 +14626,40 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (result.isApproximate() || result.containsFunction(c->getFunctionById(FUNCTION_ID_DIFFERENTIATE))) {
             return unsupportedAngle(degrees ? angleCalculusUnsupported : "Couldn't differentiate this angle exactly");
         }
-        restoreDerivativeAngles(c, result, exactAngles, derivativeAngles);
+        restoreDerivativeAngles(c, result, exactAngles, derivativeAngles, bareRadians);
+    } else if (bareRadians && result.containsUnknowns() && !result.isApproximate()) {
+        restoreDerivativeAngles(c, result, exactAngles, {}, true);
     }
-    const bool exactSymbolic = result.containsUnknowns() && containsPreservedCall(result);
-    if (!preserveSymbolic && !guardedParameterSolve && !exactSymbolic && !limitCall && !antiderivative &&
+    // A successful symbolic calculation can still contain meaningful calls
+    // such as cos(x) or ln(pi). Re-running it numerically rounds unrelated
+    // exact constants throughout the tree.
+    if (result.containsUnknowns() && !result.isApproximate())
+        prepareSymbolicCalls(c, result, degrees, false);
+    const bool exactSymbolic = result.containsUnknowns() &&
+        (containsPreservedCall(result) || (!result.isApproximate() && !hasUnit(result)));
+    const bool derivativeExpression = isCall(parsed, FUNCTION_ID_DIFFERENTIATE) &&
+        (parsed.size() < 4 || parsed[3].isUndefined());
+    const bool closedSymbolic = !formatOnly && !result.isApproximate() && result.containsType(STRUCT_FUNCTION) &&
+        (derivativeExpression || finiteRangeCall(parsed) || simplify || result.isMatrix()) &&
+        (parsed.contains(MathStructure(c->getVariableById(VARIABLE_ID_E))) ||
+         parsed.contains(MathStructure(c->getVariableById(VARIABLE_ID_PI)))) &&
+        [&] {
+            unsigned cells = 32;
+            const auto proved = [&](auto &&visit, const MathStructure &node) -> bool {
+                if (node.isVector()) {
+                    for (size_t i = 0; i < node.size(); ++i)
+                        if (!visit(visit, node[i])) return false;
+                    return true;
+                }
+                if (cells == 0) return false;
+                --cells;
+                return ComparisonEnclosure(c, false).encloses(node);
+            };
+            return proved(proved, result);
+        }();
+    if (closedSymbolic && !degrees && !hasAngleUnit(c, parsed))
+        restoreDerivativeAngles(c, result, exactAngles, {}, true);
+    if (!preserveSymbolic && !guardedParameterSolve && !exactSymbolic && !closedSymbolic && !limitCall && !antiderivative &&
         (!angleDerivative || !result.containsUnknowns()) &&
         !integral_context.active && result.containsType(STRUCT_FUNCTION)) {
         if (evidence) beforeApproximation = result;
@@ -15132,6 +15226,21 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
         if (distribution == DistributionResult::estimate && !exact.isApproximate())
             distribution = DistributionResult::value;
     }
+    const auto polynomialTerm = [](auto &&visit, const MathStructure &node) -> bool {
+        if (node.isNumber()) return node.number().isRational();
+        if (node.isSymbolic()) return true;
+        if (node.isVariable()) return !node.variable()->isKnown() || node.variable()->id() == VARIABLE_ID_E ||
+            node.variable()->id() == VARIABLE_ID_PI;
+        if (node.isPower()) return exactInteger(node[1]) && node[1].number().isNonNegative() && visit(visit, node[0]);
+        if (!node.isAddition() && !node.isMultiplication() && !node.isNegate()) return false;
+        for (size_t i = 0; i < node.size(); ++i)
+            if (!visit(visit, node[i])) return false;
+        return true;
+    };
+    const bool constantPolynomial = (factor || expand || form == 4) &&
+        !exact.isApproximate() && exact.containsUnknowns() &&
+        (exact.contains(MathStructure(c->getVariableById(VARIABLE_ID_E))) ||
+         exact.contains(MathStructure(c->getVariableById(VARIABLE_ID_PI)))) && polynomialTerm(polynomialTerm, exact);
     bool factored = false;
     if (factor || form == 4) {
         if (original_integer && !factorableInteger && evidence) {
@@ -15209,8 +15318,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
                 splitQuadratics(c, trial, eo, complex_roots);
                 c->endTemporaryStopMessages(false);
             }
-            factored = !trial.equals(result);
-            if (factored && (!canonical || !typed_factors || form == 4)) result = trial;
+            factored = !trial.equals(result) || (constantPolynomial && trial.isMultiplication());
+            if (factored && (!canonical || !typed_factors || form == 4 || constantPolynomial)) result = trial;
         }
         if (!factored) {
             if (result.containsUnknowns() && result.isRationalPolynomial()) {
@@ -15229,6 +15338,12 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
     if (hasUnit(result)) result_flags |= 16;
     if (real) result_flags |= 32;
     if (factored) result_flags |= 64;
+    // The rational-polynomial formatter does not accept e and pi as
+    // coefficients. Advertise the exact native rewrite we actually performed.
+    if (constantPolynomial) {
+        if (expand) result_flags |= (1 << 12) | (3 << 15);
+        else if (factored) result_flags |= (1 << 11) | (2 << 15);
+    }
 
     std::string unit_error;
     c->beginTemporaryStopMessages();
@@ -15883,6 +15998,8 @@ static char *evaluate(Calculator *c, CalculatorSession &session, const char *exp
             for (auto &condition : request.conditions) condition.vanished = true;
         if (result_note.empty()) result_note = visibleDomain(request.conditions);
     }
+    if (result_note.empty() && beforeApproximation && !beforeApproximation->isApproximate() && exact.isApproximate())
+        result_note = "Evaluated numerically";
     if (!periodParameter.empty()) result_note = periodParameter + " ∈ ℤ";
     else if (evidence && solve_variable.size() && evidence->coverage && std::strcmp(evidence->coverage, "partial") == 0)
         result_note = "Other solutions may exist";

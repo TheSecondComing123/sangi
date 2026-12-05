@@ -53,7 +53,7 @@
       "displayFidelity": "rounded",
       "conditions": [],
       "visibleConditions": [],
-      "slot": null,
+      "slot": "Evaluated numerically",
       "status": {
         "validity": "valid",
         "request": "completed",
@@ -431,7 +431,7 @@
       "displayFidelity": "estimate",
       "conditions": [],
       "visibleConditions": [],
-      "slot": null,
+      "slot": "Evaluated numerically",
       "status": {
         "validity": "valid",
         "request": "completed",

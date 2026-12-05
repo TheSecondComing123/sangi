@@ -400,7 +400,7 @@
         "request": "completed",
         "coverage": "proved-empty",
         "code": "proved-empty",
-        "message": "No common solution"
+        "message": "No solution · 0 mod 2 conflicts with 1 mod 2"
       }
     },
     "cliExit": 0

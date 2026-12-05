@@ -66,7 +66,11 @@
       "selectedForm": "exact",
       "selectedBy": "canonical",
       "rowForms": [
-        "exact"
+        "exact",
+        "weeks-days",
+        "calendar-hours",
+        "latex",
+        "code"
       ],
       "namedForms": [],
       "answer": "2 days",
@@ -356,22 +360,18 @@
     "source": "2024-03-01",
     "request": {},
     "expected": {
-      "kind": "integer",
+      "kind": "date",
       "requestedForm": null,
-      "selectedForm": "exact",
+      "selectedForm": "date",
       "selectedBy": "canonical",
       "rowForms": [
-        "exact",
-        "hex",
-        "binary",
-        "factored"
+        "date",
+        "iso-date",
+        "weekday"
       ],
-      "namedForms": [
-        "octal",
-        "roman"
-      ],
-      "answer": "2020",
-      "copy": "2020",
+      "namedForms": [],
+      "answer": "Fri, Mar 1, 2024",
+      "copy": "Fri, Mar 1, 2024",
       "retainedFidelity": "exact",
       "displayFidelity": "exact",
       "conditions": [],

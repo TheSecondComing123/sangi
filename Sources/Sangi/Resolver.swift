@@ -22,11 +22,15 @@ enum FormID: String, Codable, CaseIterable, Sendable {
     case isoDate = "iso-date"
     case durationUnit = "duration-unit"
     case equation
+    case weeksDays = "weeks-days"
+    case calendarHours = "calendar-hours"
     case continuedFraction = "continued-fraction"
+
+    var isExport: Bool { self == .latex || self == .code }
 
     var isTemporal: Bool {
         switch self {
-        case .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch: true
+        case .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .weeksDays, .calendarHours: true
         default: false
         }
     }
@@ -411,12 +415,12 @@ struct Resolution: Sendable {
 
     func copyText(style: ExactCopy) -> String? {
         guard let view else { return nil }
-        if let temporal = value?.temporal { return temporal.copy(view.form, style: style) }
+        if let temporal = value?.temporal, !view.form.isExport { return temporal.copy(view.form, style: style) }
         if view.form == .decimal, let measurement { return measurement.copy + AnswerForm.conditionSuffix(view.visibleConditions, form: .decimal) }
         let text = view.form == .decimal && view.text.hasPrefix("≈ ") ? String(view.text.dropFirst(2)) : view.text
         return Resolver.copy(text, tree: view.tree, form: view.form, style: style,
                              caretIsXOR: input.math.caretIsXOR,
-                             algebra: sourceAnswer.isPolynomial || sourceAnswer.native?.kind == .antiderivative,
+                             algebra: sourceAnswer.isPolynomial,
                              conditions: view.visibleConditions,
                              approximation: sourceAnswer.copyApproximation(form: view.form, fidelity: view.displayFidelity,
                                                                            input: input.source),
@@ -718,7 +722,7 @@ struct Resolver: Sendable {
                     ? tree.latex : AnswerForm.conditionedLatex(tree.latex)
                 shown = Self.render(Answer(text: latex), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
-            } else if form == .code, let code = source.tree?.code(language) {
+            } else if form == .code, let code = Self.availableCode(for: source, language: language) ?? source.tree?.code(language) {
                 shown = Self.render(Answer(text: code), as: form, in: resolution.input, metadata: resolution.metadata,
                                     original: source, language: language)
             } else if let value = resolution.value, ![.latex, .code].contains(form),
@@ -823,13 +827,13 @@ struct Resolver: Sendable {
         return RenderedView(form: form, text: text,
                             tree: tree, displayFidelity: fidelity,
                             visibleConditions: conditions,
-                            copyText: original.value?.temporal.map {
+                            copyText: (form.isExport ? nil : original.value?.temporal).map {
                                 $0.copy(form, style: input.copyStyle)
                             } ?? original.native?.measurement.map {
                                 $0.copy + AnswerForm.conditionSuffix(conditions, form: form)
                             } ?? copy(answer.text, tree: tree, form: form, style: input.copyStyle,
                                            caretIsXOR: input.math.caretIsXOR,
-                                           algebra: original.isPolynomial || original.native?.kind == .antiderivative,
+                                           algebra: original.isPolynomial,
                                            conditions: conditions,
                                            approximation: original.copyApproximation(form: form, fidelity: fidelity, input: input.source),
                                            searchRange: original.searchRange, bracket: original.bracketScope,
@@ -1031,7 +1035,11 @@ struct Resolver: Sendable {
     }
 
     private static func baseOffers(for exact: Answer, code: String?, requested: FormID?) -> FormOffers {
-        if let row = exact.value?.temporal?.forms {
+        if var row = exact.value?.temporal?.forms {
+            if exact.kind == .calendarDays {
+                row.append(.latex)
+                if code != nil { row.append(.code) }
+            }
             return FormOffers(row: row, order: row)
         }
         if exact.native?.measurement != nil {
@@ -1148,6 +1156,10 @@ struct Resolver: Sendable {
             }
             if !native.offers.phaseEligible || native.authoredUncertainty { row.removeAll { $0.id.isPhaseView } }
             if code == nil { row.removeAll { $0 == .code } }
+            return FormOffers(row: row, order: row)
+        }
+        if let form = exact.polynomialForm, !exact.isPolynomial, form == .factored || form == .expanded {
+            let row: [AnswerForm] = [.exact, form, .latex] + (code == nil ? [] : [.code])
             return FormOffers(row: row, order: row)
         }
         if exact.isPolynomial {
@@ -1345,7 +1357,7 @@ struct Resolver: Sendable {
             form == .rref || form == .basis || form == .residues || form == .solutions || form == .augmentedRREF ||
             form == .intervals || form == .inequality),
             !text.hasPrefix("\"") {
-            if form == .factored, !algebra, !caretIsXOR, !text.hasSuffix("…") { return text }
+            if form == .factored, !algebra, !caretIsXOR, tree?.hasFreeVariable != true, !text.hasSuffix("…") { return text }
             return tree?.exactCopy(style, caretIsXOR: caretIsXOR, quoteAlgebraSymbols: algebra) ?? text
         }
         guard form == .decimal else { return text }

@@ -98,7 +98,7 @@ import Testing
     #expect(model.answer == "x ≡ 0 (mod 2)")
     model.input = "crt([0,2;1,2])"
     await model.waitForEvaluation()
-    #expect(model.status == .info("No common solution") && model.answer.isEmpty && !model.canCopy)
+    #expect(model.status == .info("No solution · 0 mod 2 conflicts with 1 mod 2") && model.answer.isEmpty && !model.canCopy)
 }
 
 @Test func integerSquareRootBoundsHoldExactly() async {

@@ -13,7 +13,8 @@
         "code"
       ],
       "answer": "−0.98803162",
-      "copy": "−0.98803162",
+      "copy": "≈ −0.98803162",
+      "slot": "Evaluated numerically",
       "retainedFidelity": "rounded",
       "displayFidelity": "rounded",
       "conditions": [],

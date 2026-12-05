@@ -12,6 +12,7 @@ private struct Contract {
     let cliExit: Int32
     let swiftOnly: Bool
     let timezones: [String]
+    let clock: Date?
 
     init(_ row: [String: Any]) throws {
         id = try #require(row["id"] as? String)
@@ -32,6 +33,13 @@ private struct Contract {
         cliExit = Int32(try #require(row["cliExit"] as? Int))
         swiftOnly = row["swiftOnly"] as? Bool ?? false
         timezones = row["timezones"] as? [String] ?? []
+        if let iso = request["clock"] as? String {
+            let day = try #require(CivilDate(iso: iso[...]))
+            clock = Date(timeIntervalSince1970: Double(day.day) * 86_400)
+            #expect(swiftOnly, Comment(rawValue: id))
+        } else {
+            clock = nil
+        }
         if math != MathOptions() || copy != .plain { #expect(swiftOnly, Comment(rawValue: id)) }
         if expected["answer"] is String, cliExit == 0 {
             for key in ["kind", "selectedForm", "rowForms", "answer", "copy", "retainedFidelity", "displayFidelity", "conditions", "status"] {
@@ -138,7 +146,8 @@ private func cli(_ arguments: [String], stdin: Data = Data(), timezone: String? 
 @Test func stdlibResolverContract() async throws {
     let resolver = Resolver()
     for row in try contracts() {
-        let result = await resolver.evaluate(row.input)
+        let evaluator = row.clock.map { date in Resolver(engine: Engine(clock: { date })) } ?? resolver
+        let result = await evaluator.evaluate(row.input)
         var actual = EvaluationCLI.record(input: row.input.source, resolution: result)
         actual["visibleConditions"] = EvaluationCLI.conditions(result.view?.visibleConditions ?? [])
         try row.check(actual)

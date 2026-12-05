@@ -145,10 +145,13 @@ struct Answer: Sendable {
     }
 
     var isEstimate: Bool { retainedFidelity == .estimate || !isDefiniteCalculus && note?.hasPrefix("≈ ") == true }
+    var usedNumericalFallback: Bool { retainedFidelity != .exact && note == "Evaluated numerically" }
+
     func copyApproximation(form: FormID, fidelity: Fidelity, input: String) -> Bool {
         isEstimate || fidelity != .exact && (native?.normalTail != nil || native?.distribution == true ||
             native?.pairedScalar == true || native?.certifiedSpectrum == true || native?.exactErf == true ||
-            form == .dms || form == .continuedFraction || input.hasPrefix("≈ "))
+            form == .dms || form == .continuedFraction || input.hasPrefix("≈ ") ||
+            usedNumericalFallback)
     }
     var searchRange: String? {
         if isBracketedSolve { return nil }  // The native snapshot owns both bounds and proof.
@@ -459,7 +462,9 @@ final class Engine: Sendable {
             let form = answer.formConflict ? nil : answer.authoredForm
             let selected = form.map { Resolver.requestedForm($0.id, for: answer) }
                 .flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) } ?? temporal.forms[0]
-            return Self.temporalAnswer(value, form: selected)
+            var shown = Self.temporalAnswer(value, form: selected)
+            shown.note = answer.note
+            return shown
         }
         if let word = answer.machineWord, let value = answer.value {
             return await format(FormRequest(.binaryWidth, parameter: .machineWord(word)), value: value, math: math)
@@ -1065,11 +1070,16 @@ final class Engine: Sendable {
 
     private static func temporalAnswer(_ value: EngineValue, form: AnswerForm) -> Answer {
         let temporal = value.temporal!
+        if temporal.kind == .calendarDays, form.isCode {
+            let view = temporal.render(.exact)
+            let text = form == .latex ? view.tree.latex : temporal.codeViews[.python]!
+            return Answer(text: text, value: value)
+        }
         guard temporal.forms.contains(form) || form == .offset && temporal.forms.contains(.utc) else {
             return Answer(text: "", message: "\(form.title) does not apply to this answer", nativeStatus: QALC_STATUS_UNSUPPORTED)
         }
         let view = temporal.render(form)
-        return Answer(text: view.text, tree: view.tree, value: value)
+        return Answer(text: view.text, tree: view.tree, value: value, codeViews: temporal.codeViews)
     }
 
     private func evaluateTime(_ reading: TimeReading, source: String, form: AnswerForm,
@@ -1101,6 +1111,7 @@ final class Engine: Sendable {
             var answer = await run(expression, form: form, bindings: bindings, captureValue: true,
                                    previewAssignment: reading.intent.id == "assign", canonical: canonical, math: math, preview: preview)
             answer.references.formUnion(projected.references)
+            answer.note = projected.note ?? answer.note
             answer.wordSpans = reading.spans
             return answer
         }
@@ -1158,19 +1169,26 @@ final class Engine: Sendable {
         }
         guard !Task.isCancelled else { return Answer(text: "", stopped: true) }
         return presentTime(parsed, reading: reading, source: source, form: form, canonical: canonical,
-                           draft: draft, references: references)
+                           draft: draft, references: references, note: parser.note)
     }
 
     private func presentTime(_ parsed: TemporalValue, reading: TimeReading, source: String, form: AnswerForm,
-                             canonical: Bool, draft: Bool, references: Set<String>) -> Answer {
-        if reading.unit != nil, parsed.kind != .duration {
+                             canonical: Bool, draft: Bool, references: Set<String>, note: String? = nil) -> Answer {
+        let calendarForm: AnswerForm? = if parsed.kind == .calendarDays {
+            switch reading.unit {
+            case .h: .calendarHours
+            case .day: .exact
+            default: nil
+            }
+        } else { nil }
+        if reading.unit != nil, parsed.kind != .duration, calendarForm == nil {
             let message = "A time unit needs an elapsed duration"
             return Answer(text: "", isError: true, message: message, diagnostic: .issue(message, in: source), intent: reading.intent)
         }
         let temporal = parsed.withUnit(reading.unit)
         let value = EngineValue(temporal)
         let authored = reading.conflict == nil ? reading.written.flatMap { AnswerForm(idOrLegacyAlias: $0.rawValue) }
-            ?? (reading.unit == nil ? nil : .durationUnit) : nil
+            ?? calendarForm ?? (reading.unit == nil ? nil : .durationUnit) : nil
         let requested = form == .exact ? authored : form
         let selected = !canonical ? requested.flatMap { temporal.forms.contains($0) ? $0 : nil } : nil
         var answer = Self.temporalAnswer(value, form: selected ?? temporal.forms[0])
@@ -1184,6 +1202,7 @@ final class Engine: Sendable {
         answer.precision = reading.precision
         answer.diagnostic = reading.conflict ?? reading.issue
         answer.message = answer.diagnostic?.message
+        answer.note = note
         if case .assign(let name, _) = reading.intent {
             let message = if name == "ans" { "ans is reserved for the last result" }
                 else if Reading.constants.contains(name.lowercased()) { "\(name) is a math constant" }
@@ -1193,29 +1212,31 @@ final class Engine: Sendable {
             if let message {
                 return Answer(text: "", isError: true, message: message, diagnostic: .issue(message, in: source), intent: reading.intent)
             }
-            answer.note = "↩ sets " + name
+            answer.note = [note, "↩ sets " + name].compactMap { $0 }.joined(separator: " · ")
         }
         return answer
     }
 
     private func civilScalar(_ body: Substring, bindings: [String: EngineValue]) throws
-        -> (source: String, references: Set<String>)? {
-        func date(_ text: Substring, clock: @escaping @Sendable () -> Date) throws -> (CivilDate, Set<String>)? {
+        -> (source: String, references: Set<String>, note: String?)? {
+        func date(_ text: Substring, clock: @escaping @Sendable () -> Date) throws -> (CivilDate, Set<String>, String?)? {
             var parser = TimeExpression(Reading.trimmed(text), clock: clock, bindings: bindings)
-            guard case .date(let date) = try parser.parse(dateContext: false, durationContext: false) else { return nil }
-            return (date, parser.references)
+            guard case .date(let date) = try parser.parse(dateContext: true, durationContext: false) else { return nil }
+            return (date, parser.references, parser.note)
         }
         if body.firstMatch(of: /(?:year|month|day|weekday)\s*\(/.ignoresCase()) != nil {
             var stack: [(name: Substring, open: Range<String.Index>, start: String.Index)] = []
             var previous: Regex<Substring>.Match?
             var edits: [(Range<String.Index>, String)] = []
             var references: Set<String> = []
+            var note: String?
+            let now = clock()
             for token in body.matches(of: Reading.token) where !token.0.allSatisfy(\.isWhitespace) {
                 if token.0 == "(" {
                     stack.append((previous?.0 ?? "", token.range, previous?.range.lowerBound ?? token.range.lowerBound))
                 } else if token.0 == ")", let call = stack.popLast(),
                           let component = call.name.wholeMatch(of: /(?:year|month|day|weekday)/.ignoresCase()),
-                          let (date, names) = try? date(body[call.open.upperBound..<token.range.lowerBound], clock: clock) {
+                          let (date, names, observed) = try? date(body[call.open.upperBound..<token.range.lowerBound], clock: { now }) {
                     let part = switch component.0.lowercased() {
                     case "year": date.components.year
                     case "month": date.components.month
@@ -1224,20 +1245,21 @@ final class Engine: Sendable {
                     }
                     edits.append((call.start..<token.range.upperBound, "(\(part))"))
                     references.formUnion(names)
+                    note = observed ?? note
                 }
                 previous = token
             }
             if !edits.isEmpty {
                 var source = body
                 for (range, part) in edits.reversed() { source.replaceSubrange(range, with: part) }
-                return (String(source), references)
+                return (String(source), references, note)
             }
         }
         if let relation = body.wholeMatch(of: /(.+?)\s*(==|!=|<=|>=|≤|≥|<|>|=)\s*(.+)/) {
             let now = clock()
-            if let (left, leftReferences) = try date(relation.1, clock: { now }),
-               let (right, rightReferences) = try date(relation.3, clock: { now }) {
-                return ("\(left.day) \(relation.2) \(right.day)", leftReferences.union(rightReferences))
+            if let (left, leftReferences, leftNote) = try date(relation.1, clock: { now }),
+               let (right, rightReferences, rightNote) = try date(relation.3, clock: { now }) {
+                return ("\(left.day) \(relation.2) \(right.day)", leftReferences.union(rightReferences), leftNote ?? rightNote)
             }
         }
         return nil

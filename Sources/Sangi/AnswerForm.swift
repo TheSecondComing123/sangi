@@ -12,7 +12,7 @@ enum AnswerForm: Int, CaseIterable {
     case coefficients, vertex, horner, collected, intervals, inequality, binaryWidth
     case expandedTrig, powerReduced, expandedLogs, condensed, denested, series, dms, mixedUnits
     case date, isoDate, weekday, duration, durationUnit, utc, offset, epoch
-    case equation, continuedFraction
+    case equation, continuedFraction, weeksDays, calendarHours
 
     static let result: [AnswerForm] = [.exact, .decimal, .latex, .code]
     static let complex: [AnswerForm] = [.rectangular, .polar, .exponential, .decimal, .latex, .code]
@@ -24,7 +24,7 @@ enum AnswerForm: Int, CaseIterable {
          .mixed, .percent, .engineering, .boolean, .number, .bezout, .tuple, .congruence, .pair, .list, .radians, .degrees, .turns, .rectangular, .polar, .exponential, .rref, .basis, .residues, .solutions, .augmentedRREF, .coefficients,
          .vertex, .horner, .collected, .intervals, .inequality, .binaryWidth,
          .expandedTrig, .powerReduced, .expandedLogs, .condensed, .denested, .series, .dms, .mixedUnits,
-         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .equation, .continuedFraction][rawValue]
+         .date, .isoDate, .weekday, .duration, .durationUnit, .utc, .offset, .epoch, .equation, .continuedFraction, .weeksDays, .calendarHours][rawValue]
     }
 
     var title: String { id.label }

@@ -13,6 +13,8 @@ struct BarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private static let editorMetrics = NSLayoutManager()
+
     var body: some View {
         let hint = model.isSearchingHelp ? nil : model.argumentHint
         let shown = model.shown
@@ -247,7 +249,7 @@ struct BarView: View {
 
     private func answerNeedsSeparateRow(_ shown: BarModel.Shown, connector: Bool, useMeasured: Bool = true) -> Bool {
         let closedSum = if case .closedSum = shown.tree { true } else { false }
-        guard connector || shown.form == .binaryWidth || scale > 1 &&
+        guard connector || shown.form == .binaryWidth || shown.forms.contains(.weeksDays) || scale > 1 &&
                 (shown.forms.contains(.residues) || shown.rewriteRequested || shown.form == .series || closedSum || shown.checkedIntegral),
               shown.input.utf16.count <= Reading.previewLimit else {
             return false
@@ -462,7 +464,10 @@ struct BarView: View {
                           wordSpans: wordSpans) : nil
         let candidate = shortInput && model.isAppending && (connector || wave != nil || !ghost.isEmpty || syntax?.hasFormatting == true)
         let held = !searching && model.held != nil
-        let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width : 0
+        let editorFont = searching ? NSFont.systemFont(ofSize: inputSize) : Theme.appKitMath(inputSize)
+        let editorHeight = Self.editorMetrics.defaultLineHeight(for: editorFont)
+        let editorBaseline = Self.editorMetrics.defaultBaselineOffset(for: editorFont)
+        let rawWidth = candidate ? (source as NSString).size(withAttributes: [.font: editorFont]).width : 0
         // Math formatting can shorten the source, so trust its measured fit for connectors.
         let canCompact = connector && wave == nil && rawTail.isEmpty
         let visible = candidate && previewFits && (canCompact || rawWidth <= fieldWidth)
@@ -478,12 +483,16 @@ struct BarView: View {
                     .accessibilityCustomContent(AccessibilityCustomContentKey("Reading"), searching ? nil : model.readingContent.map { Text(verbatim: $0) })
                     .textFieldStyle(.plain)
                     .font(searching ? .system(size: inputSize) : Theme.math(inputSize))
+                    // The single-line AppKit editor can keep its old height after its font changes.
+                    .frame(height: editorHeight, alignment: .top)
+                    .alignmentGuide(.firstTextBaseline) { _ in editorBaseline }
                     .foregroundStyle(visible ? Color.clear : Theme.ink2)
                     .tint(Theme.accent)
                     .focused($focus, equals: .input)
                     .e2eBaseline("field-baseline")
                     .onChange(of: visible && focus == .input, initial: true) { _, hidden in model.hideCaret?(hidden) }
                     .onChange(of: isLong) { model.keepCaretVisible?() }
+                    .onChange(of: inputSize) { model.keepCaretVisible?() }
                     .onChange(of: model.reservedCardHeight != nil) { _, reserved in
                         if !reserved { model.keepCaretVisible?() }
                     }

@@ -156,8 +156,10 @@ struct FixedInstant: Equatable, Sendable {
 
     static func speech(_ timestamp: String) -> String {
         let parts = timestamp.split(maxSplits: 1) { $0 == "T" || $0 == "t" }
-        guard parts.count == 2, let date = CivilDate(iso: parts[0]),
-              let zoneStart = parts[1].firstIndex(where: { "Zz+-".contains($0) }) else { return timestamp }
+        guard parts.count == 2, let date = CivilDate(iso: parts[0]) else { return timestamp }
+        guard let zoneStart = parts[1].firstIndex(where: { "Zz+-".contains($0) }) else {
+            return "\(date.spoken), \(parts[1])"
+        }
         let time = parts[1][..<zoneStart]
         let offset = parts[1][zoneStart...].uppercased()
         let zone = offset == "Z" ? "UTC" : "UTC " + offset
@@ -193,7 +195,7 @@ enum TemporalValue: Equatable, Sendable {
     var forms: [AnswerForm] {
         switch self {
         case .date: [.date, .isoDate, .weekday]
-        case .days: [.exact]
+        case .days: [.exact, .weeksDays, .calendarHours]
         case .duration(_, let unit): unit == nil ? [.duration] : [.duration, .durationUnit]
         case .instant(let instant): instant.offset == 0 ? [.utc, .epoch] : [.utc, .offset, .epoch]
         }
@@ -226,9 +228,21 @@ enum TemporalValue: Equatable, Sendable {
         case (.date(let date), .isoDate): return Self.plain(date.iso, speech: date.spoken)
         case (.date(let date), .weekday): return Self.plain(date.weekday)
         case (.date(let date), _): return Self.plain(date.formatted, speech: date.spoken)
+        case (.days(let days), .weeksDays):
+            let count = abs(days)
+            let parts = [(count / 7, "week"), (count % 7, "day")].filter { $0.0 != 0 }
+            let units = parts.isEmpty ? "0 days" : parts.map { Self.count($0.0, unit: $0.1) }.joined(separator: " ")
+            let text = if days >= 0 { units }
+                else if parts.count == 1 { "-" + units }
+                else { "-(" + parts.map { Self.count($0.0, unit: $0.1) }.joined(separator: " + ") + ")" }
+            return Self.plain(text, copy: source + " as weeks and days")
+        case (.days(let days), .calendarHours):
+            return Self.plain(Self.count(days * 24, unit: "hour"), copy: source + " as calendar hours")
         case (.days(let days), _):
-            let text = "\(days) \(abs(days) == 1 ? "day" : "days")"
-            return Self.plain(text, speech: text, copy: source)
+            let text = Self.count(days, unit: "day")
+            let number = MathNode.number(String(abs(days)))
+            let tree = MathNode.multiply([days < 0 ? .negate(number) : number, .unit(abs(days) == 1 ? "day" : "days")])
+            return (text.replacingOccurrences(of: "-", with: "−"), tree, source)
         case (.duration(let duration, let unit?), .durationUnit): return unit.render(duration)
         case (.duration(let duration, _), _):
             return Self.plain(duration.clock, speech: duration.spoken, copy: duration.clock + " duration")
@@ -238,6 +252,16 @@ enum TemporalValue: Equatable, Sendable {
             let timestamp = instant.timestamp(atOffset: offset)
             return Self.plain(timestamp, speech: FixedInstant.speech(timestamp), typographicMinus: false)
         }
+    }
+
+    var codeViews: [CodeLanguage: String] {
+        guard case .days(let days) = self else { return [:] }
+        return [.python: "datetime.timedelta(days=\(days))", .cpp: "std::chrono::days{\(days)}",
+                .swift: "Duration.seconds(\(days * 86_400))"]
+    }
+
+    private static func count(_ number: Int, unit: String) -> String {
+        "\(number) \(unit)\(abs(number) == 1 ? "" : "s")"
     }
 
     func copy(_ form: FormID, style: ExactCopy) -> String {

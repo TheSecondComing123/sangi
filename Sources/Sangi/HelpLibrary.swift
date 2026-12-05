@@ -127,13 +127,14 @@ enum HelpLibrary {
         case .augmentedRREF: source = "linsolve([1,1;1,-1],[3,1])"
         case .intervals: return "solve(x^2>=4,x)"
         case .inequality: source = "solve(x^2>=4,x)"
-        case .congruence: return "crt([2,3;3,5])"
-        case .pair: source = "crt([2,3;3,5])"
+        case .congruence: return LibraryEntry.byName["crt"]!.example
+        case .pair: source = LibraryEntry.byName["crt"]!.example
         case .bezout: return "egcd(30,12)"
         case .tuple: return "idivrem(-17,5)"
         case .list: return "divisors(12)"
         case .date: return "date(2024,2,29)"
         case .isoDate, .weekday: source = "date(2024,2,29)"
+        case .weeksDays, .calendarHours: source = "2026-12-25 - 2026-12-05"
         case .duration: return "3661 s as duration"
         case .durationUnit: return "1:30:00 duration to min"
         case .utc, .offset, .epoch: source = "2024-03-10T01:30:00-05:00"

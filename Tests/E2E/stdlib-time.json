@@ -16,7 +16,7 @@
   {"expect":{"clipboard":"Friday","clipboardPayload":true}},
   {"key":"cmd-a"},
   {"paste":"days(date(2024,2,28),date(2024,3,1))"},
-  {"expect":{"answer":"2 days","form":"Exact","forms":["Exact"],"status":null}},
+  {"expect":{"answer":"2 days","form":"Exact","forms":["Exact","Weeks + days","Hours","LaTeX","Code"],"status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"calendar days 2","clipboardPayload":true}},
   {"key":"cmd-a"},

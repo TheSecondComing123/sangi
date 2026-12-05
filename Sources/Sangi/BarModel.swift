@@ -1372,16 +1372,28 @@ final class BarModel {
         let signedness = shownForm == .binaryWidth ? exact?.machineWord?.signedness : nil
         if case let .assign(name, _)? = exact?.intent, presentedInput == input {
             let assignment = "↩ sets \(name)"
-            let reading = exact?.note.flatMap { $0.hasPrefix("Read as ") || exact?.native?.measurement != nil ? $0 : nil }
+            let reading = exact?.note.flatMap { note -> String? in
+                guard note.hasPrefix("Read as ") || note.hasPrefix("Today is ") || exact?.native?.measurement != nil else {
+                    return nil
+                }
+                let suffix = " · " + assignment
+                return note.hasSuffix(suffix) ? String(note.dropLast(suffix.count)) : note
+            }
             return [tail ?? reading, certified, signedness, assignment].compactMap { $0 }.joined(separator: "  ·  ")
         }
         if let signedness { return signedness }
         if answerTooLarge != nil { return nil }
         if exact?.isBracketedSolve == true || exact?.native?.kind == .closedSum { return exact?.note }
-        if shownForm == .code {
-            let language = shownLanguage.map { "in \($0.rawValue)" }
-            let notes = [language, tail, certified].compactMap { $0 }
-            return notes.isEmpty ? nil : notes.joined(separator: "  ·  ")
+        if shownForm.isCode {
+            let provenance = exact.flatMap { answer in
+                answer.value?.temporal != nil || answer.usedNumericalFallback ? answer.note : nil
+            }
+            if shownForm == .code {
+                let language = shownLanguage.map { "in \($0.rawValue)" }
+                let notes = [language, tail ?? provenance, certified].compactMap { $0 }
+                return notes.isEmpty ? nil : notes.joined(separator: "  ·  ")
+            }
+            if let provenance { return provenance }
         }
         if let tail { return tail }
         if let certified { return certified }
