@@ -36,6 +36,7 @@ enum Theme {
     static let barInset: CGFloat = 18
     static let rowInset: CGFloat = 14
     static let barRowMinimum: CGFloat = 46
+    static let barDragThreshold: CGFloat = 3
     static let barSnapDistance: CGFloat = 8
     static let textColumn: CGFloat = 52
     static let gutterWidth: CGFloat = 22

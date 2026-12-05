@@ -24,6 +24,8 @@ final class E2E {
     private let panel: SnapshotPanel
     private var flintHold: FlintHold?
     private var seedTasks: [Task<Answer, Never>] = []
+    private var mouseEventNumber = 0
+    private var reportedUnnumberedWindow = false
 
     private let factorWorkerProbe: FactorWorkerProbe?
 
@@ -89,7 +91,6 @@ final class E2E {
         NSApp.appearance = NSAppearance(named: appearance)
         panel.appearance = NSApp.appearance
         panel.alphaValue = 0
-        BarPanel.keepOpen = true   // the panel can still become key and lose it while Alan works; keep it up
         panel.installBar()
         panel.summon(at: Self.offscreen)
         guard !NSApp.isActive, !panel.isKeyWindow else { throw Failure("test panel took system focus") }
@@ -199,14 +200,33 @@ final class E2E {
                     panel.orderOut(nil)
                     panel.summon(on: Self.positionDisplay)
                     guard !NSApp.isActive, !panel.isKeyWindow else { throw Failure("summon took system focus") }
-                case ("move", let points as [[Double]]) where points.count == 2 && points.allSatisfy({ $0.count == 2 }):
+                case ("move", let points as [[Double]]) where points.count >= 2 && points.allSatisfy({ $0.count == 2 }):
                     try sendMouse(at: points[0], type: .leftMouseDown)
-                    try sendMouse(at: points[1], type: .leftMouseDragged)
-                    try sendMouse(at: points[1], type: .leftMouseUp)
+                    for point in points.dropFirst() { try sendMouse(at: point, type: .leftMouseDragged) }
+                    try sendMouse(at: points.last!, type: .leftMouseUp)
+                    try await Task.sleep(for: .milliseconds(10))
+                case ("clickPaper", let point as [Double]) where point.count == 2:
+                    guard let editor = panel.firstResponder as? NSTextView, editor.isFieldEditor else {
+                        throw Failure("paper click requires a focused field editor")
+                    }
+                    let selection = editor.selectedRange()
+                    let frame = panel.frame
+                    try sendMouse(at: point, type: .leftMouseDown)
+                    try await Task.sleep(for: .milliseconds(80))
+                    guard panel.isVisible, panel.firstResponder === editor else {
+                        throw Failure("paper press lost the bar or its input focus")
+                    }
+                    try sendMouse(at: point, type: .leftMouseUp)
+                    try await Task.sleep(for: .milliseconds(10))
+                    guard panel.isVisible, panel.firstResponder === editor, editor.selectedRange() == selection,
+                          panel.frame.origin == frame.origin else {
+                        throw Failure("paper click changed visibility, input selection, or position")
+                    }
                 case ("doubleClick", let point as [Double]) where point.count == 2:
                     for count in 1...2 {
                         try sendMouse(at: point, type: .leftMouseDown, count: count)
                         try sendMouse(at: point, type: .leftMouseUp, count: count)
+                        try await Task.sleep(for: .milliseconds(10))
                     }
                 case ("resetPosition", true as Bool):
                     model.resetBarPosition?()
@@ -221,7 +241,7 @@ final class E2E {
                         let position = BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: Self.positionDisplay.visible)
                         return abs(position.left - expected["left"]!) <= 0.5 && abs(position.top - expected["top"]!) <= 0.5
                             && rect.height >= (expected["minHeight"] ?? 0) && Self.positionDisplay.visible.contains(rect)
-                            && !panel.isKeyWindow && !NSApp.isActive
+                            && panel.isVisible && !panel.isKeyWindow && !NSApp.isActive
                     } otherwise: { "unexpected panel frame \(panel.frame) in \(Self.positionDisplay.visible)" }
                 case ("resetScope", let reset as Bool) where reset:
                     model.resetScope()
@@ -269,13 +289,33 @@ final class E2E {
 
     // Positions are relative to the virtual display's top-left, even after the panel moves.
     private func sendMouse(at offsets: [Double], type: NSEvent.EventType, count: Int = 1) throws {
+        guard panel.isVisible, !NSApp.isActive, !panel.isKeyWindow else {
+            throw Failure("expected a visible, non-key offscreen panel before \(type)")
+        }
+        if type == .leftMouseDown { mouseEventNumber += 1 }
         let point = BarPosition(left: offsets[0], top: offsets[1]).topLeft(in: Self.positionDisplay.visible)
         guard let event = NSEvent.mouseEvent(with: type, location: panel.convertPoint(fromScreen: point),
                                             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                            windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                            windowNumber: panel.windowNumber, context: nil, eventNumber: mouseEventNumber,
                                             clickCount: count, pressure: type == .leftMouseUp ? 0 : 1)
         else { throw Failure("could not create \(type) mouse event") }
-        panel.sendEvent(event)
+        let deliveries = panel.mouseDeliveries
+        if panel.windowNumber > 0 {
+            guard event.window === panel else { throw Failure("mouse event did not resolve the test panel") }
+            NSApplication.shared.sendEvent(event)
+        } else {
+            // The sandbox can lay out windows without registering them with the window server.
+            // Exercise the normal window and hosting-view dispatch when NSApplication has no target.
+            if !reportedUnnumberedWindow {
+                reportedUnnumberedWindow = true
+                FileHandle.standardError.write(Data("Mouse dispatch: AppKit window only (no window-server number)\n".utf8))
+            }
+            panel.sendEvent(event)
+        }
+        guard panel.mouseDeliveries == deliveries + 1 else { throw Failure("AppKit did not deliver \(type) to the panel") }
+        guard panel.isVisible, !NSApp.isActive, !panel.isKeyWindow else {
+            throw Failure("\(type) hid the panel or took system focus")
+        }
     }
 
     private func measureResize(_ edit: (key: String, value: String), withUndo: Bool,
@@ -554,6 +594,16 @@ final class E2E {
     // SwiftUI can read backingScaleFactor from its render thread. These overrides only return a constant.
     private final class SnapshotPanel: BarPanel {
         nonisolated override var backingScaleFactor: CGFloat { E2E.snapshotScale }
+        override var canBecomeKey: Bool { false }
+        private(set) var mouseDeliveries = 0
+
+        override func sendEvent(_ event: NSEvent) {
+            switch event.type {
+            case .leftMouseDown, .leftMouseDragged, .leftMouseUp: mouseDeliveries += 1
+            default: break
+            }
+            super.sendEvent(event)
+        }
     }
 
     private final class SnapshotWindow: NSWindow {

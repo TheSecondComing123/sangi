@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import OSLog
 import SwiftUI
 
 enum BarFocus: String, CaseIterable {
@@ -52,15 +53,18 @@ class BarPanel: NSPanel {
     private let helpUndo = UndoManager()
     private var expressionSelection: NSRange?
     private var expressionUndo: UndoManager?
+    private static let log = Logger(subsystem: "Sangi", category: "BarPanel")
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
     private var placement: (display: BarDisplay, anchor: BarPosition?)?
     private var cardSize: CGSize = .zero
+    private var drag: (start: CGPoint, display: BarDisplay)?
 
     init(model: BarModel) {
         self.model = model
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
-        becomesKeyOnlyIfNeeded = true
+        // The launcher takes typing for its whole lifetime, including clicks on the hosted paper.
+        becomesKeyOnlyIfNeeded = false
         level = .floating
         backgroundColor = .clear
         isOpaque = false
@@ -72,12 +76,7 @@ class BarPanel: NSPanel {
         isMovableByWindowBackground = false
     }
 
-    override var canBecomeKey: Bool {
-        #if DEBUG
-        if E2E.enabled { return false }   // e2e must never take the keyboard from whoever is at the Mac
-        #endif
-        return true
-    }
+    override var canBecomeKey: Bool { true }
 
     func installBar() {
         guard contentViewController == nil else { return }
@@ -233,6 +232,7 @@ class BarPanel: NSPanel {
     }
 
     func resetPosition(onlyCurrentDisplay: Bool = false) {
+        drag = nil
         if onlyCurrentDisplay {
             if let id = placement?.display.id { model.barPositions.reset(display: id) }
         } else {
@@ -243,7 +243,7 @@ class BarPanel: NSPanel {
     }
 
     func refreshDisplay() {
-        guard isVisible, let placement else { return }
+        guard isVisible, drag == nil, let placement else { return }
         let screens = NSScreen.screens
         let display = screens.lazy.map(BarDisplay.init(screen:))
             .first { $0.id != nil && $0.id == placement.display.id }
@@ -274,34 +274,49 @@ class BarPanel: NSPanel {
         return position.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
     }
 
-    func drag(from topLeft: CGPoint, to pointer: CGPoint) {
-        guard let display = displayForMove(at: pointer) else { return }
+    func drag(to topLeft: CGPoint, pointer: CGPoint) {
+        guard isVisible, let placement else { return }
+        // Let the paper cross the seam under the pointer. Choose the display by the card's centre
+        // and clamp on release so a drag near an edge doesn't jump by a whole window width.
+        let centre = CGPoint(x: topLeft.x + frame.width / 2, y: topLeft.y - frame.height / 2)
+        let display = displayContaining(centre) ?? displayContaining(pointer) ?? drag?.display ?? placement.display
+        drag = (drag?.start ?? CGPoint(x: frame.minX, y: frame.maxY), display)
         let proposed = BarPosition(topLeft: topLeft, in: display.visible)
-        let snap = proposed.snapped(to: .standard(in: display.visible, width: BarController.width))
-        let rect = snap.position.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
-        let position = BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: display.visible)
-        let horizontal = snap.horizontal && abs(position.left - snap.position.left) < 0.01 && abs(rect.minX - frame.minX) >= 0.5
-        let vertical = snap.vertical && abs(position.top - snap.position.top) < 0.01 && abs(rect.maxY - frame.maxY) >= 0.5
-        place(at: position, on: display)
-        #if DEBUG
-        if E2E.enabled { return }
-        #endif
-        if horizontal || vertical {
+        let snap = proposed.snapped(to: .standard(in: display.visible, width: frame.width))
+        let aligned = snap.position.topLeft(in: display.visible)
+        let horizontal = snap.horizontal && abs(aligned.x - frame.minX) >= 0.5
+        let vertical = snap.vertical && abs(aligned.y - frame.maxY) >= 0.5
+        let rect = CGRect(x: aligned.x, y: aligned.y - frame.height, width: frame.width, height: frame.height)
+        if rect != frame { super.setFrame(rect, display: false) }
+        if isKeyWindow && (horizontal || vertical) {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
     }
 
-    func rememberPosition() {
+    func finishDrag() {
+        guard let drag else { return }
+        self.drag = nil
+        let topLeft = CGPoint(x: frame.minX, y: frame.maxY)
+        guard let placement, topLeft != drag.start || drag.display != placement.display else { return }
+        guard let display = drag.display.connected(near: topLeft) else { return }
+        move(to: topLeft, on: display)
+    }
+
+    private func rememberPosition() {
         guard isVisible, model.barPositionMode == .remember, let placement,
               let anchor = placement.anchor, let id = placement.display.id else { return }
         model.barPositions.save(anchor, for: id)
     }
 
-    private func displayForMove(at point: CGPoint) -> BarDisplay? {
-        #if DEBUG
-        if E2E.enabled { return placement?.display }
-        #endif
-        return NSScreen.screens.first { $0.frame.contains(point) }.map(BarDisplay.init(screen:)) ?? placement?.display
+    private func displayContaining(_ point: CGPoint) -> BarDisplay? {
+        NSScreen.screens.first { $0.frame.contains(point) }.map(BarDisplay.init(screen:))
+    }
+
+    private func move(to topLeft: CGPoint, on display: BarDisplay) {
+        let requested = BarPosition(topLeft: topLeft, in: display.visible)
+        let rect = requested.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
+        place(at: BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: display.visible), on: display)
+        rememberPosition()
     }
 
     func focusInputEditor() -> NSTextView? {
@@ -331,7 +346,7 @@ class BarPanel: NSPanel {
     /// Grows and shrinks from its top edge as lines appear under the input.
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         // A resize may be clamped at the bottom. Keep the requested top edge for the next layout.
-        if let placement {
+        if drag == nil, let placement {
             let display = placement.display.refreshed()
             if display != placement.display { updatePlacement(placement.anchor, on: display) }
             cardSize = frameRect.size
@@ -340,7 +355,10 @@ class BarPanel: NSPanel {
         }
         cardSize = frameRect.size
         var rect = frameRect
-        if isVisible, rect.size != frame.size { rect.origin.y = frame.maxY - rect.height }
+        if isVisible, drag != nil || rect.size != frame.size {
+            rect.origin.y = frame.maxY - rect.height
+            if drag != nil { rect.origin.x = frame.minX }
+        }
         super.setFrame(rect, display: flag)
     }
 
@@ -351,16 +369,14 @@ class BarPanel: NSPanel {
     }
 
     override func setFrameOrigin(_ point: NSPoint) {
-        guard isVisible, placement != nil,
-              let display = displayForMove(at: CGPoint(x: point.x + frame.width / 2, y: point.y + frame.height / 2))
+        guard isVisible, drag == nil, let placement
         else {
             super.setFrameOrigin(point)
             return
         }
-        let requested = BarPosition(topLeft: CGPoint(x: point.x, y: point.y + frame.height), in: display.visible)
-        let rect = requested.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
-        place(at: BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: display.visible), on: display)
-        rememberPosition()
+        let centre = CGPoint(x: point.x + frame.width / 2, y: point.y + frame.height / 2)
+        move(to: CGPoint(x: point.x, y: point.y + frame.height),
+             on: displayContaining(centre) ?? placement.display)
     }
 
     /// Esc works throughout the bar. Completion, form and Recent keys respect IME composition.
@@ -488,10 +504,14 @@ class BarPanel: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        if !Self.keepOpen { orderOut(nil) }
+        if !Self.keepOpen {
+            Self.log.debug("Bar resigned key; ordering out")
+            orderOut(nil)
+        }
     }
 
     override func orderOut(_ sender: Any?) {
+        drag = nil
         model.cancelFormAnnouncement()
         super.orderOut(sender)
         if model.isSearchingHelp { model.helpIsOpen = false }

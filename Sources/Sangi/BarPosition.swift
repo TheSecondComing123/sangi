@@ -108,4 +108,15 @@ struct BarDisplay: Equatable {
         guard let screen else { return self }
         return Self(id: id, visible: screen.visibleFrame, screen: screen)
     }
+
+    @MainActor func connected(near point: CGPoint) -> Self? {
+        guard let screen else { return self }
+        let number = NSDeviceDescriptionKey("NSScreenNumber")
+        if let current = NSScreen.screens.first(where: {
+            $0.deviceDescription[number] as? NSNumber == screen.deviceDescription[number] as? NSNumber
+        }) {
+            return Self(screen: current)
+        }
+        return Self.current(at: point)
+    }
 }

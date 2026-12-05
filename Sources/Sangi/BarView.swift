@@ -112,8 +112,10 @@ struct BarView: View {
                     } action: { connectorMeasure = $0 }
             }
         }
-        .background { BarDragSurface().accessibilityHidden(true) }
-        .background { paper.allowsHitTesting(false) }
+        .background {
+            paper.contentShape(.rect(cornerRadius: Theme.panelRadius))
+                .gesture(BarDragSurface())
+        }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.status) {
             if !model.isSearchingHelp, let status = model.status {
