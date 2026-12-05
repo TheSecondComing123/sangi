@@ -37,11 +37,13 @@ final class BarController {
     func toggle() { panel.isVisible ? hide() : show() }
 
     func show() {
-        guard let frame = NSScreen.main?.visibleFrame else { return }
-        panel.summon(at: NSPoint(x: frame.midX - Self.width / 2, y: frame.maxY - frame.height * 0.2), on: frame)
+        guard let display = BarDisplay.current() else { return }
+        panel.summon(on: display)
     }
 
     func hide() { panel.orderOut(nil) }
+    func resetPosition() { panel.resetPosition() }
+    func screensChanged() { panel.refreshDisplay() }
 }
 
 /// A floating panel that takes typing without activating Sangi, so the app you were in stays active.
@@ -51,17 +53,23 @@ class BarPanel: NSPanel {
     private var expressionSelection: NSRange?
     private var expressionUndo: UndoManager?
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    private var placement: (display: BarDisplay, anchor: BarPosition?)?
+    private var cardSize: CGSize = .zero
 
     init(model: BarModel) {
         self.model = model
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = true
         level = .floating
         backgroundColor = .clear
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
+        title = "Sangi"
+        isMovable = true
+        isMovableByWindowBackground = false
     }
 
     override var canBecomeKey: Bool {
@@ -165,6 +173,7 @@ class BarPanel: NSPanel {
             return frame.height
         }
         model.isBarVisible = { [weak self] in self?.isVisible == true }
+        model.resetBarPosition = { [weak self] in self?.resetPosition() }
         let host = NSHostingController(rootView: BarView(model: model))
         // Size constraints make the window follow SwiftUI in the same layout pass; with preferredContentSize the
         // window caught up a frame late, and the content shifted inside the old size meanwhile.
@@ -194,21 +203,105 @@ class BarPanel: NSPanel {
         else { model.inputSelection = TextSelection(range: selection) }
     }
 
-    func summon(at point: NSPoint, on visible: NSRect? = nil) {
+    func summon(on display: BarDisplay) {
+        model.barWidth = min(BarController.width, display.visible.width)
+        model.barVisibleHeight = display.visible.height
         installBar()
+        let anchor = model.barPositions.savedPosition(for: display.id, mode: model.barPositionMode)
+        place(at: anchor, on: display)
+        reveal()
+    }
+
+    /// Offscreen placement for benchmarks and the snapshot harness.
+    func summon(at point: NSPoint) {
+        installBar()
+        placement = nil
+        model.barWidth = BarController.width
+        model.barVisibleHeight = nil
+        super.setFrameTopLeftPoint(point)
+        reveal()
+    }
+
+    private func reveal() {
         model.dismissRecentSelection()
         model.helpIsOpen = false
         model.keyboardFocus = .input
         model.isComposing = false
-        if let visible {
-            let target = NSRect(origin: NSPoint(x: point.x, y: point.y - frame.height), size: frame.size)
-            setFrame(Self.clamped(target, to: visible), display: false)
-        } else {
-            setFrameTopLeftPoint(point)
-        }
         orderFrontRegardless()
         if canBecomeKey { makeKey() }
         _ = focusInputEditor()
+    }
+
+    func resetPosition(onlyCurrentDisplay: Bool = false) {
+        if onlyCurrentDisplay {
+            if let id = placement?.display.id { model.barPositions.reset(display: id) }
+        } else {
+            model.barPositions.resetAll()
+        }
+        guard isVisible, let display = placement?.display else { return }
+        place(at: nil, on: display.refreshed())
+    }
+
+    func refreshDisplay() {
+        guard isVisible, let placement else { return }
+        let screens = NSScreen.screens
+        let display = screens.lazy.map(BarDisplay.init(screen:))
+            .first { $0.id != nil && $0.id == placement.display.id }
+            ?? screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }.map(BarDisplay.init(screen:))
+            ?? BarDisplay.current()
+        guard let display, display != placement.display else { return }
+        let anchor = display.id == placement.display.id
+            ? placement.anchor
+            : model.barPositions.savedPosition(for: display.id, mode: model.barPositionMode)
+        place(at: anchor, on: display)
+    }
+
+    private func place(at anchor: BarPosition?, on display: BarDisplay) {
+        updatePlacement(anchor, on: display)
+        let rect = placedFrame(anchor, on: display)
+        if rect != frame { super.setFrame(rect, display: false) }
+    }
+
+    private func updatePlacement(_ anchor: BarPosition?, on display: BarDisplay) {
+        placement = (display, anchor)
+        let width = min(BarController.width, display.visible.width)
+        if model.barWidth != width { model.barWidth = width }
+        if model.barVisibleHeight != display.visible.height { model.barVisibleHeight = display.visible.height }
+    }
+
+    private func placedFrame(_ anchor: BarPosition?, on display: BarDisplay) -> CGRect {
+        let position = BarPosition.resolved(anchor, in: display.visible, width: BarController.width)
+        return position.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
+    }
+
+    func drag(from topLeft: CGPoint, to pointer: CGPoint) {
+        guard let display = displayForMove(at: pointer) else { return }
+        let proposed = BarPosition(topLeft: topLeft, in: display.visible)
+        let snap = proposed.snapped(to: .standard(in: display.visible, width: BarController.width))
+        let rect = snap.position.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
+        let position = BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: display.visible)
+        let horizontal = snap.horizontal && abs(position.left - snap.position.left) < 0.01 && abs(rect.minX - frame.minX) >= 0.5
+        let vertical = snap.vertical && abs(position.top - snap.position.top) < 0.01 && abs(rect.maxY - frame.maxY) >= 0.5
+        place(at: position, on: display)
+        #if DEBUG
+        if E2E.enabled { return }
+        #endif
+        if horizontal || vertical {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+    }
+
+    func rememberPosition() {
+        guard isVisible, model.barPositionMode == .remember, let placement,
+              let anchor = placement.anchor, let id = placement.display.id else { return }
+        model.barPositions.save(anchor, for: id)
+    }
+
+    private func displayForMove(at point: CGPoint) -> BarDisplay? {
+        #if DEBUG
+        if E2E.enabled { return placement?.display }
+        #endif
+        return NSScreen.screens.first { $0.frame.contains(point) }.map(BarDisplay.init(screen:)) ?? placement?.display
     }
 
     func focusInputEditor() -> NSTextView? {
@@ -231,28 +324,43 @@ class BarPanel: NSPanel {
     }
 
     var helpScrollView: NSScrollView? {
-        guard model.helpIsOpen, model.textSize != .standard, let contentView else { return nil }
+        guard model.helpIsOpen, let contentView else { return nil }
         return Self.find(in: contentView) { $0 as? NSScrollView }
     }
 
     /// Grows and shrinks from its top edge as lines appear under the input.
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        // A resize may be clamped at the bottom. Keep the requested top edge for the next layout.
+        if let placement {
+            let display = placement.display.refreshed()
+            if display != placement.display { updatePlacement(placement.anchor, on: display) }
+            cardSize = frameRect.size
+            super.setFrame(placedFrame(placement.anchor, on: display), display: flag)
+            return
+        }
+        cardSize = frameRect.size
         var rect = frameRect
         if isVisible, rect.size != frame.size { rect.origin.y = frame.maxY - rect.height }
-        #if DEBUG
-        if E2E.enabled { super.setFrame(rect, display: flag); return }
-        #endif
-        if let visible = screen?.visibleFrame { rect = Self.clamped(rect, to: visible) }
         super.setFrame(rect, display: flag)
     }
 
-    static func clamped(_ rect: NSRect, to visible: NSRect) -> NSRect {
-        var rect = rect
-        rect.size.width = min(rect.width, visible.width)
-        rect.size.height = min(rect.height, visible.height)
-        rect.origin.x = min(max(rect.minX, visible.minX), visible.maxX - rect.width)
-        rect.origin.y = min(max(rect.minY, visible.minY), visible.maxY - rect.height)
-        return rect
+    override func setAccessibilityFrame(_ newFrame: NSRect) {
+        // AXPosition sets the frame with its existing size. This panel has a content-driven size.
+        guard newFrame.size == frame.size else { return }
+        setFrameOrigin(newFrame.origin)
+    }
+
+    override func setFrameOrigin(_ point: NSPoint) {
+        guard isVisible, placement != nil,
+              let display = displayForMove(at: CGPoint(x: point.x + frame.width / 2, y: point.y + frame.height / 2))
+        else {
+            super.setFrameOrigin(point)
+            return
+        }
+        let requested = BarPosition(topLeft: CGPoint(x: point.x, y: point.y + frame.height), in: display.visible)
+        let rect = requested.frame(size: CGSize(width: BarController.width, height: cardSize.height), in: display.visible)
+        place(at: BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: display.visible), on: display)
+        rememberPosition()
     }
 
     /// Esc works throughout the bar. Completion, form and Recent keys respect IME composition.

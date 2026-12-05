@@ -2,6 +2,8 @@ import SwiftUI
 
 struct HelpView: View {
     var scale: CGFloat
+    var visibleScreenHeight: CGFloat
+    var width: CGFloat
     var caretIsXOR: Bool
     var examples: [String: Answer]
     var useExample: (String) -> Void
@@ -53,17 +55,12 @@ struct HelpView: View {
 
     static let keysFooter = "⌘C copy · ↩ keep · ⇥ next form · ⇧⇥ previous · ↑↓ choose · ⌘⌫ remove · ⌘↩ fix · ⌘. stop · esc close"
 
-    private var visibleScreenHeight: CGFloat {
-        #if DEBUG
-        if E2E.enabled { return E2E.helpScreenHeight }
-        #endif
-        return NSScreen.main?.visibleFrame.height ?? 800
-    }
+    private var stacksColumns: Bool { scale > 1.5 || width < BarController.width }
 
     var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.line).frame(height: Theme.hairline).accessibilityHidden(true)
-            if scale == 1 { reference }
+            if scale == 1 && !stacksColumns && visibleScreenHeight >= 640 { reference }
             else {
                 ScrollView { reference }
                     .scrollIndicators(.visible)
@@ -94,7 +91,7 @@ struct HelpView: View {
     }
 
     private var columns: some View {
-        let layout = scale > 1.5 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        let layout = stacksColumns ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
         return layout {
             column("Type", width: 170) {
@@ -126,9 +123,9 @@ struct HelpView: View {
                 .padding(.bottom, 5)
             content()
         }
-        .padding(.leading, scale > 1.5 || title == "Type" ? 0 : Theme.barInset)
-        .padding(.trailing, scale > 1.5 ? 0 : Theme.barInset)
-        .frame(width: scale > 1.5 ? nil : width, alignment: .leading)
+        .padding(.leading, stacksColumns || title == "Type" ? 0 : Theme.barInset)
+        .padding(.trailing, stacksColumns ? 0 : Theme.barInset)
+        .frame(width: stacksColumns ? nil : width, alignment: .leading)
     }
 
     private func example(_ source: String, inlineFractions: Bool = true) -> some View {
@@ -204,17 +201,13 @@ struct HelpLibraryView: View {
     let selected: String?
     let examples: [String: Answer]
     let scale: CGFloat
+    let visibleScreenHeight: CGFloat
     let caretIsXOR: Bool
     let useTemplate: (String) -> Void
 
     private var counts: String { "\(rows.count) \(rows.count == 1 ? "result" : "results")" }
     private var listHeight: CGFloat {
-        #if DEBUG
-        let screenHeight = E2E.enabled ? E2E.helpScreenHeight : NSScreen.main?.visibleFrame.height ?? 800
-        #else
-        let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
-        #endif
-        return min(288 * scale, max(Theme.hit, screenHeight * 0.8 - 140 * scale))
+        min(288 * scale, max(Theme.hit, visibleScreenHeight * 0.8 - 140 * scale))
     }
 
     var body: some View {

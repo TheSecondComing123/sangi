@@ -18,22 +18,25 @@ struct BarView: View {
         let shown = model.shown
         let measurementSize = inputSize
         let connector = usesConnectorLayout(shown)
+        let inlineAnswerWidth = max(0, 380 - (BarController.width - model.barWidth))
         let measureConnector = connector && model.isAppending && !model.isComposing &&
             model.input == shown.input && model.ghost.isEmpty && !shown.answer.isEmpty &&
-            answerSize.width <= 380 && answerSize.height <= longHeight &&
+            answerSize.width <= inlineAnswerWidth && answerSize.height <= longHeight &&
             answerNeedsSeparateRow(shown, connector: true, useMeasured: false)
         let isLong = shown.summary == nil &&
-            (answerSize.width > 380 || answerSize.height > longHeight || answerNeedsSeparateRow(shown, connector: connector))
+            (answerSize.width > inlineAnswerWidth || answerSize.height > longHeight || answerNeedsSeparateRow(shown, connector: connector))
         CardHeight {
             VStack(alignment: .leading, spacing: 0) {
                 inputRow(shown, isLong: isLong, connector: connector)
                 if model.helpPage == .library {
                     HelpLibraryView(rows: model.helpRows, selected: model.selectedHelpEntry?.id,
                                     examples: model.helpLibraryExamples,
-                                    scale: scale, caretIsXOR: model.math.caretIsXOR, useTemplate: model.useHelpExample)
+                                    scale: scale, visibleScreenHeight: helpScreenHeight,
+                                    caretIsXOR: model.math.caretIsXOR, useTemplate: model.useHelpExample)
                         .e2eView("help-library")
                 } else if model.helpPage == .basics {
-                    HelpView(scale: scale, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples,
+                    HelpView(scale: scale, visibleScreenHeight: helpScreenHeight,
+                             width: model.barWidth, caretIsXOR: model.math.caretIsXOR, examples: model.helpExamples,
                              useExample: model.useHelpExample)
                         .e2eView("help")
                 } else {
@@ -74,7 +77,7 @@ struct BarView: View {
                     suggestionList(shown.footer)
                 }
             }
-            .frame(width: BarController.width)
+            .frame(width: model.barWidth)
             .fixedSize(horizontal: false, vertical: true)   // min = ideal = max: the window takes the ideal height
             // Progress can replace the result without collapsing the card before publication.
             .frame(minHeight: model.progressCardHeight, alignment: .top)
@@ -109,7 +112,8 @@ struct BarView: View {
                     } action: { connectorMeasure = $0 }
             }
         }
-        .background { paper }
+        .background { BarDragSurface().accessibilityHidden(true) }
+        .background { paper.allowsHitTesting(false) }
         .overlay(RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(Theme.edge, lineWidth: Theme.hairline).allowsHitTesting(false))
         .onChange(of: model.status) {
             if !model.isSearchingHelp, let status = model.status {
@@ -134,6 +138,17 @@ struct BarView: View {
         .task(id: ExampleRequest(expression: model.input.isEmpty && model.recent.isEmpty ? "" : nil, math: model.math)) {
             if model.input.isEmpty, !model.isSearchingHelp { await model.loadExamples() }
         }
+    }
+
+    private var visibleScreenHeight: CGFloat {
+        model.barVisibleHeight ?? NSScreen.main?.visibleFrame.height ?? 800
+    }
+
+    private var helpScreenHeight: CGFloat {
+        #if DEBUG
+        if E2E.enabled, model.barVisibleHeight == nil { return E2E.helpScreenHeight }
+        #endif
+        return visibleScreenHeight
     }
 
     // Report an integral height for window sizing and fill the current host during placement.
@@ -215,7 +230,9 @@ struct BarView: View {
     private var hintSize: CGFloat { Theme.hintSize * scale }
     private var relationSize: CGFloat { Theme.relationSize * scale }
     private var longLine: CGFloat { Theme.longAnswerLine * scale }
-    private var longHeight: CGFloat { min(Theme.longAnswerHeight * scale, 320) }
+    private var longHeight: CGFloat {
+        min(Theme.longAnswerHeight * scale, 320, model.barVisibleHeight.map { $0 / 2 } ?? 320)
+    }
     private var recentHeight: CGFloat { Theme.recentRowHeight * scale }
     private var visibleRecentRows: Int { scale > 1.5 ? 3 : scale > 1 ? 4 : 6 }
 
@@ -239,7 +256,7 @@ struct BarView: View {
         } else {
             (shown.input as NSString).size(withAttributes: [.font: Theme.appKitMath(inputSize)]).width
         }
-        let fullField = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap
+        let fullField = model.barWidth - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap
         let relation = ("=" as NSString).size(withAttributes: [.font: Theme.appKitMath(relationSize)]).width
             + 2 * relationSize * Theme.relationSpace
         let copy = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
@@ -289,7 +306,7 @@ struct BarView: View {
     /// Long numbers wrap at their digit groups. Large structured math scrolls inside the same height limit.
     private func longRow(_ shown: BarModel.Shown) -> some View {
         let copyWidth = shown.hasCopy ? Theme.hit * scale + Theme.rowGap - 6 : 0
-        let width = BarController.width - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap - copyWidth
+        let width = model.barWidth - 2 * Theme.barInset - Theme.gutterWidth * scale - Theme.rowGap - copyWidth
         let wrapAffineTerms = if case .affineSolution(_, let parameters, _, _, _) = shown.tree {
             !parameters.isEmpty && answerSize.width > width
         } else { false }
@@ -373,6 +390,7 @@ struct BarView: View {
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + baselineFromCenter }
                 .e2eBaseline("prompt-baseline")
                 .accessibilityHidden(true)
+                .allowsHitTesting(false)
             inputField(isLong: isLong, connector: connector,
                        canWrap: isLong || !showResult || shown.answer.isEmpty)
             if model.isSearchingHelp, !model.helpQuery.isEmpty {
@@ -419,7 +437,7 @@ struct BarView: View {
                 }
             }
         }
-        .frame(minHeight: 46)
+        .frame(minHeight: Theme.barRowMinimum)
         .padding(.vertical, Theme.rowInset)
         .padding(.horizontal, Theme.barInset)
     }
@@ -601,7 +619,7 @@ struct BarView: View {
             if scale > 1.5, targetRows {
                 ScrollViewReader { scroll in
                     ScrollView { options }
-                        .frame(maxHeight: max(150, min(320, (NSScreen.main?.visibleFrame.height ?? 800) * 0.48)))
+                        .frame(maxHeight: max(150, min(320, visibleScreenHeight * 0.48)))
                         .fixedSize(horizontal: false, vertical: true)
                         .onChange(of: selected) {
                             if let selected { scroll.scrollTo(selected) }
@@ -869,7 +887,7 @@ struct BarView: View {
                     }
                 }
                 .foregroundStyle(Theme.ink)
-                .frame(width: BarController.width / 2, height: recentHeight, alignment: .trailing)
+                .frame(width: model.barWidth / 2, height: recentHeight, alignment: .trailing)
             }
             .font(Theme.math(bodySize))
             .e2eGlyphs("recent:\(row.input)")

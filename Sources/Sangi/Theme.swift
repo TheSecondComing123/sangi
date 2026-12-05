@@ -35,6 +35,8 @@ enum Theme {
     static let hairline: CGFloat = 0.5
     static let barInset: CGFloat = 18
     static let rowInset: CGFloat = 14
+    static let barRowMinimum: CGFloat = 46
+    static let barSnapDistance: CGFloat = 8
     static let textColumn: CGFloat = 52
     static let gutterWidth: CGFloat = 22
     static let rowGap = textColumn - barInset - gutterWidth

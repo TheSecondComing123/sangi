@@ -29,9 +29,12 @@ final class E2E {
 
     private init(recentFile: URL, holdsFactorWorker: Bool) {
         factorWorkerProbe = holdsFactorWorker ? FactorWorkerProbe() : nil
-        model = BarModel(recentFile: recentFile, engine: Engine(factorWorkerProbe: factorWorkerProbe))
+        let suite = "Sangi.e2e.\(UUID())"
+        model = BarModel(recentFile: recentFile, defaults: UserDefaults(suiteName: suite)!,
+                         engine: Engine(factorWorkerProbe: factorWorkerProbe))
         panel = SnapshotPanel(model: model)
         model.e2eClipboard = clipboard
+        defaultsSuite = suite
     }
 
     static func main() -> Never {
@@ -58,6 +61,7 @@ final class E2E {
                 defer { try? FileManager.default.removeItem(at: scratch) }
                 let test = E2E(recentFile: scratch.appending(path: "recent.json"),
                                holdsFactorWorker: steps.contains { ($0["wait"] as? String) == "worker" })
+                defer { UserDefaults.standard.removePersistentDomain(forName: test.defaultsSuite) }
                 try await test.run(steps, output: output, appearance: appearance)
             } catch {
                 fail("\(scenario.lastPathComponent): \(error)")
@@ -189,6 +193,36 @@ final class E2E {
                 case ("measureSummon", let measure as Bool) where measure:
                     try await measureSummon(cold: false)
                     try await measureSummon(cold: true)
+                case ("savePosition", let offsets as [Double]) where offsets.count == 2:
+                    model.barPositions.save(BarPosition(left: offsets[0], top: offsets[1]), for: Self.positionDisplayID)
+                case ("summon", true as Bool):
+                    panel.orderOut(nil)
+                    panel.summon(on: Self.positionDisplay)
+                    guard !NSApp.isActive, !panel.isKeyWindow else { throw Failure("summon took system focus") }
+                case ("move", let points as [[Double]]) where points.count == 2 && points.allSatisfy({ $0.count == 2 }):
+                    try sendMouse(at: points[0], type: .leftMouseDown)
+                    try sendMouse(at: points[1], type: .leftMouseDragged)
+                    try sendMouse(at: points[1], type: .leftMouseUp)
+                case ("doubleClick", let point as [Double]) where point.count == 2:
+                    for count in 1...2 {
+                        try sendMouse(at: point, type: .leftMouseDown, count: count)
+                        try sendMouse(at: point, type: .leftMouseUp, count: count)
+                    }
+                case ("resetPosition", true as Bool):
+                    model.resetBarPosition?()
+                case ("accessibilityMove", let offsets as [Double]) where offsets.count == 2:
+                    let point = BarPosition(left: offsets[0], top: offsets[1]).topLeft(in: Self.positionDisplay.visible)
+                    panel.setAccessibilityFrame(CGRect(x: point.x, y: point.y - panel.frame.height,
+                                                       width: panel.frame.width, height: panel.frame.height))
+                case ("expectFrame", let expected as [String: Double]) where expected["left"] != nil && expected["top"] != nil:
+                    try await eventually {
+                        content.layoutSubtreeIfNeeded()
+                        let rect = panel.frame
+                        let position = BarPosition(topLeft: CGPoint(x: rect.minX, y: rect.maxY), in: Self.positionDisplay.visible)
+                        return abs(position.left - expected["left"]!) <= 0.5 && abs(position.top - expected["top"]!) <= 0.5
+                            && rect.height >= (expected["minHeight"] ?? 0) && Self.positionDisplay.visible.contains(rect)
+                            && !panel.isKeyWindow && !NSApp.isActive
+                    } otherwise: { "unexpected panel frame \(panel.frame) in \(Self.positionDisplay.visible)" }
                 case ("resetScope", let reset as Bool) where reset:
                     model.resetScope()
                 case ("snapWindow", let name as String):
@@ -228,6 +262,21 @@ final class E2E {
     }
 
     private static let offscreen = NSPoint(x: -20_000, y: -20_000)
+    private static let positionDisplayID = UUID()
+    private static let positionDisplay = BarDisplay(id: positionDisplayID,
+        visible: CGRect(x: offscreen.x, y: offscreen.y - 850, width: 1100, height: 850))
+    private let defaultsSuite: String
+
+    // Positions are relative to the virtual display's top-left, even after the panel moves.
+    private func sendMouse(at offsets: [Double], type: NSEvent.EventType, count: Int = 1) throws {
+        let point = BarPosition(left: offsets[0], top: offsets[1]).topLeft(in: Self.positionDisplay.visible)
+        guard let event = NSEvent.mouseEvent(with: type, location: panel.convertPoint(fromScreen: point),
+                                            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                            clickCount: count, pressure: type == .leftMouseUp ? 0 : 1)
+        else { throw Failure("could not create \(type) mouse event") }
+        panel.sendEvent(event)
+    }
 
     private func measureResize(_ edit: (key: String, value: String), withUndo: Bool,
                                keeping requiredViews: [String]? = nil, mayHideWhileWorking: [String] = [],
@@ -411,7 +460,7 @@ final class E2E {
                 CATransaction.setCompletionBlock {
                     continuation.resume(returning: (ProcessInfo.processInfo.systemUptime - start) * 1000)
                 }
-                panel.summon(at: Self.offscreen)
+                panel.summon(on: Self.positionDisplay)
                 panel.contentView?.layoutSubtreeIfNeeded()
                 panel.displayIfNeeded()
                 CATransaction.commit()
@@ -457,6 +506,8 @@ final class E2E {
         case ("exactCopy", let value as String) where ExactCopy(rawValue: value) != nil: model.exactCopy = ExactCopy(rawValue: value)!
         case ("codeLanguage", let value as String) where CodeLanguage(rawValue: value) != nil: model.codeLanguage = CodeLanguage(rawValue: value)!
         case ("textSize", let value as Int) where BarTextSize(rawValue: value) != nil: model.textSize = BarTextSize(rawValue: value)!
+        case ("barPosition", let value as String) where BarPositionMode(rawValue: value) != nil:
+            model.barPositionMode = BarPositionMode(rawValue: value)!
         case ("keepRecent", let value as Bool): model.keepRecent = value
         case ("clearRecent", true as Bool): model.clearRecent()
         default: throw Failure("invalid setting \(change.key)")
@@ -724,8 +775,8 @@ final class E2E {
             "tallBar": { (panel.contentView?.bounds.height ?? 0) > 200 },
             "fitsSmallScreen": {
                 let visible = NSRect(x: 0, y: 0, width: 1024, height: 550)
-                let frame = NSRect(x: 172, y: 440 - panel.frame.height, width: panel.frame.width, height: panel.frame.height)
-                return visible.contains(BarPanel.clamped(frame, to: visible))
+                let position = BarPosition.standard(in: visible, width: panel.frame.width)
+                return visible.contains(position.frame(size: panel.frame.size, in: visible))
             },
             "workerChildren": { Int(qalc_factor_worker_children()) },
             "workerReaped": { self.factorWorkerProbe?.reaped == true },

@@ -109,11 +109,13 @@ import Testing
     model.math.implicitMultiplication = false
     model.exactCopy = .unicode
     model.codeLanguage = .swift
+    model.barPositionMode = .centre
 
     let reopened = BarModel(defaults: defaults)
     #expect(reopened.math == model.math)
     #expect(reopened.exactCopy == .unicode && reopened.codeLanguage == .swift)
     #expect(reopened.textSize == .largest)
+    #expect(reopened.barPositionMode == .centre)
 
     let app = AppDelegate(defaults: defaults) { _ in false }
     #expect(app.shouldShowWelcome && app.showInMenuBar)
@@ -130,12 +132,9 @@ import Testing
 @Test @MainActor func statusMenuKeepsItsActionsWithAMenuBarShortcut() {
     let app = AppDelegate(defaults: .standard) { _ in false }
     let items = app.statusMenu().items.filter { !$0.isSeparatorItem }
-    #expect(items.map(\.title) == ["Open Sangi", "Sangi Help", "Settings…", "About Sangi", "Quit Sangi"])
-    #expect(items[0].keyEquivalent == app.shortcut.character)
+    #expect(items.map(\.title) == ["Open Sangi", "Reset Bar Position", "Sangi Help", "Settings…", "About Sangi", "Quit Sangi"])
+    #expect(items.map(\.keyEquivalent) == [app.shortcut.character, "", "?", ",", "", "q"])
     #expect(items[0].keyEquivalentModifierMask == app.shortcut.flags)
-    #expect(items[1].keyEquivalent == "?")
-    #expect(items[2].keyEquivalent == ",")
-    #expect(items[4].keyEquivalent == "q")
 }
 
 @Test func shortcutConflictRequiresEnabledMatchingKeyAndModifiers() {

@@ -268,6 +268,13 @@ final class BarModel {
     #endif
     private let engine: Engine
     private let defaults: UserDefaults?
+    let barPositions: BarPositionStore
+    var barWidth = BarController.width
+    var barVisibleHeight: CGFloat?
+    var barPositionMode: BarPositionMode {
+        didSet { defaults?.set(barPositionMode.rawValue, forKey: "barPositionMode") }
+    }
+    @ObservationIgnored var resetBarPosition: (() -> Void)?
 
     var math: MathOptions {
         didSet {
@@ -657,6 +664,8 @@ final class BarModel {
         self.engine = engine
         self.recentFile = recentFile
         self.defaults = defaults
+        barPositions = BarPositionStore(defaults: defaults)
+        barPositionMode = defaults?.string(forKey: "barPositionMode").flatMap(BarPositionMode.init(rawValue:)) ?? .remember
         math = MathOptions(defaults: defaults)
         exactCopy = defaults?.string(forKey: "exactCopy").flatMap(ExactCopy.init(rawValue:)) ?? .plain
         codeLanguage = defaults?.string(forKey: "codeLanguage").flatMap(CodeLanguage.init(rawValue:)) ?? .python

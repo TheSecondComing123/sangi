@@ -52,6 +52,20 @@ struct SangiSettingsView: View {
                 settingsSwitch("Show in menu bar", isOn: $delegate.showInMenuBar)
             }
             settingsCard {
+                settingsRow("Bar position", detail: nil) {
+                    HStack(spacing: 8) {
+                        Picker("Bar position", selection: $model.barPositionMode) {
+                            Text("Remember where I leave it").tag(BarPositionMode.remember)
+                            Text("Always centre").tag(BarPositionMode.centre)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        Button("Reset") { model.resetBarPosition?() }
+                            .accessibilityLabel("Reset Bar Position")
+                    }
+                }
+            }
+            settingsCard {
                 settingsSwitch("Keep Recent", isOn: $model.keepRecent,
                                detail: Text("Lines you keep with ↩, on this Mac only").foregroundStyle(Theme.ink3))
             }

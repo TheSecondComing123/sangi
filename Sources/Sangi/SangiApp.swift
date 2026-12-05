@@ -260,6 +260,11 @@ extension AppDelegate {
     }
 
     @objc private func openPreferences() { Self.openSettings() }
+    @objc private func resetBarPosition() { BarController.shared.resetPosition() }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        BarController.shared.screensChanged()
+    }
 
     static func openSettings() {
         #if DEBUG
@@ -293,6 +298,7 @@ extension AppDelegate {
         let open = menu.addItem(withTitle: "Open Sangi", action: #selector(openBar), keyEquivalent: shortcut.character)
         open.keyEquivalentModifierMask = shortcut.flags
         open.target = self
+        menu.addItem(withTitle: "Reset Bar Position", action: #selector(resetBarPosition), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Sangi Help", action: #selector(openHelp), keyEquivalent: "?").target = self
         if let shortcutWarning {
             menu.addItem(withTitle: shortcutWarning, action: nil, keyEquivalent: "")
