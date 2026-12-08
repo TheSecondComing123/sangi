@@ -130,12 +130,57 @@ struct MoreFormsAnchor: NSViewRepresentable {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: anchor)
         }
     }
+}
 
-    @MainActor private final class ItemAction: NSObject {
-        private let select: () -> Void
+/// The status row's pull-down: each fix as its label then its value in the math face, the first one marked ⌘↩.
+struct ReadingsAnchor: NSViewRepresentable {
+    let model: BarModel
 
-        init(select: @escaping () -> Void) { self.select = select }
-
-        @objc func run() { select() }
+    func makeNSView(context: Context) -> NSView {
+        let anchor = NSView()
+        model.openReadings = { [weak anchor, weak model] in
+            guard let anchor, anchor.window != nil, let model else { return }
+            Self.open(model, at: anchor)
+        }
+        return anchor
     }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private static func open(_ model: BarModel, at anchor: NSView) {
+        let fixes = model.beginReadings()
+        guard !fixes.isEmpty else { return }
+        var chosen: Int?
+        let menu = NSMenu(title: "Readings")
+        let font = NSFont.menuFont(ofSize: 0)
+        // The values line up in one column after the widest label.
+        let column = NSMutableParagraphStyle()
+        let widest = fixes.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        column.tabStops = [NSTextTab(textAlignment: .left, location: ceil(widest) + 24)]
+        let actions = fixes.enumerated().map { index, fix in
+            let action = ItemAction { chosen = index }
+            let title = NSMutableAttributedString(string: fix.label, attributes: [.font: font, .paragraphStyle: column])
+            if !fix.example.isEmpty {
+                let math = NSFont(name: "STIX Two Math", size: font.pointSize + 2) ?? font
+                title.append(NSAttributedString(string: "\t" + fix.example, attributes: [.font: math, .paragraphStyle: column]))
+            }
+            let item = NSMenuItem(title: fix.accessibilityName, action: #selector(ItemAction.run), keyEquivalent: index == 0 ? "\r" : "")
+            item.attributedTitle = title
+            item.target = action
+            menu.addItem(item)
+            return action
+        }
+        _ = withExtendedLifetime(actions) {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height), in: anchor)
+        }
+        model.endReadings(choosing: chosen)
+    }
+}
+
+@MainActor private final class ItemAction: NSObject {
+    private let select: () -> Void
+
+    init(select: @escaping () -> Void) { self.select = select }
+
+    @objc func run() { select() }
 }

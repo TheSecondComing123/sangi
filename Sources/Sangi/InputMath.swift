@@ -9,6 +9,8 @@ struct InputMath: View {
     var wave: NSRange?
     var waveVisible = true
     var compact = false
+    /// Fractions on the line, as a reading spells its grouping: 1/(2x), not a built-up fraction.
+    var linear = false
     var caretIsXOR = false
     var wordSpans: [Reading.WordSpan] = []
 
@@ -47,7 +49,8 @@ struct InputMath: View {
     }
 
     private func render(_ syntax: InputSyntax) -> some View {
-        MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, inputLayout: true, baselineLayout: !compact)
+        MathView(node: .multiply(syntax.nodes), size: size, inlineFractions: compact, linearFractions: linear,
+                 inputLayout: true, baselineLayout: !compact)
     }
 
     private struct Wave: Shape {
@@ -314,13 +317,21 @@ struct SpokenLabel: View {
         }
 
         private func operand(_ index: inout Int, end: Int, depth: Int) -> MathNode? {
+            // A whole number then a space makes a mixed number: 3 1/2x is 3½ times x, so the 2 stays alone.
+            let mixed = index > 0 && tokens[index - 1].allSatisfy(\.isWhitespace)
+                && tokens[..<index].last(where: { !$0.allSatisfy(\.isWhitespace) })?.allSatisfy(\.isNumber) == true
             guard var node = power(&index, end: end, depth: depth) else { return nil }
             while let slash = next(index, end), ["/", "∕"].contains(tokens[slash]),
                   let start = next(slash + 1, end) {
                 var rhs = start
-                guard let denominator = power(&rhs, end: end, depth: depth),
-                      !hasOperators(after: rhs, end: end),
-                      !isAdjacentOperand(at: rhs, end: end) else { break }
+                guard var denominator = power(&rhs, end: end, depth: depth) else { break }
+                // An implicit product binds before the division, as libqalculate reads it: 1/2x is 1/(2x).
+                var factors = [denominator]
+                while !mixed, isAdjacentOperand(at: rhs, end: end), let factor = power(&rhs, end: end, depth: depth) {
+                    factors.append(factor)
+                }
+                if factors.count > 1 { denominator = .multiply(factors) }
+                guard !hasOperators(after: rhs, end: end), !isAdjacentOperand(at: rhs, end: end) else { break }
                 switch (node, denominator) {
                 case (.unit, .unit):
                     index = rhs
@@ -345,6 +356,12 @@ struct SpokenLabel: View {
             guard let exponent = power(&rhs, end: end, depth: depth + 1),
                   !hasOperators(after: rhs, end: end) else { return base }
             index = rhs
+            // libqalculate reads e^iπ as (e^i)π: only the first constant is the exponent.
+            if case .variable(let name) = exponent, !variables.contains(name),
+               let split = name.wholeMatch(of: /(i|e|π|pi)(i|π|pi)/) {
+                return .multiply([.power(base, negative ? .negate(.variable(String(split.1))) : .variable(String(split.1))),
+                                  .variable(String(split.2))])
+            }
             return .power(base, negative ? .negate(exponent) : exponent)
         }
 

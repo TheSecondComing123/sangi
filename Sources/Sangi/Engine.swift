@@ -969,6 +969,11 @@ final class Engine: Sendable {
                     if issue == nil, engineMessage == "No supported rewrite found" {
                         issue = InputDiagnostic(message: engineMessage)
                     }
+                    // A warning outranks a reading; libqalculate's own note about implicit multiplication is the reading.
+                    if issue?.isReading == true, let engineMessage, !engineMessage.hasPrefix("The expression is ambiguous"),
+                       case .warning? = Status.from(engineMessage, isError: false, input: diagnosticInput ?? expression) {
+                        issue = nil
+                    }
                     let diagnostic = issue?.message ?? engineMessage
                     if !symbols.isEmpty {
                         for index in conditions.indices {

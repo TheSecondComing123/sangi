@@ -111,7 +111,8 @@ final class BarModel {
         var machineWord: MachineWord?
         var plotNote: String?
         var status: Status?
-        var fix: InputDiagnostic.Fix?
+        var fixes: [InputDiagnostic.Fix]
+        var reading: Bool
         var footer: Footer
         var showsResult: Bool
         var recoveryAction: String?
@@ -166,8 +167,8 @@ final class BarModel {
         if let held { return held }
         let summary = answerTooLarge
         let message = status ?? pendingStatus
-        let fix = message == nil ? nil : layoutDiagnostic?.fix
-        let modulus = exact?.message == "Composite modulus" && fix != nil ? InputDiagnostic.modulus(in: input).map {
+        let fixes = message == nil ? [] : layoutDiagnostic?.fixes ?? []
+        let modulus = exact?.message == "Composite modulus" && !fixes.isEmpty ? InputDiagnostic.modulus(in: input).map {
             input[$0.operand].trimmingCharacters(in: .whitespaces)
         } : nil
         let footer = footer
@@ -179,7 +180,7 @@ final class BarModel {
                      deferredForms: resolution?.presentationOffers.deferred ?? [], long: nil,
                      summary: summary, note: slot, slotCondition: slotCondition, baseTitle: exact?.baseTitle,
                      machineWord: exact?.machineWord, plotNote: plotNote,
-                     status: message, fix: fix,
+                     status: message, fixes: fixes, reading: !fixes.isEmpty && layoutDiagnostic?.isReading == true,
                      footer: footer, showsResult: message != nil || plot != nil || exact?.draftTarget == true || missingTargetShowsBase || !isUnfinished,
                      recoveryAction: recoveryAction, hasCopy: plot != nil || canCopyResult, stale: answerStale,
                      spokenConditions: spokenSlotCondition, precisionSpeech: answerQualifications,
@@ -430,6 +431,7 @@ final class BarModel {
     var keyboardFocus = BarFocus.input
     private(set) var menuInitiator: BarFocus?
     @ObservationIgnored var openMoreForms: (() -> Void)?
+    @ObservationIgnored var openReadings: (() -> Void)?
 
     var nativeKeyboardNavigation: Bool {
         #if DEBUG
@@ -446,6 +448,7 @@ final class BarModel {
 
     func nextKeyboardFocus(from focus: BarFocus, by direction: Int) -> BarFocus {
         var loop: [BarFocus] = [.input]
+        if held == nil, (diagnostic?.fixes.count ?? 0) > 1 { loop.append(.readings) }
         if held == nil, pendingConversionSource == nil, !forms.isEmpty || !moreForms.isEmpty { loop.append(.forms) }
         if held == nil, !suggestions.isEmpty { loop.append(.suggestions) }
         if held == nil, canCopyResult { loop.append(.copy) }
@@ -456,6 +459,21 @@ final class BarModel {
     func dismissMoreForms() {
         if let menuInitiator { keyboardFocus = menuInitiator }
         menuInitiator = nil
+    }
+
+    /// The readings pull-down: every fix of the status row, the first one marked ⌘↩.
+    func beginReadings() -> [InputDiagnostic.Fix] {
+        guard held == nil, !helpIsOpen, menuInitiator == nil, let fixes = diagnostic?.fixes, fixes.count > 1 else { return [] }
+        menuInitiator = keyboardFocus
+        return fixes
+    }
+
+    /// Cancelling gives focus back to the button; a chosen reading rewrites the input, so typing goes on there.
+    func endReadings(choosing index: Int?) {
+        dismissMoreForms()
+        guard let index else { return }
+        applyFix(index)
+        keyboardFocus = .input
     }
 
     func beginMoreForms() -> [AnswerForm] {
@@ -734,14 +752,31 @@ final class BarModel {
         replaceInput(with: name)
     }
 
+    /// After a reading's fix, the input it produced and the reading that switches back.
+    @ObservationIgnored private var readingToggle: (input: String, back: InputDiagnostic)?
+
     @discardableResult
-    func applyFix() -> Bool {
+    func applyFix(_ index: Int = 0) -> Bool {
         if recoveryAction != nil {
             evaluate(continuing: true)
             return true
         }
-        guard let fix = diagnostic?.fix, let range = Range(fix.range, in: input) else { return false }
-        return replaceInput(range, with: fix.replacement)
+        guard let diagnostic, diagnostic.fixes.indices.contains(index) else { return false }
+        let fix = diagnostic.fixes[index]
+        guard let range = Range(fix.range, in: input) else { return false }
+        let original = String(input[range])
+        var rewritten = input
+        rewritten.replaceSubrange(range, with: fix.replacement)
+        guard replaceInput(range, with: fix.replacement) else { return false }
+        if diagnostic.isReading {
+            let back = NSRange(location: fix.range.location, length: fix.replacement.utf16.count)
+            // "Use 1/(2x)" says the grouping; the typed "1/2x" wouldn't.
+            let example = diagnostic.message.flatMap { $0.hasPrefix("Read as ") ? String($0.dropFirst(8)) : nil } ?? original
+            readingToggle = (rewritten, InputDiagnostic(
+                fixes: [.init(label: fix.label, example: example, spokenExample: example, range: back, replacement: original)],
+                message: "Read as \(fix.example)", isReading: true))
+        }
+        return true
     }
 
     private var workKey: WorkKey {
@@ -1729,6 +1764,12 @@ final class BarModel {
             var diagnostic = exact.diagnostic
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
                 diagnostic = annotation.diagnostic(in: typed)
+            }
+            // ⌘↩ on a reading toggles: the rewritten input keeps a row that offers the first reading back.
+            if next == nil, diagnostic == nil, !exact.isError, let readingToggle, readingToggle.input == typed,
+               let message = readingToggle.back.message {
+                next = .info(AttributedString(message))
+                diagnostic = readingToggle.back
             }
             if submitWhenEvaluated, exact.draftTarget {
                 submitWhenEvaluated = false

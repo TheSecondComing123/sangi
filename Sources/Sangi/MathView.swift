@@ -7,6 +7,7 @@ struct MathView: View {
     let node: MathNode
     var size: CGFloat = Theme.answerSize
     var inlineFractions = false
+    var linearFractions = false
     var inputLayout = false
     var baselineLayout = false
     var leadingFraction = false
@@ -566,6 +567,7 @@ struct MathView: View {
     }
 
     private func fraction(_ a: MathNode, _ b: MathNode, _ s: CGFloat) -> AnyView {
+        if linearFractions { return AnyView(row([render(a, s), glyph("/", s), render(b, s)])) }
         if inlineFractions {
             let script = s * Theme.scriptScale
             return AnyView(row([

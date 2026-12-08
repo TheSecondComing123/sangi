@@ -151,7 +151,7 @@ func equationsAreNotAssignments(_ input: String) {
 }
 
 @Test @MainActor func ambiguousOperandsStayLinear() {
-    #expect(InputSyntax("3/2x").nodes.contains { if case .text("/") = $0 { true } else { false } })
+    #expect(InputSyntax("3/2x").nodes.contains { if case .divide(_, .multiply) = $0 { true } else { false } })
     #expect(InputSyntax("2^3!").nodes.contains { if case .text("^") = $0 { true } else { false } })
     #expect(InputSyntax("1/3").nodes.contains { if case .divide = $0 { true } else { false } })
     #expect(InputSyntax("2^3").nodes.contains { if case .power = $0 { true } else { false } })

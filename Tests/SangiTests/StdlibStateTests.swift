@@ -273,7 +273,8 @@ private func requestHeldAlternate(_ model: BarModel, hold: FlintHold) async thro
     #expect(model.statusAction != nil && model.applyFix())
     #expect(model.input == "e^(iπ)")
     await model.waitForEvaluation()
-    #expect(model.status == nil)
+    #expect(model.status == .info(AttributedString("Read as e^(iπ)")))
+    #expect(model.diagnostic?.fix?.replacement == "e^ipi")
 }
 
 @Test @MainActor func admittedPendingViewKeepsOldSelectionAndCopy() async throws {

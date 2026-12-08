@@ -49,7 +49,7 @@ struct BarView: View {
                         } else if isLong && !shown.answer.isEmpty { longRow(shown) }
                         if let status = shown.status {
                             let hidden = model.held != nil || model.status == nil
-                            statusLine(status, fix: shown.fix, recoveryAction: shown.recoveryAction, modulus: shown.modulus,
+                            statusLine(status, fixes: shown.fixes, reading: shown.reading, recoveryAction: shown.recoveryAction, modulus: shown.modulus,
                                        cofactorDigits: model.partialDigits)
                                 .opacity(hidden ? 0 : 1)
                                 .disabled(hidden)
@@ -123,8 +123,10 @@ struct BarView: View {
             if !model.isSearchingHelp, let status = model.status {
                 let text = String(statusText(status).characters)
                 let key = status.isWorking ? "Command period" : "Command Return"
-                let announcement = model.statusActionAccessibilityName.map { "\(text), \($0), \(key)" }
-                AccessibilityNotification.Announcement(announcement ?? text).post()
+                var announcement = AttributedString(model.statusActionAccessibilityName.map { "\(text), \($0), \(key)" } ?? text)
+                // An error interrupts; a reading or warning waits its turn.
+                announcement.accessibilitySpeechAnnouncementPriority = status.isError ? .high : .default
+                AccessibilityNotification.Announcement(announcement).post()
             }
         }
         .onChange(of: hint) {
@@ -919,9 +921,10 @@ struct BarView: View {
     }
 
     /// Errors, warnings and slow work, inline: the gutter glyph on the 18 pt line, the words on the 52 pt line.
-    private func statusLine(_ status: Status, fix: InputDiagnostic.Fix? = nil, recoveryAction: String? = nil,
+    private func statusLine(_ status: Status, fixes: [InputDiagnostic.Fix] = [], reading: Bool = false, recoveryAction: String? = nil,
                             modulus: String? = nil, cofactorDigits: String? = nil) -> some View {
-        HStack(spacing: Theme.rowGap) {
+        let fix = fixes.first
+        return HStack(spacing: Theme.rowGap) {
             Group {
                 switch status {
                 case .error: Glyph.error.stroke(Theme.red, style: Glyph.stroke(1.4))
@@ -939,6 +942,11 @@ struct BarView: View {
                     HStack(spacing: 4) {
                         InputMath(source: modulus, size: bodySize)
                         Text("isn’t prime")
+                    }
+                } else if reading, let math = String(status.text.characters).firstMatch(of: /^Read as (.+)/)?.1 {
+                    HStack(spacing: 4) {
+                        Text("Read as")
+                        InputMath(source: String(math), size: bodySize, linear: true)
                     }
                 } else {
                     Text(statusText(status))
@@ -961,7 +969,7 @@ struct BarView: View {
                     HStack(spacing: 6) {
                         HStack(spacing: 4) {
                             Text(fix.label).font(.system(size: buttonSize))
-                            if !fix.example.isEmpty { InputMath(source: fix.example, size: buttonSize, compact: true) }
+                            if !fix.example.isEmpty { InputMath(source: fix.example, size: buttonSize, compact: true, linear: reading) }
                         }
                         Text("⌘↩").font(.system(size: hintSize)).foregroundStyle(Theme.ink3)
                     }
@@ -975,6 +983,21 @@ struct BarView: View {
                 .help("\(fix.label) \(fix.spokenExample) (⌘↩)")
                 .accessibilityLabel(fix.accessibilityName)
                 .accessibilityHint("Command Return")
+                if fixes.count > 1 {
+                    Button { model.openReadings?() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10 * scale, weight: .semibold))
+                            .foregroundStyle(Theme.ink2)
+                            .frame(width: Theme.hit, height: Theme.hit)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .focused($focus, equals: .readings)
+                    .background(ReadingsAnchor(model: model))
+                    .padding(.trailing, -8)
+                    .help("Readings")
+                    .accessibilityLabel("Readings")
+                }
             } else if let label = status.isWorking ? "Stop" : recoveryAction {
                 let continuing = !status.isWorking
                 let key = continuing ? "⌘↩" : "⌘."

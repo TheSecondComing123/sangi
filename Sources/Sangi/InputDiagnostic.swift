@@ -14,9 +14,14 @@ struct InputDiagnostic: Equatable, Sendable {
     }
 
     var range: NSRange?
-    var fix: Fix?
+    /// The first fix is the status row's button and ⌘↩; any others are in its pull-down.
+    var fixes: [Fix] = []
     var message: String?
     var isError = false
+    /// An assumption about ambiguous input, not a problem: shown as info, and ⌘↩ toggles to the other reading.
+    var isReading = false
+
+    var fix: Fix? { fixes.first }
 
     var code: String? {
         guard let message else { return nil }
@@ -48,7 +53,7 @@ struct InputDiagnostic: Equatable, Sendable {
             Fix(label: label, example: example ?? replacement, spokenExample: example ?? replacement,
                 range: NSRange($0, in: input), replacement: replacement)
         }
-        return Self(range: range.map { NSRange($0, in: input) }, fix: fix, message: message, isError: error)
+        return Self(range: range.map { NSRange($0, in: input) }, fixes: fix.map { [$0] } ?? [], message: message, isError: error)
     }
 
     func offset(by offset: Int) -> Self { remapRanges { $0 + offset } }
@@ -60,9 +65,9 @@ struct InputDiagnostic: Equatable, Sendable {
         }
         var result = self
         if let range { result.range = map(range) }
-        if let fix {
-            result.fix = Fix(label: fix.label, example: fix.example, spokenExample: fix.spokenExample,
-                             range: map(fix.range), replacement: fix.replacement)
+        result.fixes = fixes.map {
+            Fix(label: $0.label, example: $0.example, spokenExample: $0.spokenExample,
+                range: map($0.range), replacement: $0.replacement)
         }
         return result
     }
@@ -229,23 +234,55 @@ struct InputDiagnostic: Equatable, Sendable {
         }
         if let syntax = callIssue(in: input, tokens: tokens.map { $0.0 }, source: source,
                                   arity: arity, binderRanges: binderRanges) { return syntax }
-        if !math.degrees, let m = source.wholeMatch(of: /((?:sin|cos|tan|sec|csc|cot)\s+([+−-]?\d+)(?:\.0+)?)/.ignoresCase()),
-           let n = Int(m.2.replacingOccurrences(of: "−", with: "-")), n != 0, n.isMultiple(of: 15) {
-            return issue("In radians", in: input, replacing: m.range, with: "\(m.1)°", error: false)
-        }
-        if let m = source.wholeMatch(of: /(\d+(?:\.\d+)?)\s*%\s*(\d+(?:\.\d+)?|[xyz])/),
-           let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
-            return issue("Read % as mod", in: input, replacing: m.range, with: "\(m.1)% of \(m.2)", error: false)
-        }
-        if !math.caretIsXOR, let m = source.firstMatch(of: /(\b[\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
-            let suffix = m.3 == "i" ? "i" : "π"
-            return issue("Read as (\(m.1)^\(m.2))\(suffix)", in: input,
-                         replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))", error: false)
-        }
+        if let reading = reading(in: input, source: source, math: math) { return reading }
         if source.wholeMatch(of: /[A-Za-z]+/) != nil, Reading.isForm(source) {
             return issue("`\(source)` needs a value", in: input, on: source.indicesRange)
         }
         return nil
+    }
+
+    /// Ambiguous input that evaluates: the earliest reading is said, with the other reading as its fix.
+    private static func reading(in input: String, source: Substring, math: MathOptions) -> Self? {
+        var readings: [(at: String.Index, issue: Self)] = []
+        func read(_ message: String, at range: Range<String.Index>, replacing edit: Range<String.Index>,
+                  with replacement: String, label: String = "Change to") {
+            var found = Self.issue(message, in: input, replacing: edit, with: replacement, label: label, error: false)
+            found.isReading = true
+            readings.append((range.lowerBound, found))
+        }
+        if !math.degrees, let m = source.wholeMatch(of: /((sin|cos|tan|sec|csc|cot)\s+([+−-]?)(\d+))(?:\.0+)?/.ignoresCase()),
+           let n = Int(m.4), n != 0, n.isMultiple(of: 15) {
+            // A signed angle needs its own parentheses, or `sin -30°` is the angle −30°.
+            read("In radians", at: m.range, replacing: m.range,
+                 with: m.3.isEmpty ? "\(m.1)°" : "\(m.2)(\(m.3)\(m.4)°)")
+        }
+        if let m = source.wholeMatch(of: /(\d+(?:\.\d+)?)\s*%\s*(\d+(?:\.\d+)?|[xyz])/),
+           let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
+            read("Read % as mod", at: m.range, replacing: m.range, with: "\(m.1)% of \(m.2)")
+        }
+        if !math.caretIsXOR, let m = source.firstMatch(of: /(\b[\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
+            let suffix = m.3 == "i" ? "i" : "π"
+            read("Read as (\(m.1)^\(m.2))\(suffix)", at: m.range, replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))")
+        }
+        // libqalculate reads a whole number before a fraction as a mixed number: 3 1/2 = 7/2.
+        if let m = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\w.(])/).first(where: { startsFresh($0.range, in: source) }) {
+            read("Read as \(m.1) and \(m.2)/\(m.3)", at: m.range, replacing: m.range,
+                 with: "\(m.1) × \(m.2)/\(m.3)", label: "Use")
+        }
+        // Implicit multiplication binds before division: 1/2x = 1/(2x).
+        if let m = source.matches(of: /(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)([\p{L}][\p{L}\p{N}_]*)(?![\w(])/).first(where: {
+               startsFresh($0.range, in: source) && source[..<$0.range.lowerBound].firstMatch(of: /\d +$/) == nil
+           }), m.3.prefixMatch(of: /[eE]\d/) == nil {
+            read("Read as \(m.1)/(\(m.2)\(m.3))", at: m.range, replacing: m.range, with: "(\(m.1)/\(m.2))\(m.3)", label: "Use")
+        }
+        return readings.min { $0.at < $1.at }?.issue
+    }
+
+    /// Swift Regex has no lookbehind: whether `range` starts its own number, not the tail of a name, number or group.
+    private static func startsFresh(_ range: Range<String.Index>, in text: Substring) -> Bool {
+        guard range.lowerBound > text.startIndex else { return true }
+        let before = text[text.index(before: range.lowerBound)]
+        return !(before.isLetter || before.isNumber || "_.)]".contains(before))
     }
 
     /// Keep units and function application available while requiring an operator between arithmetic operands.
@@ -421,12 +458,12 @@ struct InputDiagnostic: Equatable, Sendable {
             if message == "mod needs a modulus" {
                 let replacement = Reading.usesWholeModulus(input[..<mod.keyword.lowerBound]) ? suggestedModulus : "(\(suggestedModulus))"
                 return Self(range: NSRange(mod.keyword, in: input),
-                            fix: Fix(label: "Add", example: "mod " + suggestedModulus, spokenExample: "mod 10 to the 9 plus 7",
-                                     range: NSRange(mod.operand, in: input), replacement: " " + replacement))
+                            fixes: [Fix(label: "Add", example: "mod " + suggestedModulus, spokenExample: "mod 10 to the 9 plus 7",
+                                     range: NSRange(mod.operand, in: input), replacement: " " + replacement)])
             }
             if message == "Composite modulus" {
-                return Self(fix: Fix(label: "Change to", example: suggestedModulus, spokenExample: "10 to the 9 plus 7",
-                                     range: NSRange(mod.operand, in: input), replacement: " " + suggestedModulus))
+                return Self(fixes: [Fix(label: "Change to", example: suggestedModulus, spokenExample: "10 to the 9 plus 7",
+                                        range: NSRange(mod.operand, in: input), replacement: " " + suggestedModulus)])
             }
         }
         if message.contains("temperature"),
@@ -457,6 +494,12 @@ struct InputDiagnostic: Equatable, Sendable {
                 }
                 return issue(String(kind), in: input, on: target.indicesRange)
             }
+        }
+        // A letter right after a number is read as a unit (2t is 2 tonnes); with * it's a variable.
+        if message == "Can't add quantities with different units",
+           let m = input.matches(of: /(\d+(?:\.\d+)?) ?([A-Za-z])(?![\w(])/).first(where: { startsFresh($0.range, in: input[...]) }) {
+            return issue(message, in: input, on: m.2.indicesRange, replacing: m.range, with: "\(m.1)*\(m.2)",
+                         label: "Use \(m.2) as a variable", example: "")
         }
         if message.hasSuffix(" is a function"), let assignment = Reading.assignment(in: input),
            let name = input.matches(of: Reading.token).first(where: { $0.0 == assignment.name }) {

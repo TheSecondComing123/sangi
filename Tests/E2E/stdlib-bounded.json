@@ -38,7 +38,7 @@
   {"key":"cmd-c"},
   {"expect":{"clipboard":"pi*cos(1*rad) + pi*sin(1*rad)*i"}},
   {"key":"cmd-return"},
-  {"expect":{"input":"e^(iπ)","answer":"−1","statusKind":"none"}},
+  {"expect":{"input":"e^(iπ)","answer":"−1","statusKind":"info","status":"Read as e^(iπ)"}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"-1"}}
 ]

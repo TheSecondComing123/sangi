@@ -4,7 +4,7 @@ import OSLog
 import SwiftUI
 
 enum BarFocus: String, CaseIterable {
-    case input, forms, suggestions, copy, help, menu
+    case input, readings, forms, suggestions, copy, help, menu
 }
 
 enum BarKeyAction: Equatable {
@@ -392,7 +392,7 @@ class BarPanel: NSPanel {
                 else { model.keyboardFocus }
             if event.keyCode == kVK_Escape, modifiers.isEmpty {
                 switch focus {
-                case .forms, .copy, .suggestions:
+                case .readings, .forms, .copy, .suggestions:
                     model.dismissCompletionSurface()
                     moveFocus(to: .input)
                 case .menu: break // AppKit dismisses its own tracking loop.
@@ -448,6 +448,11 @@ class BarPanel: NSPanel {
                     return
                 default: break
                 }
+            }
+            if focus == .readings, modifiers.isEmpty,
+               [kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
+                model.openReadings?()
+                return
             }
             if focus == .copy, modifiers.isEmpty,
                [kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
