@@ -871,6 +871,13 @@ final class Engine: Sendable {
                     defer { free(text); free(tree); free(message); free(note) }
                     let engineMessage: String? = message.map { raw -> String in
                         let message = String(cString: raw)
+                        // An unknown call inside a matrix function fails the outer argument check first: name the cause.
+                        if message == "Expected a rectangular matrix",
+                           let call = expression.matches(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\(/).first(where: {
+                               qalc_is_function(String($0.1)) == 0 && bindings[String($0.1)] == nil
+                           }) {
+                            return "Unknown name \"\(call.1)\""
+                        }
                         if Reading.percentChange(in: expression) != nil {
                             if message.hasPrefix("isn’t a unit at target") { return "Percent change needs compatible units" }
                             if message == "Division by zero" { return "Percent change needs a nonzero starting value" }

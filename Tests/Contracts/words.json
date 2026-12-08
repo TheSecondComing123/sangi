@@ -198,7 +198,7 @@
         "validity": "invalidInput",
         "request": "completed",
         "code": "form-needs-connector",
-        "message": "Forms go after as, in or to",
+        "message": "Put `hex` after as, in or to",
         "action": "Change to"
       }
     }

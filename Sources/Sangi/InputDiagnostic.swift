@@ -20,7 +20,7 @@ struct InputDiagnostic: Equatable, Sendable {
 
     var code: String? {
         guard let message else { return nil }
-        if message == "Forms go after as, in or to" { return "form-needs-connector" }
+        if message.hasPrefix("Put `"), message.hasSuffix("` after as, in or to") { return "form-needs-connector" }
         if message.hasPrefix("Unknown form or unit ") { return "unknown-form-or-unit" }
         if message.hasPrefix("Choose a unit or form after ") { return "missing-target" }
         if message.hasPrefix("Pick one: ") { return "pick-one" }
@@ -204,6 +204,10 @@ struct InputDiagnostic: Equatable, Sendable {
         if let m = source.firstMatch(of: /^\.(\.)\d/) {
             return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,
                          label: "Remove", example: ".")
+        }
+        if let m = source.firstMatch(of: /(?:^|[^\d.])\d+\s*(\.{3}|…)\s*$/) {
+            return issue("`\(m.1)` needs digits after a decimal point", in: input, on: m.1.indicesRange,
+                         replacing: m.1.indicesRange, label: "Remove", example: String(m.1))
         }
         if let dateOffset = dateOffset(in: input, source: source) { return dateOffset }
         if let m = source.wholeMatch(of: /([+−-]?\d+(?:\.\d+)?)\s*([A-Za-z]\w*)\s*([+−-]?\d+(?:\.\d+)?)/),

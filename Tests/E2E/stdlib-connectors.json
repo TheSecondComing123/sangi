@@ -13,14 +13,14 @@
 
   {"key":"cmd-a"},
   {"paste":"255 hex"},
-  {"expect":{"status":"Forms go after as, in or to","statusKind":"error","wave":"hex","fix":"255 in hex"}},
+  {"expect":{"status":"Put hex after as, in or to","statusKind":"error","wave":"hex","fix":"255 in hex"}},
   {"snap":"missing-connector"},
   {"key":"cmd-return"},
   {"expect":{"input":"255 in hex","form":"Hex","status":null}},
   {"key":"cmd-c"},
   {"expect":{"clipboard":"0xFF"}},
   {"key":"cmd-z"},
-  {"expect":{"input":"255 hex","status":"Forms go after as, in or to"}},
+  {"expect":{"input":"255 hex","status":"Put hex after as, in or to"}},
 
   {"key":"cmd-a"},
   {"paste":"5 in to cm"},

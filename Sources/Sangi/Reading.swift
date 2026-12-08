@@ -1167,11 +1167,11 @@ struct Reading: Equatable {
                   let target = Words.target(suffix.2), !target.nativeUnit, Self.isTopLevelEnd(body),
                   valueKind(String(suffix.2)) == 0, !variables.contains(String(suffix.2)) {
             if body.utf16.count > 20 || typed != input {
-                diagnostic = .issue("Forms go after as, in or to", in: typed, on: suffix.2.indicesRange,
+                diagnostic = .issue("Put `\(suffix.2)` after as, in or to", in: typed, on: suffix.2.indicesRange,
                                     replacing: suffix.1.indicesRange, with: " in ", label: "Insert in", example: "")
             } else {
                 let replacement = String(body[..<suffix.1.startIndex]) + " in " + suffix.2
-                diagnostic = .issue("Forms go after as, in or to", in: typed, on: suffix.2.indicesRange,
+                diagnostic = .issue("Put `\(suffix.2)` after as, in or to", in: typed, on: suffix.2.indicesRange,
                                     replacing: body.indicesRange, with: replacement)
             }
             return

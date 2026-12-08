@@ -126,6 +126,7 @@ extension MathNode {
             let known: Set = ["sin", "cos", "tan", "sec", "csc", "cot", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
                               "ln", "log", "exp", "min", "max", "gcd", "det"]
             let head = known.contains(tex) ? "\\" + tex : "\\operatorname{\(tex)}"
+            if args.isEmpty { return head }
             let arguments = angle == .degrees ? args.map { "{\($0.latex)}^{\\circ}" } : args.map(\.latex)
             return head + "\\left(" + arguments.joined(separator: ", ") + "\\right)"
         case .echelon(let matrix): return matrix.latex
