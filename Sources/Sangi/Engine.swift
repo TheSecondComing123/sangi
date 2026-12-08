@@ -873,8 +873,10 @@ final class Engine: Sendable {
                         let message = String(cString: raw)
                         // An unknown call inside a matrix function fails the outer argument check first: name the cause.
                         if message == "Expected a rectangular matrix",
-                           let call = expression.matches(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\(/).first(where: {
-                               qalc_is_function(String($0.1)) == 0 && bindings[String($0.1)] == nil
+                           let call = expression.matches(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\(/).first(where: { call in
+                               let name = String(call.1)
+                               let depth = expression[..<call.range.lowerBound].reduce(0) { $0 + ($1 == "(" ? 1 : $1 == ")" ? -1 : 0) }
+                               return depth > 0 && qalc_is_function(name) == 0 && bindings[name] == nil && qalc_value_kind(name) == 0
                            }) {
                             return "Unknown name \"\(call.1)\""
                         }
@@ -969,10 +971,13 @@ final class Engine: Sendable {
                     if issue == nil, engineMessage == "No supported rewrite found" {
                         issue = InputDiagnostic(message: engineMessage)
                     }
-                    // A warning outranks a reading; libqalculate's own note about implicit multiplication is the reading.
-                    if issue?.isReading == true, let engineMessage, !engineMessage.hasPrefix("The expression is ambiguous"),
-                       case .warning? = Status.from(engineMessage, isError: false, input: diagnosticInput ?? expression) {
-                        issue = nil
+                    // Errors, undefined results and warnings outrank a reading; libqalculate's own note about implicit multiplication is the reading.
+                    if issue?.isReading == true {
+                        let status = engineMessage.flatMap { $0.hasPrefix("The expression is ambiguous") ? nil
+                            : Status.from($0, isError: isError, input: diagnosticInput ?? expression) }
+                        if isError || nativeStatus.map({ $0 != QALC_STATUS_OK }) == true || status.map({ $0.kind != "info" }) == true {
+                            issue = nil
+                        }
                     }
                     let diagnostic = issue?.message ?? engineMessage
                     if !symbols.isEmpty {

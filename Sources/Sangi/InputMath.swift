@@ -82,6 +82,10 @@ struct SpokenLabel: View {
     static func accessibilityReading(_ source: String, spans: [Reading.WordSpan],
                                      logReading: String?, isQuantity: Bool) -> String? {
         guard source.utf16.count <= Reading.previewLimit else { return nil }
+        // Where an implicit product binds tighter than it reads (1/2x, e^iπ), say the grouping the engine uses.
+        if source.contains(/\/\s*\d+(?:\.\d+)?\p{L}|\^\s*[−+-]?(?:i|e|π|pi)(?:i|π|pi)\b/) {
+            return InputSyntax(source, logReading: logReading).spoken
+        }
         let fillers = spans.filter { $0.kind == .filler }
         let mayReadInches = source.contains("in")
         let mayReadRepetend = Reading.mayContainRepetend(source) || source.contains { "．٫）".contains($0) }
@@ -356,11 +360,13 @@ struct SpokenLabel: View {
             guard let exponent = power(&rhs, end: end, depth: depth + 1),
                   !hasOperators(after: rhs, end: end) else { return base }
             index = rhs
-            // libqalculate reads e^iπ as (e^i)π: only the first constant is the exponent.
-            if case .variable(let name) = exponent, !variables.contains(name),
+            // libqalculate reads e^iπ as (e^i)π, and e^iπ^2 as (e^i)(π^2): only the first constant is the exponent.
+            var (inner, outer): (MathNode, MathNode?) = (exponent, nil)
+            if case .power(let b, let e) = exponent { (inner, outer) = (b, e) }
+            if case .variable(let name) = inner, !variables.contains(name),
                let split = name.wholeMatch(of: /(i|e|π|pi)(i|π|pi)/) {
-                return .multiply([.power(base, negative ? .negate(.variable(String(split.1))) : .variable(String(split.1))),
-                                  .variable(String(split.2))])
+                let first = MathNode.variable(String(split.1)), second = MathNode.variable(String(split.2))
+                return .multiply([.power(base, negative ? .negate(first) : first), outer.map { .power(second, $0) } ?? second])
             }
             return .power(base, negative ? .negate(exponent) : exponent)
         }

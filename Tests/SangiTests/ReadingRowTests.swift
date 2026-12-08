@@ -64,6 +64,24 @@ import Testing
     #expect(model.applyFix())
     await model.waitForEvaluation()
     #expect(model.input == "2*t + 1" && model.answer == "2t + 1")
+    model.input = "2e-3t+1"
+    await model.waitForEvaluation()
+    #expect(model.diagnostic?.fixes.first?.label == "Use t as a variable")
+}
+
+@Test @MainActor func theToggleBelongsToItsEdit() async {
+    let model = barWithTestEditor()
+    model.input = "1/2x + 3 1/2"
+    await model.waitForEvaluation()
+    #expect(model.applyFix())
+    await model.waitForEvaluation()
+    // The way back outranks the mixed number still in the line.
+    #expect(model.input == "(1/2)x + 3 1/2" && model.diagnostic?.message == "Read as (1/2)x")
+    model.input = ""
+    await model.waitForEvaluation()
+    model.input = "(1/2)x + 3 1/2"
+    await model.waitForEvaluation()
+    #expect(model.diagnostic?.message == "Read as 3 and 1/2")
 }
 
 @Test @MainActor func messagesNameWhatToChange() async {
@@ -72,6 +90,8 @@ import Testing
         ("3…", "… needs digits after a decimal point"),
         ("255 hex", "Put hex after as, in or to"),
         ("det(hilbert(20))", "Unknown name hilbert"),
+        ("det(π(20))", "Expected a rectangular matrix"),
+        ("sqrt(3…)", "… needs digits after a decimal point"),
     ]
     for (input, message) in cases {
         model.input = input
@@ -85,4 +105,23 @@ import Testing
     #expect(InputSyntax("e^iπ").spoken == "e to the power of i times pi")
     #expect(InputSyntax("3 1/2").spoken == "3 one half")
     #expect(!InputSyntax("3 1/2x").spoken.contains("2 times x"))
+    #expect(InputSyntax("e^iπ^2").spoken == "e to the power of i times pi squared")
+    // The field's own Reading content says the grouping too.
+    #expect(InputSyntax.accessibilityReading("1/2x", spans: [], logReading: nil, isQuantity: false)
+        == "fraction 1 over 2 times x, end fraction")
+    #expect(InputSyntax.accessibilityReading("(1/2)x", spans: [], logReading: nil, isQuantity: false) == nil)
+}
+
+@Test @MainActor func readingsGiveWayToErrorsAndStayOffNearbySyntax() async {
+    let model = BarModel()
+    let cases: [(String, String?)] = [
+        ("1/2x + 1/0", "Division by zero"),
+        ("1/2e-3", nil), ("x^1/2x", nil), ("2^3 1/2", nil), ("3 1/2^2", nil), ("e^iπ^2", nil),
+        ("1/2e3 + 1/2x", "Read as 1/(2x)"),
+    ]
+    for (input, message) in cases {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.status.map { String($0.text.characters) } == message, "\(input)")
+    }
 }

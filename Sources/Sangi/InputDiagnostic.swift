@@ -210,7 +210,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,
                          label: "Remove", example: ".")
         }
-        if let m = source.firstMatch(of: /(?:^|[^\d.])\d+\s*(\.{3}|…)\s*$/) {
+        if let m = source.firstMatch(of: /(?:^|[^\w.])\d+\s*(\.{3}|…)\s*(?:$|[)\]},;])/) {
             return issue("`\(m.1)` needs digits after a decimal point", in: input, on: m.1.indicesRange,
                          replacing: m.1.indicesRange, label: "Remove", example: String(m.1))
         }
@@ -260,29 +260,35 @@ struct InputDiagnostic: Equatable, Sendable {
            let left = Double(m.1), Double(m.2).map({ $0 > left }) ?? true {
             read("Read % as mod", at: m.range, replacing: m.range, with: "\(m.1)% of \(m.2)")
         }
-        if !math.caretIsXOR, let m = source.firstMatch(of: /(\b[\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b/) {
+        if !math.caretIsXOR, let m = source.firstMatch(of: /(\b[\w.]+)\^([−+-]?(?:\d+(?:\.\d+)?|i|e|π|pi))(i|\s*(?:pi|π))\b(?!\s*\^)/) {
             let suffix = m.3 == "i" ? "i" : "π"
             read("Read as (\(m.1)^\(m.2))\(suffix)", at: m.range, replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))")
         }
         // libqalculate reads a whole number before a fraction as a mixed number: 3 1/2 = 7/2.
-        if let m = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\w.(])/).first(where: { startsFresh($0.range, in: source) }) {
+        if let m = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\w.(^])/).first(where: { startsFresh($0.range, in: source) }) {
             read("Read as \(m.1) and \(m.2)/\(m.3)", at: m.range, replacing: m.range,
                  with: "\(m.1) × \(m.2)/\(m.3)", label: "Use")
         }
         // Implicit multiplication binds before division: 1/2x = 1/(2x).
-        if let m = source.matches(of: /(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)([\p{L}][\p{L}\p{N}_]*)(?![\w(])/).first(where: {
+        if let m = source.matches(of: /(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)([\p{L}][\p{L}\p{N}_]*)(?![\w(^])/).first(where: {
                startsFresh($0.range, in: source) && source[..<$0.range.lowerBound].firstMatch(of: /\d +$/) == nil
-           }), m.3.prefixMatch(of: /[eE]\d/) == nil {
+                   && !isExponent($0.3, in: source)
+           }) {
             read("Read as \(m.1)/(\(m.2)\(m.3))", at: m.range, replacing: m.range, with: "(\(m.1)/\(m.2))\(m.3)", label: "Use")
         }
         return readings.min { $0.at < $1.at }?.issue
     }
 
-    /// Swift Regex has no lookbehind: whether `range` starts its own number, not the tail of a name, number or group.
+    /// Swift Regex has no lookbehind: whether `range` starts its own number, not the tail of a name, number, group or power.
     private static func startsFresh(_ range: Range<String.Index>, in text: Substring) -> Bool {
         guard range.lowerBound > text.startIndex else { return true }
         let before = text[text.index(before: range.lowerBound)]
-        return !(before.isLetter || before.isNumber || "_.)]".contains(before))
+        return !(before.isLetter || before.isNumber || "_.)]^".contains(before))
+    }
+
+    /// Whether the letters starting at `name` are the e of a number's exponent, as in 2e-3.
+    private static func isExponent(_ name: Substring, in text: Substring) -> Bool {
+        text[name.startIndex...].prefixMatch(of: /[eE][+−-]?\d/) != nil
     }
 
     /// Keep units and function application available while requiring an operator between arithmetic operands.
@@ -497,7 +503,9 @@ struct InputDiagnostic: Equatable, Sendable {
         }
         // A letter right after a number is read as a unit (2t is 2 tonnes); with * it's a variable.
         if message == "Can't add quantities with different units",
-           let m = input.matches(of: /(\d+(?:\.\d+)?) ?([A-Za-z])(?![\w(])/).first(where: { startsFresh($0.range, in: input[...]) }) {
+           let m = input.matches(of: /(\d+(?:\.\d+)?) ?([A-Za-z])(?![\w(])/).first(where: {
+               startsFresh($0.range, in: input[...]) && !isExponent($0.2, in: input[...])
+           }) {
             return issue(message, in: input, on: m.2.indicesRange, replacing: m.range, with: "\(m.1)*\(m.2)",
                          label: "Use \(m.2) as a variable", example: "")
         }

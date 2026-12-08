@@ -55,6 +55,7 @@ final class BarModel {
     var input = "" {
         willSet {
             if newValue != input {
+                if newValue != readingToggle?.input { readingToggle = nil }
                 holdPresentation()
                 let quiet = ContinuousClock.now + .milliseconds(45)
                 quietUntil = quiet
@@ -1765,9 +1766,9 @@ final class BarModel {
             if let pasted, !restoredFullLine, let annotation = Reading.conditionAnnotation(in: pasted.fallback) {
                 diagnostic = annotation.diagnostic(in: typed)
             }
-            // ⌘↩ on a reading toggles: the rewritten input keeps a row that offers the first reading back.
-            if next == nil, diagnostic == nil, !exact.isError, let readingToggle, readingToggle.input == typed,
-               let message = readingToggle.back.message {
+            // ⌘↩ on a reading toggles: the rewritten input keeps a row that offers the first reading back, over any other reading.
+            if next == nil && diagnostic == nil || diagnostic?.isReading == true, !exact.isError, let readingToggle,
+               readingToggle.input == typed, let message = readingToggle.back.message {
                 next = .info(AttributedString(message))
                 diagnostic = readingToggle.back
             }
@@ -1850,10 +1851,13 @@ final class BarModel {
                !exact.isUndefinedComparison {
                 selected = defaultSelection.form
                 next = .warning(AttributedString(Resolver.unavailablePrecision(for: exact)))
+                if diagnostic?.isReading == true { diagnostic = nil }
             }
-            if next == nil, !exact.isUndefinedComparison, let written = exact.writtenForm,
+            // A form warning outranks a reading.
+            if next == nil || diagnostic?.isReading == true, !exact.isUndefinedComparison, let written = exact.writtenForm,
                written != .decimal, written != .binaryWidth, !available.contains(id: Resolver.requestedForm(written, for: exact)) {
                 next = .warning(AttributedString(Resolver.unavailable(written, source: exact, language: language)))
+                diagnostic = nil
             }
 
             let key = WorkKey(input: typed, form: requestedForm, math: selected == .decimal ? math : options, bindings: bindings)
