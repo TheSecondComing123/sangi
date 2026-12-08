@@ -939,12 +939,12 @@ struct BarView: View {
             .accessibilityHidden(true)
             Group {
                 if let modulus {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         InputMath(source: modulus, size: bodySize)
                         Text("isn’t prime")
                     }
                 } else if reading, let math = String(status.text.characters).firstMatch(of: /^Read as (.+)/)?.1 {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("Read as")
                         InputMath(source: String(math), size: bodySize, linear: true)
                     }
