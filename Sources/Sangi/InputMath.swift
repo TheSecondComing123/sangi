@@ -79,12 +79,12 @@ struct SpokenLabel: View {
 @MainActor struct InputSyntax {
     private static let readingUnits = Set(UnitChoice.choices.map(\.symbol))
 
-    static func accessibilityReading(_ source: String, spans: [Reading.WordSpan],
-                                     logReading: String?, isQuantity: Bool) -> String? {
+    static func accessibilityReading(_ source: String, spans: [Reading.WordSpan], logReading: String?, isQuantity: Bool,
+                                     variables: Set<String> = [], caretIsXOR: Bool = false) -> String? {
         guard source.utf16.count <= Reading.previewLimit else { return nil }
         // Where an implicit product binds tighter than it reads (1/2x, e^iπ), say the grouping the engine uses.
         if source.contains(/\/\s*\d+(?:\.\d+)?\p{L}|\^\s*[−+-]?(?:i|e|π|pi)(?:i|π|pi)\b/) {
-            return InputSyntax(source, logReading: logReading).spoken
+            return InputSyntax(source, logReading: logReading, variables: variables, caretIsXOR: caretIsXOR, wordSpans: spans).spoken
         }
         let fillers = spans.filter { $0.kind == .filler }
         let mayReadInches = source.contains("in")

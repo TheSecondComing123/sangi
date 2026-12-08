@@ -210,7 +210,7 @@ struct InputDiagnostic: Equatable, Sendable {
             return issue("Use `.` once", in: input, on: m.1.indicesRange, replacing: m.1.indicesRange,
                          label: "Remove", example: ".")
         }
-        if let m = source.firstMatch(of: /(?:^|[^\w.])\d+\s*(\.{3}|…)\s*(?:$|[)\]},;])/) {
+        if let m = source.firstMatch(of: /(?:^|[^\w.+−-]|[^\w.][+−-])\d+\s*(\.{3}|…)\s*(?:$|[)\]},;])/) {
             return issue("`\(m.1)` needs digits after a decimal point", in: input, on: m.1.indicesRange,
                          replacing: m.1.indicesRange, label: "Remove", example: String(m.1))
         }
@@ -265,14 +265,16 @@ struct InputDiagnostic: Equatable, Sendable {
             read("Read as (\(m.1)^\(m.2))\(suffix)", at: m.range, replacing: m.range, with: "\(m.1)^(\(m.2)\(suffix))")
         }
         // libqalculate reads a whole number before a fraction as a mixed number: 3 1/2 = 7/2.
-        if let m = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\w.(^])/).first(where: { startsFresh($0.range, in: source) }) {
+        if let m = source.matches(of: /(\d+) +(\d+)\/(\d+)(?![\w.(^])/).first(where: {
+            startsFresh($0.range, in: source) && !besidePower($0.range, in: source)
+        }) {
             read("Read as \(m.1) and \(m.2)/\(m.3)", at: m.range, replacing: m.range,
                  with: "\(m.1) × \(m.2)/\(m.3)", label: "Use")
         }
         // Implicit multiplication binds before division: 1/2x = 1/(2x).
         if let m = source.matches(of: /(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)([\p{L}][\p{L}\p{N}_]*)(?![\w(^])/).first(where: {
                startsFresh($0.range, in: source) && source[..<$0.range.lowerBound].firstMatch(of: /\d +$/) == nil
-                   && !isExponent($0.3, in: source)
+                   && !isExponent($0.3, in: source) && !besidePower($0.range, in: source)
            }) {
             read("Read as \(m.1)/(\(m.2)\(m.3))", at: m.range, replacing: m.range, with: "(\(m.1)/\(m.2))\(m.3)", label: "Use")
         }
@@ -284,6 +286,12 @@ struct InputDiagnostic: Equatable, Sendable {
         guard range.lowerBound > text.startIndex else { return true }
         let before = text[text.index(before: range.lowerBound)]
         return !(before.isLetter || before.isNumber || "_.)]^".contains(before))
+    }
+
+    /// Whether a power touches `range` across spaces, as in x^ 1/2x, x**1/2x or 3 1/2 ^2: a rewrite there would cut its operand.
+    private static func besidePower(_ range: Range<String.Index>, in text: Substring) -> Bool {
+        text[..<range.lowerBound].firstMatch(of: /(\^|\*\*)\s*$/) != nil
+            || text[range.upperBound...].prefixMatch(of: /\s*(\^|\*\*)/) != nil
     }
 
     /// Whether the letters starting at `name` are the e of a number's exponent, as in 2e-3.
@@ -504,7 +512,7 @@ struct InputDiagnostic: Equatable, Sendable {
         // A letter right after a number is read as a unit (2t is 2 tonnes); with * it's a variable.
         if message == "Can't add quantities with different units",
            let m = input.matches(of: /(\d+(?:\.\d+)?) ?([A-Za-z])(?![\w(])/).first(where: {
-               startsFresh($0.range, in: input[...]) && !isExponent($0.2, in: input[...])
+               startsFresh($0.range, in: input[...]) && !isExponent($0.2, in: input[...]) && !"xyzei".contains($0.2)
            }) {
             return issue(message, in: input, on: m.2.indicesRange, replacing: m.range, with: "\(m.1)*\(m.2)",
                          label: "Use \(m.2) as a variable", example: "")

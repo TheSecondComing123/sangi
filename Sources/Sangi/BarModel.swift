@@ -282,6 +282,7 @@ final class BarModel {
         didSet {
             guard math != oldValue else { return }
             math.save(to: defaults)
+            readingToggle = nil
             helpLibraryExamples = [:]
             if isSearchingHelp, helpPreviewID != nil { scheduleHelpExample() }
             let recovering = recoveryAction != nil
@@ -1916,7 +1917,10 @@ final class BarModel {
                             return await say(formatted.message.map { .warning(AttributedString($0)) })
                         } else { selected = defaultSelection.form }
                         displayRequest = nil
-                        if let message = formatted.message { next = .warning(AttributedString(message)) }
+                        if let message = formatted.message {
+                            next = .warning(AttributedString(message))
+                            if diagnostic?.isReading == true { diagnostic = nil }
+                        }
                     } else {
                         if radix != nil || machine != nil || mixedUnits != nil { displayRequest = retainedRequest }
                         if case .base(let base) = radix?.parameter { exact.verifiedFractionRadix = base }
@@ -2013,7 +2017,8 @@ final class BarModel {
             if newExpression || committingTarget {
                 settledReading = if typed == expression, !exact.draftTarget {
                     InputSyntax.accessibilityReading(typed, spans: evaluationSource == typed ? exact.wordSpans : [],
-                                                     logReading: exact.logReading, isQuantity: exact.isQuantity)
+                                                     logReading: exact.logReading, isQuantity: exact.isQuantity,
+                                                     variables: Set(variables.map(\.name)), caretIsXOR: math.caretIsXOR)
                 } else { nil }
             }
             shownForm = selected

@@ -587,6 +587,20 @@ final class Engine: Sendable {
         return Self.temporalAnswer(EngineValue(.duration(duration)), form: .duration)
     }
 
+    /// Whether `index` sits directly in a call's parentheses, not a bare group: det(hilbert(20)), not (foo(2)).
+    private static func isArgument(_ index: String.Index, of text: String) -> Bool {
+        var depth = 0
+        for i in text[..<index].indices.reversed() {
+            switch text[i] {
+            case ")": depth += 1
+            case "(" where depth > 0: depth -= 1
+            case "(": return text[..<i].last.map { $0.isLetter || $0.isNumber || $0 == "_" } == true
+            default: break
+            }
+        }
+        return false
+    }
+
     private static func elapsed(from seconds: Answer) -> ElapsedDuration? {
         guard seconds.isQuantity, !seconds.isError, seconds.retainedFidelity == .exact, seconds.conditions.isEmpty,
               let copy = seconds.tree?.exactCopy(.plain), copy.hasSuffix(" s"),
@@ -875,8 +889,7 @@ final class Engine: Sendable {
                         if message == "Expected a rectangular matrix",
                            let call = expression.matches(of: /([\p{L}_][\p{L}\p{Nd}_]*)\s*\(/).first(where: { call in
                                let name = String(call.1)
-                               let depth = expression[..<call.range.lowerBound].reduce(0) { $0 + ($1 == "(" ? 1 : $1 == ")" ? -1 : 0) }
-                               return depth > 0 && qalc_is_function(name) == 0 && bindings[name] == nil && qalc_value_kind(name) == 0
+                               return Engine.isArgument(call.range.lowerBound, of: expression) && qalc_is_function(name) == 0 && bindings[name] == nil && qalc_value_kind(name) == 0
                            }) {
                             return "Unknown name \"\(call.1)\""
                         }

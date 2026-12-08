@@ -125,3 +125,47 @@ import Testing
         #expect(model.status.map { String($0.text.characters) } == message, "\(input)")
     }
 }
+
+@Test @MainActor func formWarningsOutrankReadingsAndTheirFixes() async {
+    let model = barWithTestEditor()
+    for (input, warning) in [("3 1/3 as binary", "No terminating base-2 representation"), ("1/2x as hex", "Hex needs a whole number")] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.status == .warning(AttributedString(warning)), "\(input)")
+        #expect(!model.applyFix() && model.input == input, "\(input)")
+    }
+    for input in ["x^ 1/2x", "x**1/2x", "3 1/2 ^2"] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.diagnostic?.isReading != true, "\(input)")
+    }
+}
+
+@Test @MainActor func theFieldSaysTheGroupingBeforeAndAfterAFix() async {
+    let model = barWithTestEditor()
+    for (input, before) in [("1/2x", "fraction 1 over 2 times x, end fraction"), ("e^iπ", "e to the power of i times pi")] {
+        model.input = input
+        await model.waitForEvaluation()
+        #expect(model.readingContent == before, "\(input)")
+        #expect(model.applyFix())
+        await model.waitForEvaluation()
+        #expect(model.readingContent == nil, "\(input)")
+    }
+    model.math.caretIsXOR = true
+    model.input = "3^2 + 1/2x"
+    await model.waitForEvaluation()
+    #expect(model.readingContent?.contains("power") != true)
+}
+
+@Test @MainActor func aSettingChangeDropsTheWayBack() async {
+    let model = barWithTestEditor()
+    model.input = "sin 30"
+    await model.waitForEvaluation()
+    #expect(model.applyFix())
+    await model.waitForEvaluation()
+    #expect(model.input == "sin 30°" && model.status == .info(AttributedString("Read as sin 30°")))
+    model.math.degrees = true
+    await model.waitForEvaluation()
+    #expect(model.status == nil)
+    model.math.degrees = false
+}
