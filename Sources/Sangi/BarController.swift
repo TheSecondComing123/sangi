@@ -70,6 +70,8 @@ class BarPanel: NSPanel {
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
+        // The panel never activates the app, so tooltips need this to show at all.
+        allowsToolTipsWhenApplicationIsInactive = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
         title = "Sangi"
         isMovable = true
